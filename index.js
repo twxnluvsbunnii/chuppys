@@ -5169,40 +5169,17 @@ function makePaymentButtons() {
 
 async function sendPaymentEmbed(channel) {
   if (!channel?.send) {
-    throw new Error(
-      "Payment channel unavailable."
-    );
+    throw new Error("Payment channel unavailable.");
   }
 
-  const result =
-    await upsertBotMessage(
-      channel,
+  const sent = await channel.send({
+    embeds: [makePaymentEmbed()],
+    components: makePaymentButtons(),
+    allowedMentions: NONE
+  });
 
-      message =>
-        message.embeds.some(
-          embed =>
-            embed.title === "Payment Methods"
-        ),
-
-      {
-        content: "",
-        embeds: [
-          makePaymentEmbed()
-        ],
-        components:
-          makePaymentButtons(),
-
-        allowedMentions: NONE
-      },
-
-      10
-    );
-
-  console.log(
-    `[PAY] Payment embed ${result.message.id}`
-  );
-
-  return result.message;
+  console.log(`[PAY] Payment embed sent: ${sent.id}`);
+  return sent;
 }
 
 // ============================================================
@@ -6726,6 +6703,43 @@ client.on(
         });
 
     try {
+      // Pay.
+
+      if (cmd === ",pay") {
+        console.log(`[PAY] Command received in ${message.channel.id}`);
+
+        if (!lock(
+          locks.payment,
+          message.channel.id
+        )) {
+          console.log(`[PAY] Another payment send is in progress in ${message.channel.id}`);
+          return;
+        }
+
+        try {
+          await sendPaymentEmbed(
+            message.channel
+          );
+
+        } catch (error) {
+          console.error(
+            "[PAY] Error:",
+            error
+          );
+
+          await reply(
+            "I couldn't send the payment methods. Please check my channel permissions."
+          ).catch(replyError => console.error("[PAY] Reply failed:", replyError));
+
+        } finally {
+          locks.payment.delete(
+            message.channel.id
+          );
+        }
+
+        return;
+      }
+
       if (await handleBoom(message, raw)) return;
 
       // ,welcome
@@ -7230,40 +7244,6 @@ client.on(
         return reply(
           "Robux Cash Out message updated successfully!"
         );
-      }
-
-      // Pay.
-
-      if (cmd === ",pay") {
-        if (!lock(
-          locks.payment,
-          message.channel.id
-        )) {
-          return;
-        }
-
-        try {
-          await sendPaymentEmbed(
-            message.channel
-          );
-
-        } catch (error) {
-          console.error(
-            "[PAY] Error:",
-            error
-          );
-
-          await reply(
-            "I couldn't send the payment methods."
-          );
-
-        } finally {
-          locks.payment.delete(
-            message.channel.id
-          );
-        }
-
-        return;
       }
 
       // Admin service commands.
