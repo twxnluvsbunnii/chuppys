@@ -664,6 +664,8 @@ const BILL_EMOJI_ID = "1559954991429587024";
 const BILL_BUTTON_PREFIX = "chuppys_bill:";
 const billResponseLocks = new Set();
 
+
+
 const CHUPPY_COMMAND = new SlashCommandBuilder()
   .setName("chuppy")
   .setDescription("Chuppys transaction commands.")
@@ -847,6 +849,7 @@ async function resolveAddTransactionType(message, customerId, explicit) {
   return null;
 }
 
+const billFlow = require("./bill-flow")({ client, isVerificationStaff, ephemeral, whiteEmbed, NONE, GUILD_ID });
 const ticketModule = require("./tickets");
 
 if (
@@ -4906,126 +4909,61 @@ async function sendVouchReminder(message, target, type) {
 // HELP EMBED
 // ============================================================
 
-function makeHelpEmbed() {
-  return new EmbedBuilder()
-    .setTitle(
-      ".gg/chuppys Bot Commands"
-    )
-    .setDescription(
-      "Here is a list of available commands."
-    )
-    .addFields(
-      {
-        name: "General Commands",
+function canUseHelp(interaction) {
+  if (!interaction.inGuild() || interaction.guildId !== GUILD_ID) return false;
+  if (isVerificationStaff(interaction.member)) return true;
+  // Optional additional staff roles, configured as comma-separated IDs in Render.
+  const ids = (process.env.HELP_STAFF_ROLE_IDS || "").split(",").map(x => x.trim()).filter(Boolean);
+  return ids.some(id => interaction.member?.roles?.cache?.has(id));
+}
 
-        value:
-          "`/help` — Command menu\n" +
-          "`/question` — Ask a question\n" +
-          "`/request` — Request stock\n" +
-          "`/chuppy bill` — Create a customer transaction bill (staff)\n" +
-          "`,add @user amount` — Record a completed transaction (authorized staff)\n" +
-          "`,boom` — Send the GIF\n" +
-          "`/vouch` — Submit a vouch\n" +
-          "`,afk [reason]` — Set AFK\n" +
-          "`,pay` — Payment methods\n" +
-          "`,client` — Client role panel\n" +
-          "`,welcome` — Verification welcome embed"
-      },
-
-      {
-        name: "Vouch Tutorial Commands",
-
-        value:
-          "`!vouchtut` — Update all tutorials\n" +
-          "`!personalvouchtut` — Chuppys Market\n" +
-          "`!marketvouchtut` — Regular Market\n" +
-          "`!invitevouchtut` — Invite Challenge\n" +
-          "`!giveawayvouchtut` — Giveaway\n" +
-          "`!convertervouchtut` — Converter Fees"
-      },
-
-      {
-        name: "Vouch Reminder Commands",
-
-        value:
-          "`,r @user r` — Market\n" +
-          "`,r @user rmarket` — Market\n" +
-          "`,r @user rinv` — Invite\n" +
-          "`,r @user rgive` — Giveaway\n" +
-          "`,r @user rconv` — Converter\n" +
-          "`,r @user rall` — All categories"
-      },
-
-      {
-        name: "Verification",
-
-        value:
-          `Create a private verification ticket in <#${VERIFY_CHANNEL_ID}>. ` +
-          "Staff reviews and approves verification manually."
-      },
-
-      {
-        name: "Self Role Commands",
-
-        value:
-          "`,roles` — Ping roles\n" +
-          "`,pings` — Ping roles\n" +
-          "`,age` — Age roles\n" +
-          "`,pronouns` — Pronoun roles\n" +
-          "`,zone` — Time zone roles\n" +
-          "`,refreshroles` — Update all role panels"
-      },
-
-      {
-        name: "Booster Commands",
-
-        value:
-          "`,boosterperks` — Booster perks embed\n" +
-          "`,boostperks` — Booster perks embed\n" +
-          "`,testboost` — Preview boost announcement (Manage Server)"
-      },
-
-      {
-        name: "Tickets",
-
-        value:
-          "`/ticketpanel` — Open the ticket panel\n" +
-          "Use the controls inside your ticket."
-      },
-
-      {
-        name: "Support Commands",
-
-        value:
-          "`,partner`, `,mod`, `,seller`, `,promoter`"
-      },
-
-      {
-        name: "Service Commands",
-
-        value:
-          "`,nitro` / `!nitro`\n" +
-          "`,decor` / `!decor`\n" +
-          "`,boosties` / `!boosties`\n" +
-          "`,sellers` / `!sellers`\n" +
-          "`,staff` / `!staff`"
-      },
-
-      {
-        name: "Additional Commands",
-
-        value:
-          "`!ranked`, `!robuxcashout`, " +
-          "`!testwelcome`, `!testgoodbye`"
+function makeHelpEmbeds(registered = []) {
+  const groups = [
+    ["General & checkout", ["/help", "/question", "/request", "/chuppy bill", ",pay", ",boom", ",afk [reason]", ",client", ",welcome"]],
+    ["Transactions", [",add @user amount", ",add @user amount purchase", ",add @user amount cashout"]],
+    ["Vouch tutorials", Object.keys(VOUCH_TUTORIAL_COMMANDS)],
+    ["Vouch reminders", [",r @user r", ",r @user rmarket", ",r @user rinv", ",r @user rgive", ",r @user rconv", ",r @user rall"]],
+    ["Moderation & verification", [",r @user b reason", ",r @user c", ",appealpanel", ",unblacklistpanel", ",vclose", ",vcancel"]],
+    ["Role panels", [...Object.keys(ROLE_COMMANDS), ",refreshroles", ",fixroles", "!ranked"]],
+    ["Booster perks", [...BOOSTER_PERKS_COMMANDS, ",testboost"]],
+    ["Tickets (handled by tickets.js)", ["/ticketpanel", ",claim", ",forceclaim", ",close", ",reopen", ",delete", ",recoverlogs", ",savelog"]],
+    ["Support & applications", [",partner", ",mod", ",seller", ",promoter"]],
+    ["Services", [",nitro", "!nitro", ",decor", "!decor", ",boosties", "!boosties", ",sellers", "!sellers", ",staff", "!staff", "!robuxcashout"]],
+    ["Testing", ["!testwelcome", "!testgoodbye"]]
+  ];
+  // Discover slash commands, including module subcommands, from this bot only.
+  const slash = new Set(["/vouch", "/help", "/question", "/request", "/chuppy bill", "/ticketpanel"]);
+  function walk(prefix, options) {
+    const children = (options || []).filter(o => o.type === 1 || o.type === 2);
+    if (!children.length) { slash.add(prefix); return; }
+    for (const child of children) walk(`${prefix} ${child.name}`, child.options);
+  }
+  for (const c of registered) if (c.type === 1) walk(`/${c.name}`, c.options);
+  const listed = new Set(groups.flatMap(([, commands]) => commands));
+  const extra = [...slash].filter(x => !listed.has(x)).sort();
+  if (extra.length) groups.push(["Vouch & other registered slash commands", extra]);
+  const fields = [];
+  for (const [name, commands] of groups) {
+    // Discord fenced code blocks provide the native copy action on supported clients.
+    let chunk = "";
+    for (const command of commands) {
+      const block = "```\n" + command + "\n```";
+      if (chunk.length + block.length + 1 > 1000) {
+        fields.push({name, value: chunk}); chunk = "";
       }
-    )
-    .setColor(WHITE)
-    .setThumbnail(
-      "https://cdn.discordapp.com/emojis/1569039366880235560.png"
-    )
-    .setFooter({
-      text: BRAND
-    });
+      chunk += (chunk ? "\n" : "") + block;
+    }
+    if (chunk) fields.push({name, value: chunk});
+  }
+  const embeds = [];
+  for (let i = 0; i < fields.length; i += 5) {
+    embeds.push(new EmbedBuilder().setColor(WHITE)
+      .setTitle(`ᆞ› staff command directory ꒰ ꒱ • ${embeds.length + 1}`)
+      .setDescription(i === 0 ? "Copy a command below. Replace placeholders with your own values. Individual command permissions still apply. Module-only prefix commands not declared in index.js may be absent." : "Copy the command you need below.")
+      .setThumbnail("https://cdn.discordapp.com/emojis/1569039366880235560.png")
+      .addFields(fields.slice(i, i + 5)).setFooter({text: BRAND}));
+  }
+  return embeds;
 }
 
 // ============================================================
@@ -5928,13 +5866,14 @@ async function handleChuppyBill(interaction) {
     .setThumbnail(`https://cdn.discordapp.com/emojis/${BILL_EMOJI_ID}.png?size=128&quality=lossless`)
     .setTimestamp();
 
-  await interaction.channel.send({
+  const billMessage = await interaction.channel.send({
     content: `<@${customer.id}>`,
     embeds: [embed],
     components: [makeBillButtons(customer.id)],
     allowedMentions: { parse: [], users: [customer.id], repliedUser: false }
   });
 
+  await billFlow.register(billMessage, { sellerId: interaction.user.id, customerId: customer.id, total, items, transaction, payment, roblox });
   return interaction.editReply("Your bill was sent to the customer.");
 }
 
@@ -5983,9 +5922,10 @@ async function handleBillResponse(interaction) {
         value: confirmed ? `Confirmed by <@${customerId}>` : `Correction requested by <@${customerId}>`
       } : field))
       .setDescription(confirmed
-        ? "**All transaction information has been confirmed.**\nPayment has not been verified. Staff can record the completed transaction with `,add @user amount`."
+        ? "**All transaction information has been confirmed.**\nPlease send proof of payment. The seller will be asked to verify it in 60 seconds."
         : "**The customer says some information is incorrect.**\nPlease let staff know what needs to be changed. A new bill must be issued.");
 
+    if (confirmed) await billFlow.accept(message);
     await message.edit({
       embeds: [embed],
       components: [makeBillButtons(customerId, true)],
@@ -6090,6 +6030,9 @@ client.on(
         }
       }
 
+      if (interaction.isButton() && interaction.customId.startsWith("chuppys_checkout:")) {
+        return await billFlow.respond(interaction);
+      }
       if (interaction.isButton() && interaction.customId.startsWith(BILL_BUTTON_PREFIX)) {
         return await handleBillResponse(interaction);
       }
@@ -6148,12 +6091,21 @@ client.on(
         interaction.isChatInputCommand() &&
         interaction.commandName === "help"
       ) {
-        return interaction.reply({
-          embeds: [
-            makeHelpEmbed()
-          ],
-          flags: EPHEMERAL
-        });
+        if (!canUseHelp(interaction)) {
+          return interaction.reply(ephemeral("Only Chuppys staff and higher can use /help."));
+        }
+        await interaction.deferReply({ flags: EPHEMERAL });
+        const [guildCommands, globalCommands] = await Promise.all([
+          interaction.guild.commands.fetch().catch(() => new Map()),
+          client.application.commands.fetch().catch(() => new Map())
+        ]);
+        const pages = makeHelpEmbeds([...guildCommands.values(), ...globalCommands.values()]);
+        // One embed per private message avoids Discord's combined 6000-character limit.
+        await interaction.editReply({ embeds: [pages[0]], allowedMentions: NONE });
+        for (const page of pages.slice(1)) {
+          await interaction.followUp({ embeds: [page], flags: EPHEMERAL, allowedMentions: NONE });
+        }
+        return;
       }
 
       // /request
