@@ -302,8 +302,30 @@ const CLIENT_EMOJI_ID =
 const CLIENT_EMOJI =
   "<:mochaa:1569091548468219985>";
 
-const WELCOME_ROLE_ID =
-  "1531039846871728248";
+// Optional exact role ID; otherwise locate the existing Non Chuppy role by name.
+const NON_CHUPPY_ROLE_ID = process.env.NON_CHUPPY_ROLE_ID || "";
+
+async function findNonChuppyRole(guild) {
+  if (NON_CHUPPY_ROLE_ID) {
+    const role = await guild.roles.fetch(NON_CHUPPY_ROLE_ID);
+    if (!role || role.id === guild.id || role.id === CHUPPYS_ROLE_ID ||
+        PING_ROLE_IDS.includes(role.id) || role.id === CLIENT_ROLE_ID) {
+      throw new Error("Invalid NON_CHUPPY_ROLE_ID configuration.");
+    }
+    return role;
+  }
+  const roles = await guild.roles.fetch();
+  const matches = roles.filter(role =>
+    role.id !== guild.id && !role.managed &&
+    ["nonchuppy", "nonchuppys"].includes(
+      role.name.normalize("NFKC").toLowerCase().replace(/[^a-z0-9]/g, "")
+    )
+  );
+  if (matches.size !== 1) {
+    throw new Error("Non Chuppy role missing or ambiguous; set NON_CHUPPY_ROLE_ID in Render.");
+  }
+  return matches.first();
+}
 
 const VERIFICATION_TICKET_CATEGORY_ID =
   process.env.VERIFICATION_TICKET_CATEGORY_ID || "";
@@ -2752,12 +2774,11 @@ async function approveVerification(message, targetId) {
       return;
     }
 
-    if (member.roles.cache.has(CHUPPYS_ROLE_ID)) {
-      await privateNotice(
-        message.author,
-        "This member is already verified."
-      );
+    const nonChuppyRole = await findNonChuppyRole(guild);
+    const alreadyVerified = member.roles.cache.has(CHUPPYS_ROLE_ID);
 
+    if (alreadyVerified && !member.roles.cache.has(nonChuppyRole.id)) {
+      await privateNotice(message.author, "This member is already verified.");
       return;
     }
 
@@ -2783,9 +2804,9 @@ async function approveVerification(message, targetId) {
       !bot.permissions.has(
         PermissionFlagsBits.ManageRoles
       ) ||
-      verifiedRole.managed ||
-      verifiedRole.position >=
-        bot.roles.highest.position
+      !member.manageable ||
+      !nonChuppyRole.editable ||
+      !verifiedRole.editable
     ) {
       await privateNotice(
         message.author,
@@ -2796,11 +2817,15 @@ async function approveVerification(message, targetId) {
       return;
     }
 
-    await member.roles.add(
-      CHUPPYS_ROLE_ID,
-      `Manually verified by ${message.author.tag} ` +
-      `in ticket ${message.channel.id}`
-    );
+    const verificationReason =
+      `Manually verified by ${message.author.tag} in ticket ${message.channel.id}`;
+
+    if (!alreadyVerified) {
+      await member.roles.add(CHUPPYS_ROLE_ID, verificationReason);
+    }
+    if (member.roles.cache.has(nonChuppyRole.id)) {
+      await member.roles.remove(nonChuppyRole.id, verificationReason);
+    }
 
     const rulesUrl =
       `https://discord.com/channels/` +
@@ -4855,7 +4880,7 @@ function canUseHelp(interaction) {
 
 function makeHelpEmbeds(registered = []) {
   const groups = [
-    ["General & checkout", ["/help", "/question", "/request", "/chuppy bill", ",pay", ",boom", ",afk [reason]", ",client", ",welcome"]],
+    ["General & checkout", ["/help", "/question", "/request", "/chuppy bill", ",pay", ",dman", ",boom", ",afk [reason]", ",client", ",welcome"]],
     ["Transactions", [",add @user amount", ",add @user amount purchase", ",add @user amount cashout", ",history @user", ",removep @user amount", ",removec @user amount"]],
     ["Vouch tutorials", Object.keys(VOUCH_TUTORIAL_COMMANDS)],
     ["Vouch reminders", [",r @user r", ",r @user rmarket", ",r @user rinv", ",r @user rgive", ",r @user rconv", ",r @user rall"]],
@@ -5054,6 +5079,26 @@ async function sendPaymentEmbed(channel) {
 
   console.log(`[PAY] Payment embed sent: ${sent.id}`);
   return sent;
+}
+
+// ============================================================
+// DMAN SELLER PAYMENT METHODS
+// ============================================================
+
+async function sendDmanPaymentEmbed(channel) {
+  const embed = whiteEmbed(
+    "Dman Payment Methods",
+    "Choose a payment method below.\n\n" +
+    "Please send a screenshot of your receipt after payment."
+  ).setThumbnail(PAYMENT_EMOJI_URL).addFields(
+    { name: "Cash App", value: "`$WhosDman`\nUse an accurate payment note (food or groceries only if applicable)." },
+    { name: "PayPal", value: "`PayPal.me/DennisBajao`\nPayPal balance only. Use an accurate note and Goods & Services for purchases." }
+  );
+  const buttons = new ActionRowBuilder().addComponents(
+    new ButtonBuilder().setLabel("Cash App").setStyle(ButtonStyle.Link).setURL("https://cash.app/$WhosDman"),
+    new ButtonBuilder().setLabel("PayPal").setStyle(ButtonStyle.Link).setURL("https://www.paypal.me/DennisBajao")
+  );
+  return channel.send({ embeds: [embed], components: [buttons], allowedMentions: NONE });
 }
 
 // ============================================================
@@ -6592,6 +6637,21 @@ client.on(
         });
 
     try {
+      // Dman seller payment methods.
+      if (cmd === ",dman") {
+        const key = `dman:${message.channel.id}`;
+        if (!lock(locks.payment, key)) return;
+        try {
+          await sendDmanPaymentEmbed(message.channel);
+        } catch (error) {
+          console.error("[DMAN PAY]", error);
+          await reply("I couldn't send Dman's payment methods. Please check my channel permissions.").catch(console.error);
+        } finally {
+          locks.payment.delete(key);
+        }
+        return;
+      }
+
       // Pay.
 
       if (cmd === ",pay") {
@@ -7496,14 +7556,15 @@ client.on(
 
   async member => {
     try {
-      await member.roles.add(
-        WELCOME_ROLE_ID
-      ).catch(error => {
-        console.error(
-          "[WELCOME] Role:",
-          error
-        );
-      });
+      // Assign the unverified role immediately, not the welcome ping role.
+      if (!GUILD_ID || member.guild.id === GUILD_ID) {
+        try {
+          const role = await findNonChuppyRole(member.guild);
+          await member.roles.add(role.id, "Automatic Non Chuppy role on join");
+        } catch (error) {
+          console.error("[WELCOME] Non Chuppy role:", error);
+        }
+      }
 
       const channel =
         await member.guild.channels.fetch(
