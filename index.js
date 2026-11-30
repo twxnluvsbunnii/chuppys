@@ -4967,8 +4967,8 @@ function paymentMethods() {
   return [
     {
       name: "Cash App",
-      details: "$yysluvv",
-      url: "https://cash.app/$yysluvv"
+      details: "$twxnsrevenge",
+      url: "https://cash.app/$twxnsrevenge"
     },
 
     {
@@ -5092,7 +5092,7 @@ async function sendDmanPaymentEmbed(channel) {
     "Please send a screenshot of your receipt after payment."
   ).setThumbnail(PAYMENT_EMOJI_URL).addFields(
     { name: "Cash App", value: "`$WhosDman`\nUse an accurate payment note (food or groceries only if applicable)." },
-    { name: "PayPal", value: "`PayPal.me/DennisBajao`\nPayPal balance only. Use an accurate note and Goods & Services for purchases." },
+    { name: "PayPal", value: "`PayPal.me/DennisBajao`\nPayPal balance only. Use an accurate note and friends & family only for purchases." },
     { name: "Zelle", value: "`cali4dj@gmail.com`" }
   );
   const buttons = new ActionRowBuilder().addComponents(
