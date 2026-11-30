@@ -5092,7 +5092,8 @@ async function sendDmanPaymentEmbed(channel) {
     "Please send a screenshot of your receipt after payment."
   ).setThumbnail(PAYMENT_EMOJI_URL).addFields(
     { name: "Cash App", value: "`$WhosDman`\nUse an accurate payment note (food or groceries only if applicable)." },
-    { name: "PayPal", value: "`PayPal.me/DennisBajao`\nPayPal balance only. Use an accurate note and Goods & Services for purchases." }
+    { name: "PayPal", value: "`PayPal.me/DennisBajao`\nPayPal balance only. Use an accurate note and Goods & Services for purchases." },
+    { name: "Zelle", value: "`cali4dj@gmail.com`" }
   );
   const buttons = new ActionRowBuilder().addComponents(
     new ButtonBuilder().setLabel("Cash App").setStyle(ButtonStyle.Link).setURL("https://cash.app/$WhosDman"),
