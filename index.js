@@ -4880,14 +4880,14 @@ function canUseHelp(interaction) {
 
 function makeHelpEmbeds(registered = []) {
   const groups = [
-    ["General & checkout", ["/help", "/question", "/request", "/chuppy bill", ",pay", ",dman", ",boom", ",afk [reason]", ",client", ",welcome"]],
-    ["Transactions", [",add @user amount", ",add @user amount purchase", ",add @user amount cashout", ",history @user", ",removep @user amount", ",removec @user amount"]],
-    ["Vouch tutorials", Object.keys(VOUCH_TUTORIAL_COMMANDS)],
-    ["Vouch reminders", [",r @user r", ",r @user rmarket", ",r @user rinv", ",r @user rgive", ",r @user rconv", ",r @user rall"]],
+    ["General Commands", ["/help", "/question", "/request", "/vouch", "/chuppy bill", ",pay", ",dman", ",boom", ",afk [reason]", ",client", ",welcome"]],
+    ["Vouch Tutorial Commands", Object.keys(VOUCH_TUTORIAL_COMMANDS)],
+    ["Vouch Reminder Commands", [",r @user r", ",r @user rmarket", ",r @user rinv", ",r @user rgive", ",r @user rconv", ",r @user rall"]],
     ["Moderation & verification", [",r @user b reason", ",r @user c", ",appealpanel", ",unblacklistpanel", ",vclose", ",vcancel"]],
-    ["Role panels", [...Object.keys(ROLE_COMMANDS), ",refreshroles", ",fixroles", "!ranked"]],
+    ["Self Role Commands", [...Object.keys(ROLE_COMMANDS), ",refreshroles", ",fixroles", "!ranked"]],
     ["Booster perks", [...BOOSTER_PERKS_COMMANDS, ",testboost"]],
     ["Tickets (handled by tickets.js)", ["/ticketpanel", ",claim", ",forceclaim", ",close", ",reopen", ",delete", ",recoverlogs", ",savelog"]],
+    ["Transactions", [",add @user amount", ",add @user amount purchase", ",add @user amount cashout", ",history @user", ",removep @user amount", ",removec @user amount"]],
     ["Support & applications", [",partner", ",mod", ",seller", ",promoter"]],
     ["Services", [",nitro", "!nitro", ",decor", "!decor", ",boosties", "!boosties", ",sellers", "!sellers", ",staff", "!staff", "!robuxcashout"]],
     ["Testing", ["!testwelcome", "!testgoodbye"]]
@@ -4903,28 +4903,59 @@ function makeHelpEmbeds(registered = []) {
   const listed = new Set(groups.flatMap(([, commands]) => commands));
   const extra = [...slash].filter(x => !listed.has(x)).sort();
   if (extra.length) groups.push(["Vouch & other registered slash commands", extra]);
-  const fields = [];
+  const descriptions = {
+    "/help": "Command menu", "/question": "Ask a question", "/request": "Request stock",
+    "/vouch": "Submit a vouch", "/chuppy bill": "Create a customer bill",
+    ",pay": "Payment methods", ",dman": "Dman payment methods", ",boom": "Boom message",
+    ",afk [reason]": "Set AFK", ",client": "Client role panel", ",welcome": "Verification welcome embed",
+    ",add @user amount": "Record spending", ",add @user amount purchase": "Record purchase",
+    ",add @user amount cashout": "Record cash-out", ",history @user": "Transaction history",
+    ",removep @user amount": "Remove purchase amount", ",removec @user amount": "Remove cash-out amount",
+    "!vouchtut": "Update all tutorials", "!personalvouchtut": "Chuppys Market",
+    "!marketvouchtut": "Regular Market", "!invitevouchtut": "Invite Challenge",
+    "!giveawayvouchtut": "Giveaway", "!convertervouchtut": "Converter Fees",
+    ",r @user r": "Market", ",r @user rmarket": "Market", ",r @user rinv": "Invite",
+    ",r @user rgive": "Giveaway", ",r @user rconv": "Converter", ",r @user rall": "All categories",
+    ",r @user b reason": "Blacklist member", ",r @user c": "Give Chuppy and remove Non Chuppy role",
+    ",appealpanel": "Appeal panel", ",unblacklistpanel": "Unblacklist request panel",
+    ",vclose": "Close verification ticket", ",vcancel": "Cancel verification ticket",
+    ",refreshroles": "Refresh role panels", ",fixroles": "Repair role panels", "!ranked": "Ranked roles",
+    ",testboost": "Test boost message", "/ticketpanel": "Open ticket panel",
+    ",claim": "Claim ticket", ",forceclaim": "Force claim ticket", ",close": "Close ticket",
+    ",reopen": "Reopen ticket", ",delete": "Delete ticket", ",recoverlogs": "Recover logs", ",savelog": "Save log",
+    ",partner": "Partnership information", ",mod": "Moderator information", ",seller": "Seller information",
+    ",promoter": "Promoter information", "!testwelcome": "Test welcome", "!testgoodbye": "Test goodbye"
+  };
+  const sections = [];
   for (const [name, commands] of groups) {
-    // Discord fenced code blocks provide the native copy action on supported clients.
-    let chunk = "";
+    let section = `**${name}**`;
     for (const command of commands) {
-      const block = "```\n" + command + "\n```";
-      if (chunk.length + block.length + 1 > 1000) {
-        fields.push({name, value: chunk}); chunk = "";
+      const detail = descriptions[command];
+      const line = `\`${command}\`${detail ? ` — ${detail}` : ""}`;
+      if (section.length + line.length + 1 > 3500) {
+        sections.push(section);
+        section = `**${name} (continued)**`;
       }
-      chunk += (chunk ? "\n" : "") + block;
+      section += "\n" + line;
     }
-    if (chunk) fields.push({name, value: chunk});
+    sections.push(section);
   }
-  const embeds = [];
-  for (let i = 0; i < fields.length; i += 5) {
-    embeds.push(new EmbedBuilder().setColor(WHITE)
-      .setTitle(`ᆞ› staff command directory ꒰ ꒱ • ${embeds.length + 1}`)
-      .setDescription(i === 0 ? "Copy a command below. Replace placeholders with your own values. Individual command permissions still apply. Module-only prefix commands not declared in index.js may be absent." : "Copy the command you need below.")
-      .setThumbnail("https://cdn.discordapp.com/emojis/1569039366880235560.png")
-      .addFields(fields.slice(i, i + 5)).setFooter({text: BRAND}));
+  const pages = [];
+  let body = "Here is a list of available commands.";
+  for (const section of sections) {
+    if (body.length + section.length + 2 > 3900) {
+      pages.push(body);
+      body = "";
+    }
+    body += (body ? "\n\n" : "") + section;
   }
-  return embeds;
+  if (body) pages.push(body);
+  return pages.map((description, i) => new EmbedBuilder()
+    .setColor(WHITE)
+    .setTitle(i === 0 ? ".gg/chuppys Bot Commands" : ".gg/chuppys Bot Commands (continued)")
+    .setDescription(description)
+    .setThumbnail("https://cdn.discordapp.com/emojis/1569039366880235560.png")
+    .setFooter({text: BRAND}));
 }
 
 // ============================================================
