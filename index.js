@@ -63,6 +63,13 @@ const {
 const PORT = Number(process.env.PORT) || 3000;
 
 http.createServer((req, res) => {
+  if (["/internal/stock/poll", "/internal/stock/result"].includes(req.url)) {
+    return require("./bill-integrations").handle(req,res);
+  }
+  if (req.url === "/internal/bill/credit") {
+    if (typeof client.handleBillCredit !== "function") { res.writeHead(503); return res.end(JSON.stringify({ok:false})); }
+    return client.handleBillCredit(req,res);
+  }
   res.writeHead(200, {
     "Content-Type": "text/plain"
   });
@@ -705,6 +712,7 @@ const CHUPPY_COMMAND = new SlashCommandBuilder()
           .setMaxLength(20)
           .setRequired(true)
       )
+      .addStringOption(option => option.setName("inventory").setDescription("Live inventory category").setRequired(true).addChoices(...[["Baddies Stock","stock"],["Baddies Skins","skins"],["Lims","lims"],["MM2","mm2"],["Cash-out Weapons","cashoutweapons"],["Cash-out Skins","cashoutskins"]].map(([name,value])=>({name,value}))))
       .addStringOption(option =>
         option.setName("transaction")
           .setDescription("Purchase or Cash-out (defaults to ticket type or Purchase).")
@@ -776,79 +784,7 @@ const client = new Client({
 require("./vouch")(client);
 // Keep the existing transaction module and its storage unchanged.
 // Adapt only its message listeners so existing history and rewards are reused.
-const transactionListenersBefore = new Set(client.listeners(Events.MessageCreate));
 require("./transactions")(client);
-const transactionListeners = client.listeners(Events.MessageCreate)
-  .filter(listener => !transactionListenersBefore.has(listener));
-const transactionAddJobs = new Set();
-if (!transactionListeners.length) {
-  console.warn("[TRANSACTIONS] No synchronous message listener found; ,add adapter unavailable.");
-} else {
-  for (const listener of transactionListeners) {
-    client.removeListener(Events.MessageCreate, listener);
-  }
-  client.on(Events.MessageCreate, async message => {
-    const raw = message.content?.trim() || "";
-    if (!message.guild || message.guild.id !== GUILD_ID || message.author.bot) {
-      for (const listener of transactionListeners) await listener.call(client, message);
-      return;
-    }
-    try {
-      if (/^,(?:addp|addc)(?:\s|$)/i.test(raw)) {
-        if (isVerificationStaff(message.member) || canManageServer(message.member)) {
-          await message.reply({ content: "Use `,add @user amount` instead.", allowedMentions: NONE });
-        }
-        return;
-      }
-      if (!/^,add(?:\s|$)/i.test(raw)) {
-        for (const listener of transactionListeners) await listener.call(client, message);
-        return;
-      }
-      if (!rememberEvent(transactionAddJobs, message.id)) return;
-      const match = raw.match(/^,add\s+<@!?(\d{17,20})>\s+\$?(\d+(?:\.\d{1,2})?)\s*(?:(purchase|cash[ -]?out))?$/i);
-      if (!match || Number(match[2]) <= 0 || !Number.isFinite(Number(match[2]))) {
-        return await message.reply({ content: "Use `,add @user amount`.", allowedMentions: NONE });
-      }
-      const type = await resolveAddTransactionType(message, match[1], match[3]);
-      if (!type) {
-        return await message.reply({ content: "I couldn't identify the transaction type. Use `,add @user amount purchase` or `,add @user amount cashout` in this channel.", allowedMentions: NONE });
-      }
-      // Give the legacy transaction handler the command it already understands.
-      // The original Discord message, user, channel, ID and permissions stay intact.
-      const legacy = new Proxy(message, {
-        get(target, key) {
-          if (key === "content") return `,${type === "cashout" ? "addc" : "addp"} <@${match[1]}> ${match[2]}`;
-          const value = Reflect.get(target, key, target);
-          return typeof value === "function" ? value.bind(target) : value;
-        }
-      });
-      for (const listener of transactionListeners) await listener.call(client, legacy);
-    } catch (error) {
-      console.error("[TRANSACTIONS ADD]", error);
-    }
-  });
-}
-
-async function resolveAddTransactionType(message, customerId, explicit) {
-  if (explicit) return /^cash/i.test(explicit) ? "cashout" : "purchase";
-  const name = String(message.channel.name || "");
-  if (/^cash[ _-]?out(?:[ _-]|$)/i.test(name)) return "cashout";
-  if (/^purchase(?:[ _-]|$)/i.test(name)) return "purchase";
-  // A confirmed bill for this customer can identify the type in other channels.
-  const recent = await message.channel.messages.fetch({ limit: 100 }).catch(() => null);
-  if (!recent) return null;
-  for (const entry of recent.values()) {
-    if (entry.author.id !== client.user.id) continue;
-    const bill = entry.embeds.find(embed => embed.title === "ᆞ› chuppy bill ꒰ ꒱" &&
-      embed.fields.some(field => field.name === "Customer" && field.value === `<@${customerId}>`));
-    if (!bill) continue;
-    if (!bill.fields.some(field => field.name === "Status" && field.value.startsWith("Confirmed by"))) return null;
-    const type = bill.fields.find(field => field.name === "Transaction")?.value;
-    return type === "Cash-out" ? "cashout" : "purchase";
-  }
-  return null;
-}
-
 const billFlow = require("./bill-flow")({ client, isVerificationStaff, ephemeral, whiteEmbed, NONE, GUILD_ID });
 const ticketModule = require("./tickets");
 
@@ -4920,7 +4856,7 @@ function canUseHelp(interaction) {
 function makeHelpEmbeds(registered = []) {
   const groups = [
     ["General & checkout", ["/help", "/question", "/request", "/chuppy bill", ",pay", ",boom", ",afk [reason]", ",client", ",welcome"]],
-    ["Transactions", [",add @user amount", ",add @user amount purchase", ",add @user amount cashout"]],
+    ["Transactions", [",add @user amount", ",add @user amount purchase", ",add @user amount cashout", ",history @user", ",removep @user amount", ",removec @user amount"]],
     ["Vouch tutorials", Object.keys(VOUCH_TUTORIAL_COMMANDS)],
     ["Vouch reminders", [",r @user r", ",r @user rmarket", ",r @user rinv", ",r @user rgive", ",r @user rconv", ",r @user rall"]],
     ["Moderation & verification", [",r @user b reason", ",r @user c", ",appealpanel", ",unblacklistpanel", ",vclose", ",vcancel"]],
@@ -5817,8 +5753,9 @@ async function handleChuppyBill(interaction) {
     return interaction.reply(ephemeral("Only authorized staff can create bills."));
   }
 
-  const transaction = interaction.options.getString("transaction") ||
-    (/^cash[ _-]?out(?:[ _-]|$)/i.test(interaction.channel?.name || "") ? "cashout" : "purchase");
+  const inventory = interaction.options.getString("inventory", true);
+  const transaction = interaction.options.getString("transaction") || (inventory.startsWith("cashout") ? "cashout" : "purchase");
+  if ((transaction === "cashout") !== inventory.startsWith("cashout")) return interaction.reply(ephemeral("Transaction and inventory category must match."));
   const customer = interaction.options.getUser("customer", true);
   const total = interaction.options.getNumber("total", true);
   const items = interaction.options.getString("items", true).trim();
@@ -5873,7 +5810,7 @@ async function handleChuppyBill(interaction) {
     allowedMentions: { parse: [], users: [customer.id], repliedUser: false }
   });
 
-  await billFlow.register(billMessage, { sellerId: interaction.user.id, customerId: customer.id, total, items, transaction, payment, roblox });
+  await billFlow.register(billMessage, { sellerId: interaction.user.id, customerId: customer.id, total, items, transaction, payment, roblox, inventory });
   return interaction.editReply("Your bill was sent to the customer.");
 }
 
