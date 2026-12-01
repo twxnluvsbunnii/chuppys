@@ -1243,58 +1243,9 @@ async function handleWelcomeCommand(message) {
       allowedMentions: NONE
     };
 
-    const previousMessageId =
-      welcomeMessageIds.get(channelId);
-
-    if (previousMessageId) {
-      try {
-        const previousMessage =
-          await message.channel.messages.fetch(
-            previousMessageId
-          );
-
-        if (
-          previousMessage &&
-          previousMessage.author.id === client.user.id
-        ) {
-          await previousMessage.edit(payload);
-          return;
-        }
-
-      } catch (error) {
-        console.warn(
-          "[WELCOME] Previous message unavailable:",
-          error.message
-        );
-      }
-
-      welcomeMessageIds.delete(channelId);
-    }
-
-    const result = await upsertBotMessage(
-      message.channel,
-
-      msg =>
-        msg.embeds.some(
-          embed =>
-            embed.title === VERIFICATION_WELCOME_TITLE
-        ),
-
-      payload,
-
-      10
-    );
-
-    welcomeMessageIds.set(
-      channelId,
-      result.message.id
-    );
-
-    console.log(
-      `[WELCOME] ${
-        result.updated ? "Updated" : "Sent"
-      } embed in ${channelId}`
-    );
+    const sent = await message.channel.send(payload);
+    welcomeMessageIds.set(channelId, sent.id);
+    console.log(`[VERIFY] Sent welcome embed in ${channelId}`);
 
   } catch (error) {
     console.error(
@@ -6742,13 +6693,13 @@ client.on(
         return;
       }
 
-      if (await handleBoom(message, raw)) return;
-
-      // ,verify
-
+      // Verification welcome command.
       if (cmd === ",verify") {
+        console.log(`[VERIFY] Command received in ${message.channel.id}`);
         return await handleWelcomeCommand(message);
       }
+
+      if (await handleBoom(message, raw)) return;
 
       // Old verification close commands.
 
