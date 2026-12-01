@@ -2,7 +2,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { ActionRowBuilder, ButtonBuilder, ButtonStyle, Events } = require('discord.js');
-module.exports = ({client, isVerificationStaff, ephemeral, whiteEmbed, NONE, GUILD_ID}) => {
+module.exports = ({client, isVerificationStaff, ephemeral, whiteEmbed, NONE, GUILD_ID, sendPaymentEmbed, sendBillClientEmbed}) => {
   const dir = process.env.BILL_DATA_DIR || process.env.SPENDING_DATA_DIR || __dirname;
   fs.mkdirSync(dir,{recursive:true});
   const file = path.join(dir,'bill-workflow.json');
@@ -13,8 +13,17 @@ module.exports = ({client, isVerificationStaff, ephemeral, whiteEmbed, NONE, GUI
   function row(id,stage){return new ActionRowBuilder().addComponents(...['yes','no'].map(a=>new ButtonBuilder().setCustomId(`chuppys_checkout:${id}:${stage}:${a}`).setLabel(a==='yes'?'Yes':'No').setStyle(a==='yes'?ButtonStyle.Success:ButtonStyle.Danger)));}
   function embed(title,description,b){return whiteEmbed(title,description).addFields({name:'Customer',value:`<@${b.customerId}>`},{name:'Items',value:b.items.replace(/@/g,'＠').slice(0,1000)},{name:'Total',value:`$${b.total.toFixed(2)}`}).setTimestamp();}
   async function register(message,b){bills[message.id]={...b,channelId:message.channel.id,state:'customer',id:message.id};save();}
-  async function accept(message){const b=bills[message.id];if(!b) throw Error('Reissue this bill using the updated command.');if(b.state==='customer'){b.state='payment_wait';b.due=Date.now()+60000;save();}}
-  async function tick(){if(busy)return;busy=true;try{for(const b of Object.values(bills)){if(!['payment_wait','trade_wait','history_wait','payment_processing'].includes(b.state)||b.due>Date.now()||locks.has(b.id))continue;locks.add(b.id);try{if(b.state==='payment_processing'){
+  async function accept(message){const b=bills[message.id];if(!b) throw Error('Reissue this bill using the updated command.');if(b.state==='customer'){b.state=b.transaction==='purchase'?'pay_send':'payment_wait';b.due=Date.now()+(b.transaction==='purchase'?0:60000);save();}}
+  async function tick(){if(busy)return;busy=true;try{for(const b of Object.values(bills)){if(!['payment_wait','trade_wait','history_wait','payment_processing','pay_send','client_send'].includes(b.state)||b.due>Date.now()||locks.has(b.id))continue;locks.add(b.id);try{if(b.state==='pay_send'){
+    const ch=await client.channels.fetch(b.channelId);
+    if(ch.permissionsFor(ch.guild.roles.everyone)?.has('ViewChannel')) throw Error('Use a private ticket for payment details');
+    await sendPaymentEmbed(ch, 'p'+b.id);
+    b.state='payment_wait';b.due=Date.now()+60000;save();continue;
+  }if(b.state==='client_send'){
+    const ch=await client.channels.fetch(b.channelId);
+    await sendBillClientEmbed(ch,'c'+b.id);
+    b.state='complete';save();continue;
+  }if(b.state==='payment_processing'){
     const a=adapter();
     const ch=await client.channels.fetch(b.channelId);
     const link=process.env.CHUPPY_PRIVATE_SERVER_URL;
@@ -23,7 +32,7 @@ module.exports = ({client, isVerificationStaff, ephemeral, whiteEmbed, NONE, GUI
     b.stockDone=true;save();
     if(!b.linkSent){await ch.send({embeds:[embed('ᆞ› payment verified ꒰ ꒱',`Payment verified. [Join the private server](${link})`,b)],allowedMentions:NONE});b.linkSent=true;save();}
     b.state='trade_wait';b.due=Date.now()+30000;save();continue;
-  }if(b.state==='history_wait'){const ch=await client.channels.fetch(b.channelId);await ch.send({embeds:[embed('ᆞ› transaction completed ꒰ ꒱', 'Payment verified. Trade completed. Transaction history recorded.'+(b.rolesOK?'':' Some reward roles could not be granted.'),b),b.history],allowedMentions:NONE});b.state='complete';delete b.history;save();continue;}const stage=b.state==='payment_wait'?'payment':'trade';const ch=await client.channels.fetch(b.channelId);const msg=await ch.send({content:`<@${b.sellerId}>`,embeds:[embed(stage==='payment'?'ᆞ› payment confirmation ꒰ ꒱':'ᆞ› trade confirmation ꒰ ꒱',stage==='payment'?(b.transaction==='cashout'?'Have you verified proof of payout?':'Have you received and verified proof of payment?'):'Is this trade done?',b)],components:[row(b.id,stage)],allowedMentions:{parse:[],users:[b.sellerId]}});b.promptId=msg.id;b.state=stage;save();}catch(e){console.error('[BILL TIMER]',e);}finally{locks.delete(b.id);}}}finally{busy=false;}}
+  }if(b.state==='history_wait'){const ch=await client.channels.fetch(b.channelId);await ch.send({embeds:[embed('ᆞ› transaction completed ꒰ ꒱', (b.transaction==='purchase'?'Payment verified. Live stock updated. Customer spending recorded. ':'Payout verified. ')+'Trade completed. Transaction history recorded.'+(b.rolesOK?'':' Some reward roles could not be granted.'),b),b.history],allowedMentions:NONE,nonce:'h'+b.id,enforceNonce:true});b.state=b.transaction==='purchase'?'client_send':'complete';delete b.history;save();continue;}const stage=b.state==='payment_wait'?'payment':'trade';const ch=await client.channels.fetch(b.channelId);const msg=await ch.send({content:`<@${b.sellerId}>`,embeds:[embed(stage==='payment'?'ᆞ› payment confirmation ꒰ ꒱':'ᆞ› trade confirmation ꒰ ꒱',stage==='payment'?(b.transaction==='cashout'?'Have you verified proof of payout?':'Have you received and verified proof of payment?'):'Is this trade done?',b)],components:[row(b.id,stage)],allowedMentions:{parse:[],users:[b.sellerId]}});b.promptId=msg.id;b.state=stage;save();}catch(e){console.error('[BILL TIMER]',e);}finally{locks.delete(b.id);}}}finally{busy=false;}}
   client.once(Events.ClientReady,()=>{const timer=setInterval(()=>tick().catch(console.error),1000);timer.unref();});
   // Integration contract: stock and transaction adapters must be idempotent by bill.id.
   function adapter(){return require('./bill-integrations')(client,GUILD_ID);}
@@ -44,7 +53,7 @@ module.exports = ({client, isVerificationStaff, ephemeral, whiteEmbed, NONE, GUI
         if(!b.stockDone||!b.linkSent)throw Error('Payment processing is incomplete.');
         if(!b.tradeConfirmedAt){b.tradeConfirmedAt=Date.now();save();} const receipt=await a.recordTransaction({...b});
         if(!receipt.history)throw Error('Updated transactions.js required for history display.');
-        b.history=receipt.history;b.rolesOK=receipt.rolesOK;b.state='history_wait';b.due=Date.now();save();await i.message.edit({components:[]});
+        b.history=receipt.history;b.rolesOK=receipt.rolesOK;b.state='history_wait';b.due=Date.now();save();await i.message.edit({components:[]});await i.followUp(ephemeral('Trade confirmed. Transaction recorded. Posting your completion and client messages now.'));
       }
     }catch(e){console.error('[BILL WORKFLOW]',e);await i.followUp(ephemeral('Checkout paused. Stock or transaction integration may be missing or failed. Contact the owner before retrying.')).catch(console.error);}finally{locks.delete(id);}
   }
