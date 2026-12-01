@@ -5290,11 +5290,12 @@ async function sendBoostiesServices(channel) {
 
 function makeSellersEmbed() {
   const sellers = [
+    ["1490962480963260466", "seller", "no limit"],
+    ["1530733554869473320", "seller", "no limit"],
     ["1079241163455873074", "seller", "no limit"],
-    ["1473335012769267807", "seller", "$100"],
-    ["1472856287527309313", "seller", "$100"],
-    ["1269188505935024141", "seller", "$250"],
-    ["1427118849215692920", "seller", "$50"],
+    ["1398772218359451668", "seller", "no limit"],
+    ["1473335012769267807", "seller", "$350"],
+    ["607007033891225601", "seller", "$350"],
     ["1328450205774909441", "seller", "$100"]
   ];
 
@@ -5329,14 +5330,15 @@ function makeSellersEmbed() {
 
 function makeStaffEmbed() {
   const staff = [
-    ["1530733554869473320", "owner | seller", "no limit"],
-    ["1490962480963260466", "owner | seller", "no limit"],
-    ["1381473377696350238", "Admin | staff", ""],
-    ["727673410737668107", "Admin | staff", ""],
-    ["1079241163455873074", "Admin | staff", ""],
-    ["1398772218359451668", "Mod | staff", ""],
-    ["941559349808091167", "Mod | staff", ""],
-    ["1494112860341670020", "Mod | staff", ""]
+    ["1530733554869473320", "owner | seller | staff", "no limit"],
+    ["1490962480963260466", "owner | seller | staff", "no limit"],
+    ["1381473377696350238", "sneior admin | staff"],
+    ["727673410737668107", "senior admin | staff"],
+    ["1079241163455873074", "admin | staff"],
+    ["1398772218359451668", "admin | staff"],
+    ["941559349808091167", "senior mod | staff"],
+    ["1225580455600853136", "senior mod | staff"],
+    ["1494112860341670020", "mod | staff"]
   ];
 
   const lines = [
