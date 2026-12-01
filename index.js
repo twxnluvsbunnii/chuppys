@@ -803,6 +803,10 @@ const client = new Client({
 // LOAD MODULES
 // ============================================================
 
+const timerModule = require("./timer");
+const calculatorModule = require("./calculator");
+const timerRuntime = timerModule.init(client);
+
 require("./vouch")(client);
 // Keep the existing transaction module and its storage unchanged.
 // Adapt only its message listeners so existing history and rewards are reused.
@@ -1190,7 +1194,7 @@ async function upsertBotMessage(
 }
 
 // ============================================================
-// FAST ,WELCOME EMBED
+// FAST ,VERIFY EMBED
 // ============================================================
 
 function makeVerificationWelcomeEmbed() {
@@ -2911,7 +2915,9 @@ async function registerQuestionCommand() {
       REQUEST_COMMAND,
       HELP_COMMAND,
       CHUPPY_COMMAND,
-      ticketModule.command
+      ticketModule.command,
+      timerModule.command,
+      calculatorModule.command
     ];
 
     for (const definition of commands) {
@@ -4884,7 +4890,8 @@ function canUseHelp(interaction) {
 
 function makeHelpEmbeds(registered = []) {
   const groups = [
-    ["General Commands", ["/help", "/question", "/request", "/vouch", "/chuppy bill", ",pay", ",dman", ",boom", ",afk [reason]", ",client", ",welcome"]],
+    ["General Commands", ["/help", "/question", "/request", "/vouch", "/chuppy bill", ",pay", ",dman", ",boom", ",afk [reason]", ",client", ",verify"]],
+    ["Utilities", ["/timer create", "/timer list", "/timer cancel", "/calculator"]],
     ["Vouch Tutorial Commands", Object.keys(VOUCH_TUTORIAL_COMMANDS)],
     ["Vouch Reminder Commands", [",r @user r", ",r @user rmarket", ",r @user rinv", ",r @user rgive", ",r @user rconv", ",r @user rall"]],
     ["Moderation & verification", [",r @user b reason", ",r @user c", ",appealpanel", ",unblacklistpanel", ",vclose", ",vcancel"]],
@@ -4911,7 +4918,9 @@ function makeHelpEmbeds(registered = []) {
     "/help": "Command menu", "/question": "Ask a question", "/request": "Request stock",
     "/vouch": "Submit a vouch", "/chuppy bill": "Create a customer bill",
     ",pay": "Payment methods", ",dman": "Dman payment methods", ",boom": "Boom message",
-    ",afk [reason]": "Set AFK", ",client": "Client role panel", ",welcome": "Verification welcome embed",
+    ",afk [reason]": "Set AFK", ",client": "Client role panel", ",verify": "Verification welcome embed",
+    "/timer create": "Create a reminder", "/timer list": "View your timers",
+    "/timer cancel": "Cancel your timer", "/calculator": "Calculate a math expression",
     ",add @user amount": "Record spending", ",add @user amount purchase": "Record purchase",
     ",add @user amount cashout": "Record cash-out", ",history @user": "Transaction history",
     ",removep @user amount": "Remove purchase amount", ",removec @user amount": "Remove cash-out amount",
@@ -5735,7 +5744,7 @@ client.once(
     );
 
     console.log(
-      "[READY] Fast ,welcome command enabled."
+      "[READY] Fast ,verify command enabled."
     );
 
     console.log(
@@ -6041,6 +6050,13 @@ client.on(
     }
 
     try {
+
+      if (interaction.isChatInputCommand() && interaction.commandName === "timer") {
+        return await timerRuntime.handle(interaction);
+      }
+      if (interaction.isChatInputCommand() && interaction.commandName === "calculator") {
+        return await calculatorModule.handle(interaction);
+      }
 
       // Purchase bill command and buttons.
       if (interaction.isChatInputCommand() && interaction.commandName === "chuppy") {
@@ -6728,9 +6744,9 @@ client.on(
 
       if (await handleBoom(message, raw)) return;
 
-      // ,welcome
+      // ,verify
 
-      if (cmd === ",welcome") {
+      if (cmd === ",verify") {
         return await handleWelcomeCommand(message);
       }
 
