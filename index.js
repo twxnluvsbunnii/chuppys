@@ -807,7 +807,7 @@ require("./vouch")(client);
 // Keep the existing transaction module and its storage unchanged.
 // Adapt only its message listeners so existing history and rewards are reused.
 require("./transactions")(client);
-const billFlow = require("./bill-flow")({ client, isVerificationStaff, ephemeral, whiteEmbed, NONE, GUILD_ID });
+const billFlow = require("./bill-flow")({ client, isVerificationStaff, ephemeral, whiteEmbed, NONE, GUILD_ID, sendPaymentEmbed, sendBillClientEmbed });
 const ticketModule = require("./tickets");
 
 if (
@@ -3017,6 +3017,10 @@ function makeClientEmbed() {
     });
 }
 
+async function sendBillClientEmbed(channel, nonce) {
+  return channel.send({ embeds: [makeClientEmbed()], components: [makeClientButton()], allowedMentions: NONE, nonce, enforceNonce: true });
+}
+
 function makeClientButton() {
   return new ActionRowBuilder().addComponents(
     new ButtonBuilder()
@@ -5097,7 +5101,7 @@ function makePaymentButtons() {
     : [];
 }
 
-async function sendPaymentEmbed(channel) {
+async function sendPaymentEmbed(channel, nonce) {
   if (!channel?.send) {
     throw new Error("Payment channel unavailable.");
   }
@@ -5105,6 +5109,7 @@ async function sendPaymentEmbed(channel) {
   const sent = await channel.send({
     embeds: [makePaymentEmbed()],
     components: makePaymentButtons(),
+    ...(nonce ? { nonce, enforceNonce: true } : {}),
     allowedMentions: NONE
   });
 
