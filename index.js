@@ -5332,7 +5332,7 @@ function makeStaffEmbed() {
   const staff = [
     ["1530733554869473320", "owner | seller | staff", "no limit"],
     ["1490962480963260466", "owner | seller | staff", "no limit"],
-    ["1381473377696350238", "sneior admin | staff"],
+    ["1381473377696350238", "senior admin | staff"],
     ["727673410737668107", "senior admin | staff"],
     ["1079241163455873074", "admin | staff"],
     ["1398772218359451668", "admin | staff"],
