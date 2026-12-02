@@ -2044,6 +2044,21 @@ const BOT_PERMISSIONS = [
      P.ManageRoles
 ];
 
+// A departed member cannot be required to have a ticket overwrite.
+// Only Discord's explicit Unknown Member response proves absence.
+async function ticketMemberExists(guild, id) {
+  if (!id) return false;
+  try {
+    await guild.members.fetch({ user: id, force: true });
+    return true;
+  } catch (error) {
+    if (Number(error?.code ?? error?.rawError?.code) === 10007) {
+      return false;
+    }
+    throw error;
+  }
+}
+
 async function permissions(guild, state) {
  const closed =
   state.status === "closed";
@@ -2146,8 +2161,12 @@ if (isVerificationTicket(state)) {
     }
 }
 
-allowMember(state.claimedBy);
-    allowMember(state.ownerId, closed);
+if (state.claimedBy && await ticketMemberExists(guild, state.claimedBy)) {
+  allowMember(state.claimedBy);
+}
+if (await ticketMemberExists(guild, state.ownerId)) {
+  allowMember(state.ownerId, closed);
+}
     allowMember(guild.ownerId);
 
     add({
@@ -2189,7 +2208,8 @@ async function checkPrivacy(channel, state) {
     if (
       !overwrites.get(
          state.ownerId
-      )?.allow.has(P.ViewChannel)
+      )?.allow.has(P.ViewChannel) &&
+      await ticketMemberExists(channel.guild, state.ownerId)
     ){
       throw new Error(
          "Ticket creator cannot view ticket."
@@ -2200,7 +2220,8 @@ async function checkPrivacy(channel, state) {
       state.claimedBy &&
       !overwrites.get(
          state.claimedBy
-      )?.allow.has(P.ViewChannel)
+      )?.allow.has(P.ViewChannel) &&
+      await ticketMemberExists(channel.guild, state.claimedBy)
 ){
   throw new Error(
      "Ticket claimer cannot view ticket."
