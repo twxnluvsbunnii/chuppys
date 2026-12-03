@@ -212,6 +212,11 @@ const SELLERS = [
     id: "607007033891225601",
     name: "ᆞ› dman ꒰ ꒱",
     personal: false
+  },
+  {
+    id: "1457452077918847199",
+    name: "ᆞ› vynx ꒰ ꒱",
+    personal: false
   }
 ];
 
