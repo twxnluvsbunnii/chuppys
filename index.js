@@ -1193,6 +1193,52 @@ async function upsertBotMessage(
   );
 }
 
+// Fast application embeds: independent queues and remembered message IDs.
+const applicationMessageIds = new Map();
+async function upsertApplicationMessage(channel, kind, predicate, payload) {
+  const key = `application:${channel.id}:${kind}`;
+  return queuePanelUpdate(key, async () => {
+    const start = Date.now();
+    const remembered = applicationMessageIds.get(key);
+    if (remembered) {
+      try {
+        const result = await channel.messages.edit(remembered, payload);
+        console.log(`[APPLICATION] ${kind} updated in ${Date.now() - start}ms`);
+        return { message: result, updated: true };
+      } catch (error) {
+        if (Number(error.code) !== 10008) throw error;
+        applicationMessageIds.delete(key);
+      }
+    }
+    // On a cold cache, inspect only the most recent 100 messages.
+    const matching = await findBotMessages(channel, predicate, 1);
+    let result;
+    let updated = false;
+    for (const existing of matching) {
+      try {
+        result = await existing.edit(payload);
+        updated = true;
+        break;
+      } catch (error) {
+        if (Number(error.code) !== 10008) throw error;
+      }
+    }
+    if (!result) result = await channel.send(payload);
+    applicationMessageIds.set(key, result.id);
+    if (applicationMessageIds.size > 2000) {
+      applicationMessageIds.delete(applicationMessageIds.keys().next().value);
+    }
+    console.log(`[APPLICATION] ${kind} ${updated ? "updated" : "sent"} in ${Date.now() - start}ms`);
+    for (const duplicate of matching) {
+      if (duplicate.id === result.id) continue;
+      await duplicate.delete().catch(error => {
+        if (Number(error.code) !== 10008) console.warn("[APPLICATION CLEANUP]", error.message);
+      });
+    }
+    return { message: result, updated };
+  });
+}
+
 // ============================================================
 // FAST ,VERIFY EMBED
 // ============================================================
@@ -4841,7 +4887,7 @@ function canUseHelp(interaction) {
 
 function makeHelpEmbeds(registered = []) {
   const groups = [
-    ["General Commands", ["/help", "/question", "/request", "/vouch", "/chuppy bill", ",pay", ",dman", ",boom", ",afk [reason]", ",client", ",verify"]],
+    ["General Commands", ["/help", "/question", "/request", "/vouch", "/chuppy bill", ",pay", ",dman", ",vynx", ",boom", ",afk [reason]", ",client", ",verify"]],
     ["Utilities", ["/timer create", "/timer list", "/timer cancel", "/calculator"]],
     ["Vouch Tutorial Commands", Object.keys(VOUCH_TUTORIAL_COMMANDS)],
     ["Vouch Reminder Commands", [",r @user r", ",r @user rmarket", ",r @user rinv", ",r @user rgive", ",r @user rconv", ",r @user rall"]],
@@ -4868,7 +4914,7 @@ function makeHelpEmbeds(registered = []) {
   const descriptions = {
     "/help": "Command menu", "/question": "Ask a question", "/request": "Request stock",
     "/vouch": "Submit a vouch", "/chuppy bill": "Create a customer bill",
-    ",pay": "Payment methods", ",dman": "Dman payment methods", ",boom": "Boom message",
+    ",pay": "Payment methods", ",dman": "Dman payment methods", ",vynx": "Vynx payment methods", ",boom": "Boom message",
     ",afk [reason]": "Set AFK", ",client": "Client role panel", ",verify": "Verification welcome embed",
     "/timer create": "Create a reminder", "/timer list": "View your timers",
     "/timer cancel": "Cancel your timer", "/calculator": "Calculate a math expression",
@@ -5094,6 +5140,26 @@ async function sendDmanPaymentEmbed(channel) {
   const buttons = new ActionRowBuilder().addComponents(
     new ButtonBuilder().setLabel("Cash App").setStyle(ButtonStyle.Link).setURL("https://cash.app/$WhosDman"),
     new ButtonBuilder().setLabel("PayPal").setStyle(ButtonStyle.Link).setURL("https://www.paypal.me/DennisBajao")
+  );
+  return channel.send({ embeds: [embed], components: [buttons], allowedMentions: NONE });
+}
+
+// ============================================================
+// VYNX SELLER PAYMENT METHODS
+// ============================================================
+
+async function sendVynxPaymentEmbed(channel) {
+  const embed = whiteEmbed(
+    "Vynx Payment Methods",
+    "Choose a payment method below.\n\n" +
+    "Please send a screenshot of your receipt after payment."
+  ).setThumbnail(PAYMENT_EMOJI_URL).addFields(
+    { name: "Apple Pay", value: "`806-702-0248`" },
+    { name: "Cash App", value: "`$MarcusScott77`" },
+    { name: "Chime", value: "`Skyler-Martinez-18`" }
+  );
+  const buttons = new ActionRowBuilder().addComponents(
+    new ButtonBuilder().setLabel("Cash App").setStyle(ButtonStyle.Link).setURL("https://cash.app/$MarcusScott77")
   );
   return channel.send({ embeds: [embed], components: [buttons], allowedMentions: NONE });
 }
@@ -6658,6 +6724,21 @@ client.on(
         return;
       }
 
+      // Vynx seller payment methods.
+      if (cmd === ",vynx") {
+        const key = `vynx:${message.channel.id}`;
+        if (!lock(locks.payment, key)) return;
+        try {
+          await sendVynxPaymentEmbed(message.channel);
+        } catch (error) {
+          console.error("[VYNX PAY]", error);
+          await reply("I couldn't send Vynx's payment methods. Please check my channel permissions.").catch(console.error);
+        } finally {
+          locks.payment.delete(key);
+        }
+        return;
+      }
+
       // Pay.
 
       if (cmd === ",pay") {
@@ -6838,8 +6919,9 @@ client.on(
         }
 
         try {
-          await upsertBotMessage(
+          await upsertApplicationMessage(
             message.channel,
+            "client",
 
             msg =>
               msg.components.some(
@@ -6865,9 +6947,7 @@ client.on(
                 makeClientButton()
               ],
               allowedMentions: NONE
-            },
-
-            10
+            }
           );
 
         } finally {
@@ -6890,8 +6970,9 @@ client.on(
         }
 
         try {
-          await upsertBotMessage(
+          await upsertApplicationMessage(
             message.channel,
+            "promoter",
 
             msg =>
               msg.embeds.some(
@@ -6907,9 +6988,7 @@ client.on(
               ],
               components: [],
               allowedMentions: NONE
-            },
-
-            10
+            }
           );
 
         } finally {
@@ -7050,8 +7129,9 @@ client.on(
           "Chuppys' ad and send screenshot proof."
         );
 
-        await upsertBotMessage(
-          message.channel,
+        await upsertApplicationMessage(
+            message.channel,
+            "partner",
 
           msg =>
             msg.embeds.some(
@@ -7068,9 +7148,7 @@ client.on(
             embeds: [embed],
             components: [],
             allowedMentions: NONE
-          },
-
-          10
+          }
         );
 
         return;
@@ -7085,8 +7163,9 @@ client.on(
           );
         }
 
-        await upsertBotMessage(
-          message.channel,
+        await upsertApplicationMessage(
+            message.channel,
+            "mod",
 
           msg =>
             msg.embeds.some(
@@ -7102,9 +7181,7 @@ client.on(
             ],
             components: [],
             allowedMentions: NONE
-          },
-
-          10
+          }
         );
 
         return;
@@ -7151,8 +7228,9 @@ client.on(
                 text: BRAND
               });
 
-          await upsertBotMessage(
+          await upsertApplicationMessage(
             message.channel,
+            "seller",
 
             msg =>
               msg.embeds.some(
@@ -7167,9 +7245,7 @@ client.on(
               embeds: [embed],
               components: [],
               allowedMentions: NONE
-            },
-
-            10
+            }
           );
 
         } finally {
