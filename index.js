@@ -806,6 +806,8 @@ const client = new Client({
 const timerModule = require("./timer");
 const calculatorModule = require("./calculator");
 const timerRuntime = timerModule.init(client);
+const commissionModule = require("./commissions");
+const commissionRuntime = commissionModule.init({client, isVerificationStaff, brand: BRAND, guildId: GUILD_ID});
 const giveawayModule = require("./giveaway");
 const giveawayRuntime = giveawayModule.init({client, isVerificationStaff, roleId: PING_ROLES.giveaway, emojiId: MOCHAA_EMOJI_ID, thumbnail: MOCHAA_THUMBNAIL_URL, brand: BRAND, guildId: GUILD_ID});
 
@@ -2917,7 +2919,8 @@ async function registerQuestionCommand() {
       ticketModule.command,
       timerModule.command,
       calculatorModule.command,
-      giveawayModule.command
+      giveawayModule.command,
+      ...commissionModule.commands
     ];
 
     for (const definition of commands) {
@@ -4891,6 +4894,7 @@ function canUseHelp(interaction) {
 function makeHelpEmbeds(registered = []) {
   const groups = [
     ["General Commands", ["/help", "/question", "/request", "/vouch", "/chuppy bill", ",pay", ",dman", ",vynx", ",boom", ",afk [reason]", ",client", ",verify"]],
+    ["Commissions", ["/schedule", "/fastpass", "/prices", "/portfolio", "/queue add", "/queue list", "/queue panel"]],
     ["Giveaways", ["/giveaway start", "/giveaway end", "/giveaway reroll", "/giveaway cancel", "/giveaway list"]],
     ["Utilities", ["/timer create", "/timer list", "/timer cancel", "/calculator"]],
     ["Vouch Tutorial Commands", Object.keys(VOUCH_TUTORIAL_COMMANDS)],
@@ -6074,6 +6078,9 @@ client.on(
 
     try {
 
+      if ((interaction.isChatInputCommand() && commissionModule.names.has(interaction.commandName)) || (interaction.isButton() && interaction.customId.startsWith(commissionModule.PREFIX))) {
+        return await commissionRuntime.handle(interaction);
+      }
       if ((interaction.isChatInputCommand() && interaction.commandName === "giveaway") || (interaction.isButton() && interaction.customId.startsWith("chuppys_giveaway:"))) {
         return await giveawayRuntime.handle(interaction);
       }
