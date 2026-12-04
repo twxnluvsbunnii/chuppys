@@ -806,6 +806,8 @@ const client = new Client({
 const timerModule = require("./timer");
 const calculatorModule = require("./calculator");
 const timerRuntime = timerModule.init(client);
+const giveawayModule = require("./giveaway");
+const giveawayRuntime = giveawayModule.init({client, isVerificationStaff, roleId: PING_ROLES.giveaway, emojiId: MOCHAA_EMOJI_ID, thumbnail: MOCHAA_THUMBNAIL_URL, brand: BRAND, guildId: GUILD_ID});
 
 require("./vouch")(client);
 // Keep the existing transaction module and its storage unchanged.
@@ -2914,7 +2916,8 @@ async function registerQuestionCommand() {
       CHUPPY_COMMAND,
       ticketModule.command,
       timerModule.command,
-      calculatorModule.command
+      calculatorModule.command,
+      giveawayModule.command
     ];
 
     for (const definition of commands) {
@@ -4888,6 +4891,7 @@ function canUseHelp(interaction) {
 function makeHelpEmbeds(registered = []) {
   const groups = [
     ["General Commands", ["/help", "/question", "/request", "/vouch", "/chuppy bill", ",pay", ",dman", ",vynx", ",boom", ",afk [reason]", ",client", ",verify"]],
+    ["Giveaways", ["/giveaway start", "/giveaway end", "/giveaway reroll", "/giveaway cancel", "/giveaway list"]],
     ["Utilities", ["/timer create", "/timer list", "/timer cancel", "/calculator"]],
     ["Vouch Tutorial Commands", Object.keys(VOUCH_TUTORIAL_COMMANDS)],
     ["Vouch Reminder Commands", [",r @user r", ",r @user rmarket", ",r @user rinv", ",r @user rgive", ",r @user rconv", ",r @user rall"]],
@@ -6070,6 +6074,9 @@ client.on(
 
     try {
 
+      if ((interaction.isChatInputCommand() && interaction.commandName === "giveaway") || (interaction.isButton() && interaction.customId.startsWith("chuppys_giveaway:"))) {
+        return await giveawayRuntime.handle(interaction);
+      }
       if (interaction.isChatInputCommand() && interaction.commandName === "timer") {
         return await timerRuntime.handle(interaction);
       }
