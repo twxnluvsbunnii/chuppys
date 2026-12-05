@@ -794,6 +794,21 @@ const client = new Client({
   ]
 });
 
+// Hide comma-prefixed command messages globally, including module commands.
+// Replies become ordinary channel messages so deleted command references cannot fail.
+client.prependListener(Events.MessageCreate, message => {
+  if (!message.guild || message.author.bot || (GUILD_ID && message.guild.id !== GUILD_ID) ||
+      !/^,\S/.test(message.content.trim())) return;
+  message.reply = options => {
+    const payload = typeof options === "string" ? { content: options } : { ...options };
+    delete payload.reply;
+    payload.allowedMentions = { parse: [], ...payload.allowedMentions, repliedUser: false };
+    return message.channel.send(payload);
+  };
+  // Let all synchronous listeners inspect the original message first.
+  setImmediate(() => void deleteCommandMessage(message));
+});
+
 // ============================================================
 // LOAD MODULES
 // ============================================================
@@ -1754,12 +1769,13 @@ async function handleUnblacklistCommand(message, targetId) {
     await target.roles.set(finalRoles, `Unblacklisted by ${actor.user.tag}`);
     const confirmed = await guild.members.fetch({ user: targetId, force: true });
     if (confirmed.roles.cache.some(isBlacklistRole) || !confirmed.roles.cache.has(verified.id) || [...nonChuppyRoles.keys()].some(id => confirmed.roles.cache.has(id))) return reply("Role change could not be confirmed. Check permissions or other moderation bots.");
-    const description = `**Member:** <@${target.id}>\n**Unblacklisted by:** <@${actor.id}>\n**Blacklisted roles removed:** ${blacklistRoles.size}\n**Verified role:** <@&${verified.id}>`;
+    const description = `**Member:** <@${target.id}>\n**User ID:** \`${target.id}\`\n\n**Unblacklisted By:** <@${actor.id}>\n\nThe member has had their Blacklisted role removed and their Verified Chuppy role restored.`;
+    const embed = whiteEmbed("Member Unblacklisted", description).setThumbnail(target.user.displayAvatarURL()).setTimestamp();
     let logged = true;
-    try { const channel = await guild.channels.fetch(BLACKLIST_LOG_CHANNEL_ID); await channel.send({ embeds: [whiteEmbed("Member Unblacklisted", description).setTimestamp()], allowedMentions: NONE }); }
+    try { const channel = await guild.channels.fetch(BLACKLIST_LOG_CHANNEL_ID); await channel.send({ embeds: [embed], allowedMentions: NONE }); }
     catch (error) { logged = false; console.error("[UNBLACKLIST LOG]", error); }
     await privateNotice(target.user, `You have been unblacklisted from ${guild.name} and given the verified Chuppy role.`);
-    return message.reply({ embeds: [whiteEmbed("Blacklist Removed", description + `\n**Log:** ${logged ? "Sent" : "Failed"}`)], allowedMentions: NONE });
+    return message.reply({ embeds: [EmbedBuilder.from(embed).setTitle("Blacklist Removed").setDescription(description + `\n\n**Log:** ${logged ? "Sent" : "Failed"}`)], allowedMentions: NONE });
   } finally { locks.blacklist.delete(key); }
 }
 
@@ -4273,202 +4289,50 @@ const VOUCH_TUTORIAL_CHANNELS = Object.freeze({
 
 const VOUCH_TUTORIALS = {
   personal: {
-    title:
-      "HOW TO VOUCH — CHUPPYS MARKET",
-
-    description:
-      "Thank you for shopping at **.gg/chuppys**!\n\n" +
-
-      "Please follow this tutorial to leave a " +
-      "market vouch for **bunnii or twxn**.\n\n" +
-
-      "**STEP 1 — USE /VOUCH**\n" +
-      "Stay inside your purchase or cash out ticket " +
-      "and enter:\n\n" +
-
-      VOUCH_COMMAND_BOX + "\n\n" +
-
-      "**STEP 2 — SELECT MARKET**\n" +
-      "Choose **Market** from the vouch categories.\n\n" +
-
-      "**STEP 3 — COMPLETE YOUR VOUCH**\n" +
-      "• Choose Purchase or Cash Out.\n" +
-      "• Select bunnii or twxn as your seller.\n" +
-      "• Enter the items purchased or cashed out.\n" +
-      "• Rate your experience from 1–5.\n" +
-      "• Attach proof of the completed transaction.\n\n" +
-
-      "**STEP 4 — SUBMIT**\n" +
-      "Double-check your information and submit.\n\n" +
-
-      "**WHERE DOES IT GO?**\n" +
-      `Your vouch appears in <#${PERSONAL_VOUCH_CHANNEL_ID}>.\n\n` +
-
-      "**IMPORTANT**\n" +
-      "Only submit genuine, completed transactions. " +
-      "Duplicate or fake vouches are not allowed.",
-
-    images: [
-      VOUCH_TUTORIAL_IMAGES.command,
-      VOUCH_TUTORIAL_IMAGES.completed,
-      VOUCH_TUTORIAL_IMAGES.success
-    ]
+    title: "HOW TO VOUCH — CHUPPYS MARKET",
+    description: "**1. In your ticket, use:**\n```\n/vouch market\n```\n" +
+      "**2.** Choose Purchase or Cash Out, select bunnii or twxn, and enter your items.\n" +
+      "**3.** Rate 1–5, attach screenshot proof and submit.\n\n" +
+      `**Vouches:** <#${PERSONAL_VOUCH_CHANNEL_ID}>\n` +
+      "Only vouch after completion. No duplicates.",
+    images: []
   },
-
   market: {
-    title:
-      "HOW TO VOUCH — MARKET SELLERS",
-
-    description:
-      "Thank you for shopping with a seller at **.gg/chuppys**!\n\n" +
-
-      "**STEP 1 — USE /VOUCH**\n" +
-      "Go to your purchase or cash out ticket and enter:\n\n" +
-
-      VOUCH_COMMAND_BOX + "\n\n" +
-
-      "**STEP 2 — SELECT MARKET**\n" +
-      "Choose the **Market** category.\n\n" +
-
-      "**STEP 3 — COMPLETE YOUR VOUCH**\n" +
-      "• Choose Purchase or Cash Out.\n" +
-      "• Select the seller who completed your transaction.\n" +
-      "• Enter the items purchased or cashed out.\n" +
-      "• Rate your seller from 1–5.\n" +
-      "• Attach screenshot proof.\n\n" +
-
-      "**STEP 4 — SUBMIT**\n" +
-      "Make sure you selected the correct seller.\n\n" +
-
-      "**WHERE DOES IT GO?**\n" +
-      `Regular seller vouches go to <#${VOUCH_CHANNEL_ID}>.\n\n` +
-
-      "**IMPORTANT**\n" +
-      "Vouches must be genuine and submitted " +
-      "after the transaction is complete.",
-
-    images: [
-      VOUCH_TUTORIAL_IMAGES.command,
-      VOUCH_TUTORIAL_IMAGES.completed,
-      VOUCH_TUTORIAL_IMAGES.success
-    ]
+    title: "HOW TO VOUCH — MARKET SELLERS",
+    description: "**1. In your ticket, use:**\n```\n/vouch market\n```\n" +
+      "**2.** Choose Purchase or Cash Out, select your seller, and enter your items.\n" +
+      "**3.** Rate 1–5, attach screenshot proof and submit.\n\n" +
+      `**Vouches:** <#${VOUCH_CHANNEL_ID}>\n` +
+      "Only vouch after completion. No duplicates.",
+    images: []
   },
-
   invite: {
-    title:
-      "HOW TO VOUCH — INVITE CHALLENGE",
-
-    description:
-      "Congratulations on completing an **Invite Challenge** " +
-      "at **.gg/chuppys**!\n\n" +
-
-      "**STEP 1 — OPEN /VOUCH**\n" +
-      "Go to your ticket and enter:\n\n" +
-
-      VOUCH_COMMAND_BOX + "\n\n" +
-
-      "**STEP 2 — SELECT INVITE CHALLENGE**\n" +
-      "Choose **Invite Challenge**.\n\n" +
-
-      "**STEP 3 — COMPLETE YOUR VOUCH**\n" +
-      "• Select bunnii or twxn.\n" +
-      "• Rate your experience from 1–5.\n" +
-      "• Attach proof of your completed challenge " +
-      "and received reward.\n\n" +
-
-      "**STEP 4 — SUBMIT**\n" +
-      "Review your answers and submit.\n\n" +
-
-      "**WHERE DOES IT GO?**\n" +
-      `Your vouch belongs in <#${INVITE_VOUCH_CHANNEL_ID}>.\n\n` +
-
-      "**IMPORTANT**\n" +
-      "Invite vouches are counted separately. " +
-      "Only submit after receiving your reward.",
-
+    title: "HOW TO VOUCH — INVITE CHALLENGE",
+    description: "**1. In your ticket, use:**\n```\n/vouch invite\n```\n" +
+      "**2.** Select bunnii or twxn after receiving your invite reward.\n" +
+      "**3.** Rate 1–5, attach screenshot proof and submit.\n\n" +
+      `**Vouches:** <#${INVITE_VOUCH_CHANNEL_ID}>\n` +
+      "Only vouch after completion. No duplicates.",
     images: []
   },
-
   giveaway: {
-    title:
-      "HOW TO VOUCH — GIVEAWAY",
-
-    description:
-      "Congratulations on winning a giveaway " +
-      "at **.gg/chuppys**!\n\n" +
-
-      "Please leave a vouch after receiving your prize.\n\n" +
-
-      "**STEP 1 — OPEN /VOUCH**\n" +
-      "Go to your ticket and enter:\n\n" +
-
-      VOUCH_COMMAND_BOX + "\n\n" +
-
-      "**STEP 2 — SELECT GIVEAWAY**\n" +
-      "Choose **Giveaway**.\n\n" +
-
-      "**STEP 3 — COMPLETE YOUR VOUCH**\n" +
-      "• Select bunnii or twxn.\n" +
-      "• Rate your experience from 1–5.\n" +
-      "• Attach proof that you received your reward.\n\n" +
-
-      "**STEP 4 — SUBMIT**\n" +
-      "Review and submit your vouch.\n\n" +
-
-      "**WHERE DOES IT GO?**\n" +
-      `Your vouch belongs in <#${GIVEAWAY_VOUCH_CHANNEL_ID}>.\n\n` +
-
-      "**IMPORTANT**\n" +
-      "Only submit after receiving your giveaway prize. " +
-      "Do not submit duplicates.",
-
+    title: "HOW TO VOUCH — GIVEAWAY",
+    description: "**1. In your ticket, use:**\n```\n/vouch giveaway\n```\n" +
+      "**2.** Select bunnii or twxn after receiving your prize.\n" +
+      "**3.** Rate 1–5, attach screenshot proof and submit.\n\n" +
+      `**Vouches:** <#${GIVEAWAY_VOUCH_CHANNEL_ID}>\n` +
+      "Only vouch after completion. No duplicates.",
     images: []
   },
-
   converter: {
-    title:
-      "HOW TO VOUCH — CONVERTER FEES",
-
-    description:
-      "Thank you for using payment conversion services " +
-      "at **.gg/chuppys**!\n\n" +
-
-      "**WHAT IS A CONVERTER VOUCH?**\n" +
-      "A converter vouch is for a completed service " +
-      "where money was converted from one payment " +
-      "method to another.\n\n" +
-
-      "**STEP 1 — USE /VOUCH**\n" +
-      "Stay inside your converter ticket and enter:\n\n" +
-
-      VOUCH_COMMAND_BOX + "\n\n" +
-
-      "**STEP 2 — SELECT CONVERTER FEES**\n" +
-      "Choose **Converter Fees**.\n\n" +
-
-      "**STEP 3 — COMPLETE YOUR VOUCH**\n" +
-      "• Select bunnii or twxn.\n" +
-      "• Enter payment conversion details.\n" +
-      "• Enter the conversion fee.\n" +
-      "• Rate your experience from 1–5.\n" +
-      "• Attach proof of the completed conversion.\n\n" +
-
-      "**EXAMPLE**\n" +
-      "**Conversion:** Cash App to PayPal\n" +
-      "**Amount:** $50\n" +
-      "**Fee:** $3\n\n" +
-
-      "**STEP 4 — SUBMIT**\n" +
-      "Double-check and submit your vouch.\n\n" +
-
-      "**WHERE DOES IT GO?**\n" +
-      `Your vouch belongs in <#${CONVERTER_VOUCH_CHANNEL_ID}>.\n\n` +
-
-      "**IMPORTANT**\n" +
-      "Only completed conversion services qualify.",
-
+    title: "HOW TO VOUCH — CONVERTER FEES",
+    description: "**1. In your ticket, use:**\n```\n/vouch converter\n```\n" +
+      "**2.** Select bunnii or twxn and enter the conversion details and fee.\n" +
+      "**3.** Rate 1–5, attach screenshot proof and submit.\n\n" +
+      `**Vouches:** <#${CONVERTER_VOUCH_CHANNEL_ID}>\n` +
+      "Only vouch after completion. No duplicates.",
     images: []
-  }
+  },
 };
 
 // ============================================================
@@ -4740,7 +4604,7 @@ function makeMarketVouchReminder() {
     `**Quick Vouch:** <#${QUICK_VOUCH_CHANNEL_ID}>\n\n` +
 
     "**HOW TO VOUCH**\n\n" +
-    VOUCH_COMMAND_BOX + "\n\n" +
+    "```\n/vouch market\n```" + "\n\n" +
 
     "Select **Market**, choose your seller, " +
     "complete the form and attach proof.\n\n" +
@@ -4764,7 +4628,7 @@ function makeInviteVouchReminder() {
     `**Invite Vouches:** <#${INVITE_VOUCH_CHANNEL_ID}>\n\n` +
 
     "**HOW TO VOUCH**\n\n" +
-    VOUCH_COMMAND_BOX + "\n\n" +
+    "```\n/vouch invite\n```" + "\n\n" +
 
     "Select **Invite Challenge**, complete the form, " +
     "and include proof of your reward.\n\n" +
@@ -4787,7 +4651,7 @@ function makeGiveawayVouchReminder() {
     `**Giveaway Vouches:** <#${GIVEAWAY_VOUCH_CHANNEL_ID}>\n\n` +
 
     "**HOW TO VOUCH**\n\n" +
-    VOUCH_COMMAND_BOX + "\n\n" +
+    "```\n/vouch giveaway\n```" + "\n\n" +
 
     "Select **Giveaway**, complete the form " +
     "and attach proof of your received reward.\n\n" +
@@ -4810,7 +4674,7 @@ function makeConverterVouchReminder() {
     `**Converter Vouches:** <#${CONVERTER_VOUCH_CHANNEL_ID}>\n\n` +
 
     "**HOW TO VOUCH**\n\n" +
-    VOUCH_COMMAND_BOX + "\n\n" +
+    "```\n/vouch converter\n```" + "\n\n" +
 
     "Select **Converter Fees**, enter the details " +
     "and fee, and attach proof.\n\n" +
@@ -4877,6 +4741,54 @@ function makeVouchReminder(type) {
   }
 }
 
+// Staff-triggered ticket reminder; explicit recipient avoids guessing ticket ownership.
+const ticketReminderCooldowns = new Map();
+async function handleTicketReminder(message, raw) {
+  const reply = content => message.reply({ content, allowedMentions: NONE });
+  if (!isVerificationStaff(message.member) && !isTicketSupport(message.member)) {
+    return reply("Only authorized staff can send ticket reminders.");
+  }
+  const match = raw.match(/^,(?:ticketremind|remind)\s+<@!?(\d{17,20})>(?:\s+([\s\S]+))?$/i);
+  if (!match) return reply("Usage: `,ticketremind @user [optional message]`");
+  const target = await message.guild.members.fetch(match[1]).catch(() => null);
+  if (!target || target.user.bot) return reply("Please select a valid member.");
+  const channel = message.channel;
+  // Verify a ticket using the existing bot's ticket controls or verification helper.
+  let ticket = await isOfficialVerificationTicket(channel).catch(() => false);
+  if (!ticket && channel.messages?.fetch) {
+    let before;
+    for (let page = 0; page < 10 && !ticket; page++) {
+      const messages = await channel.messages.fetch({ limit: 100, ...(before ? { before } : {}) }).catch(() => null);
+      if (!messages?.size) break;
+      ticket = messages.some(m => m.author.id === client.user.id && m.components.some(row => row.components.some(c => /^(?:chuppys_ticket_(?:claim|close)|chuppys_ticket:)/.test(c.customId || ""))));
+      if (messages.size < 100) break;
+      before = messages.last().id;
+    }
+  }
+  if (!ticket) return reply("Please use this command inside a recognized ticket.");
+  if (!channel.permissionsFor(target)?.has(PermissionFlagsBits.ViewChannel)) return reply("That member cannot view this ticket.");
+  const key = `${channel.id}:${target.id}`;
+  const now = Date.now();
+  for (const [k, t] of ticketReminderCooldowns) if (now - t >= 60000) ticketReminderCooldowns.delete(k);
+  if (ticketReminderCooldowns.has(key)) return reply("A reminder was just sent. Please wait one minute.");
+  ticketReminderCooldowns.set(key, now);
+  const note = match[2]?.trim() ? safeText(match[2].trim(), 1200) : "Please respond to your open ticket when you have a chance so our staff can assist you.";
+  const embed = whiteEmbed("Ticket Reminder", `${note}\n\n[Return to your ticket](https://discord.com/channels/${message.guild.id}/${channel.id})\n\nThank you for your patience!`).setThumbnail(target.user.displayAvatarURL({ size: 128 })).setTimestamp();
+  try {
+    await channel.send({ content: `<@${target.id}>`, embeds: [embed], allowedMentions: { parse: [], users: [target.id] } });
+  } catch (error) {
+    ticketReminderCooldowns.delete(key);
+    throw error;
+  }
+  try {
+    await target.send({ embeds: [embed], allowedMentions: NONE });
+  } catch (error) {
+    console.warn("[TICKET REMINDER] DM failed:", error.code || error.message);
+    return reply("Reminder posted in the ticket, but the DM could not be delivered.");
+  }
+  return reply("Reminder sent in the ticket and to the member's DMs.");
+}
+
 async function sendVouchReminder(message, target, type) {
   await message.channel.send({
     content: `<@${target.id}>`,
@@ -4915,6 +4827,7 @@ function makeHelpEmbeds(registered = []) {
     ["Moderation & verification", [",r @user b reason", ",r @user ub", ",r @user c", ",appealpanel", ",unblacklistpanel", ",vclose", ",vcancel"]],
     ["Self Role Commands", [...Object.keys(ROLE_COMMANDS), ",refreshroles", ",fixroles", "!ranked"]],
     ["Booster perks", [...BOOSTER_PERKS_COMMANDS, ",testboost"]],
+    ["Ticket Reminders", [",ticketremind @user [message]", ",remind @user [message]"]],
     ["Tickets (handled by tickets.js)", ["/ticketpanel", ",claim", ",forceclaim", ",close", ",reopen", ",delete", ",recoverlogs", ",savelog"]],
     ["Transactions", [",add @user amount", ",add @user amount purchase", ",add @user amount cashout", ",history @user", ",removep @user amount", ",removec @user amount"]],
     ["Support & applications", [",partner", ",mod", ",seller", ",sellerrules", ",promoter"]],
@@ -4958,6 +4871,7 @@ function makeHelpEmbeds(registered = []) {
     ",vclose": "Close verification ticket", ",vcancel": "Cancel verification ticket",
     ",refreshroles": "Refresh role panels", ",fixroles": "Repair role panels", "!ranked": "Ranked roles",
     ",testboost": "Test boost message", "/ticketpanel": "Open ticket panel",
+    ",ticketremind @user [message]": "Send ticket and DM reminder", ",remind @user [message]": "Send ticket and DM reminder",
     ",claim": "Claim ticket", ",forceclaim": "Force claim ticket", ",close": "Close ticket",
     ",reopen": "Reopen ticket", ",delete": "Delete ticket", ",recoverlogs": "Recover logs", ",savelog": "Save log",
     ",partner": "Partnership information", ",mod": "Moderator information", ",seller": "Seller information",
@@ -6745,6 +6659,7 @@ client.on(
         });
 
     try {
+      if (/^,(?:ticketremind|remind)(?:\s|$)/i.test(raw)) return await handleTicketReminder(message, raw);
       if (cmd === ",sellerrules") return await handleSellerRules(message);
 
       // Dman seller payment methods.
@@ -7636,6 +7551,30 @@ client.on(
 // Enable server boost notifications in Server Settings > Overview.
 
 const processedBoostMessages = new Set();
+const recentBoostSignals = new Map();
+const BOOST_SIGNAL_WINDOW = 30000;
+
+// Correlate the native message with the member-update fallback without
+// suppressing multiple separate native boost messages from the same user.
+async function announceBoostSignal(guild, userId, source) {
+  const key = `${guild.id}:${userId}`;
+  const previous = recentBoostSignals.get(key);
+  if (previous && previous.source !== source && Date.now() - previous.at < BOOST_SIGNAL_WINDOW) {
+    recentBoostSignals.delete(key);
+    return;
+  }
+  const signal = { source, at: Date.now() };
+  recentBoostSignals.set(key, signal);
+  const timer = setTimeout(() => {
+    if (recentBoostSignals.get(key) === signal) recentBoostSignals.delete(key);
+  }, BOOST_SIGNAL_WINDOW);
+  timer.unref?.();
+  try { await sendBoostThankYou(guild, userId); }
+  catch (error) {
+    if (recentBoostSignals.get(key) === signal) recentBoostSignals.delete(key);
+    throw error;
+  }
+}
 
 async function sendBoostThankYou(guild, userId) {
   const channel = await guild.channels.fetch(BOOST_ANNOUNCEMENT_CHANNEL_ID);
@@ -7657,17 +7596,24 @@ async function sendBoostThankYou(guild, userId) {
 client.on(Events.MessageCreate, async message => {
   if (!message.guild || message.guild.id !== GUILD_ID) return;
 
-  if (![MessageType.GuildBoost, MessageType.GuildBoostTier1,
-    MessageType.GuildBoostTier2, MessageType.GuildBoostTier3].includes(message.type)) return;
+  // Stable API values work with old and new discord.js enum names.
+  if (![8, 9, 10, 11].includes(message.type)) return;
 
   if (!rememberEvent(processedBoostMessages, message.id)) return;
 
   try {
-    await sendBoostThankYou(message.guild, message.author.id);
+    await announceBoostSignal(message.guild, message.author.id, "native");
     console.log(`[BOOST] Thank-you sent for ${message.author.id}`);
   } catch (error) {
     console.error("[BOOST] Announcement failed:", error);
   }
+});
+
+// First boost fallback when Discord system boost messages are disabled.
+client.on(Events.GuildMemberUpdate, async (oldMember, newMember) => {
+  if (newMember.guild.id !== GUILD_ID || oldMember.premiumSinceTimestamp || !newMember.premiumSinceTimestamp) return;
+  try { await announceBoostSignal(newMember.guild, newMember.id, "member"); }
+  catch (error) { console.error("[BOOST FALLBACK]", error); }
 });
 
 // ============================================================
