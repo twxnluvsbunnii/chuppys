@@ -901,6 +901,7 @@ async function sendLiveNotification(
         });
 
     message = await channel.send({
+      content: "@here",
       embeds: [
         embed,
         metadataEmbed
@@ -911,7 +912,7 @@ async function sendLiveNotification(
       ],
 
       allowedMentions: {
-        parse: []
+        parse: ["everyone"]
       }
     });
   }
