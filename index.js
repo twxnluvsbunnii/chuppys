@@ -604,9 +604,6 @@ const BOOST_EMOJI =
 const SELLER_EMOJI =
   "<:chuppyseller:1560284517955141653>";
 
-const WELCOME_IMAGE =
-  "https://cdn.discordapp.com/attachments/1531043582348230767/1551448584656916530/BCA71D48-B1AD-46BA-BAAA-CC87D8C81E62.png";
-
 const VOUCH_TUTORIAL_IMAGES = {
   command:
     "https://raw.githubusercontent.com/twxnluvsbunnii/chuppys/main/IMG_5265.jpeg",
@@ -1699,6 +1696,17 @@ async function handleBlacklistCommand(
       );
     }
 
+    // Save roles before changing Discord permissions; fail closed if storage fails.
+    const backup = blacklistBackupPath(guild.id, target.id);
+    fs.mkdirSync(path.dirname(backup), { recursive: true });
+    const temp = `${backup}.${process.pid}.tmp`;
+    fs.writeFileSync(temp, JSON.stringify({
+      guildId: guild.id, userId: target.id,
+      roles: target.roles.cache.filter(role => role.id !== guild.id && role.id !== blacklisted.id && !role.managed).map(role => role.id),
+      savedAt: new Date().toISOString(), moderatorId: actor.id
+    }, null, 2), { mode: 0o600 });
+    fs.renameSync(temp, backup);
+
     await target.roles.set(
       [blacklisted.id],
       `Blacklisted by ${actor.user.tag}: ${clean.slice(0, 400)}`
@@ -1769,6 +1777,83 @@ async function handleBlacklistCommand(
   } finally {
     locks.blacklist.delete(key);
   }
+}
+
+// Persistent blacklist role backups. Set BLACKLIST_DATA_DIR to the mounted disk on Render.
+function blacklistBackupPath(guildId, userId) {
+  return path.join(process.env.BLACKLIST_DATA_DIR || process.env.DATA_DIR || __dirname,
+    "blacklist-role-backups", guildId, `${userId}.json`);
+}
+
+async function handleUnblacklistCommand(message, targetId) {
+  const reply = content => message.reply({ content, allowedMentions: NONE });
+  const guild = message.guild;
+  const key = `${guild.id}:${targetId}`;
+  if (!canBlacklist(message.member)) return reply("Only Owner, Admin and Mod can unblacklist members.");
+  if (!lock(locks.blacklist, key)) return reply("A blacklist action is already processing.");
+  try {
+    const actor = await guild.members.fetch({ user: message.author.id, force: true });
+    const target = await guild.members.fetch({ user: targetId, force: true }).catch(() => null);
+    if (!target || target.user.bot || !canBlacklist(actor) || !canModerateTarget(actor, target)) {
+      return reply("Cannot unblacklist this member. Check staff permissions and role hierarchy.");
+    }
+    const blacklisted = await findBlacklistRole(guild);
+    if (!blacklisted || !target.roles.cache.has(blacklisted.id)) return reply("That member is not blacklisted.");
+    const backup = blacklistBackupPath(guild.id, target.id);
+    if (!fs.existsSync(backup)) return reply("No saved roles exist for this member. An owner must review and restore their original roles manually. No roles were changed.");
+    const saved = JSON.parse(fs.readFileSync(backup, "utf8"));
+    if (saved.guildId !== guild.id || saved.userId !== target.id || !Array.isArray(saved.roles) || !saved.roles.every(id => typeof id === "string" && /^\d{17,20}$/.test(id))) {
+      return reply("Role backup is invalid. No roles were changed.");
+    }
+    const bot = await guild.members.fetchMe();
+    if (!bot.permissions.has(PermissionFlagsBits.ManageRoles) || !target.manageable || !blacklisted.editable) return reply("The bot needs Manage Roles and must be above the member and Blacklisted role.");
+    const roles = await guild.roles.fetch();
+    const restore = [];
+    const missing = [];
+    const blocked = [];
+    for (const id of new Set(saved.roles)) {
+      if (id === guild.id || id === blacklisted.id) continue;
+      const role = roles.get(id);
+      if (!role) { missing.push(id); continue; }
+      if (role.managed || !role.editable || (actor.id !== guild.ownerId && actor.roles.highest.comparePositionTo(role) <= 0)) { blocked.push(id); continue; }
+      restore.push(id);
+    }
+    if (blocked.length) return reply(`Some saved roles cannot be restored by you or the bot (${blocked.join(", ")}). Ask an owner to review the hierarchy. No roles were changed.`);
+    // Preserve any roles added since blacklisting; remove only the blacklist role.
+    const finalRoles = new Set([...target.roles.cache.keys(), ...restore]);
+    finalRoles.delete(guild.id);
+    finalRoles.delete(blacklisted.id);
+    await target.roles.set([...finalRoles], `Unblacklisted by ${actor.user.tag}`);
+    const description = `**Member:** <@${target.id}>\n**Unblacklisted by:** <@${actor.id}>\n**Restored saved roles:** ${restore.length}\n**Deleted roles unavailable:** ${missing.length}`;
+    const embed = whiteEmbed("Member Unblacklisted", description).setTimestamp();
+    let logged = true;
+    try { const channel = await guild.channels.fetch(BLACKLIST_LOG_CHANNEL_ID); await channel.send({ embeds: [embed], allowedMentions: NONE }); }
+    catch (error) { logged = false; console.error("[UNBLACKLIST LOG]", error); }
+    await privateNotice(target.user, `You have been unblacklisted from ${guild.name}. Your available saved roles have been restored.`);
+    // Retain backup for audit; a future blacklist overwrites it with a fresh snapshot.
+    return message.reply({ embeds: [whiteEmbed("Blacklist Removed", description + `\n**Log:** ${logged ? "Sent" : "Failed"}`)], allowedMentions: NONE });
+  } finally { locks.blacklist.delete(key); }
+}
+
+async function handleSellerRules(message) {
+  if (!canBlacklist(message.member)) return message.reply({ content: "Only Owner, Admin and Mod can post seller rules.", allowedMentions: NONE });
+  const embed = whiteEmbed("seller rules", [
+    "**1. Seller limits**",
+    "Do not exceed your assigned selling limit. Check your remaining limit before accepting or completing orders. If you are unsure, ask an admin or owner first.",
+    "**2. Strike policy**",
+    "Every instance of exceeding your limit results in one strike. Three strikes result in demotion.",
+    "**3. Tickets & customer service**",
+    "Attend tickets to the best of your abilities. Respond promptly, stay respectful, and follow through on orders. If you cannot help, notify another staff member so the ticket is not left unattended.",
+    "**4. Ask for help**",
+    "Help is always available. If you are unsure about an order, payment, limit, or procedure, ask staff before proceeding.",
+    "**5. Communication**",
+    "Keep open communication with admins and other staff. Report delays, issues, mistakes, and availability changes so admins can keep the owners informed.",
+    "**6. Accountability**",
+    "Be honest about transactions and any issues. Follow staff instructions and treat customers and fellow staff respectfully.",
+    "-# Thank you for helping keep .gg/chuppys organized and reliable."
+  ].join("\n\n")).setThumbnail(MOCHAA_THUMBNAIL_URL);
+  await upsertBotMessage(message.channel, m => m.embeds.some(e => e.title === "seller rules"), { embeds: [embed], allowedMentions: NONE }, 5);
+  await deleteCommandMessage(message);
 }
 
 // ============================================================
@@ -4899,27 +4984,33 @@ function makeHelpEmbeds(registered = []) {
     ["Utilities", ["/timer create", "/timer list", "/timer cancel", "/calculator"]],
     ["Vouch Tutorial Commands", Object.keys(VOUCH_TUTORIAL_COMMANDS)],
     ["Vouch Reminder Commands", [",r @user r", ",r @user rmarket", ",r @user rinv", ",r @user rgive", ",r @user rconv", ",r @user rall"]],
-    ["Moderation & verification", [",r @user b reason", ",r @user c", ",appealpanel", ",unblacklistpanel", ",vclose", ",vcancel"]],
+    ["Moderation & verification", [",r @user b reason", ",r @user ub", ",r @user c", ",appealpanel", ",unblacklistpanel", ",vclose", ",vcancel"]],
     ["Self Role Commands", [...Object.keys(ROLE_COMMANDS), ",refreshroles", ",fixroles", "!ranked"]],
     ["Booster perks", [...BOOSTER_PERKS_COMMANDS, ",testboost"]],
     ["Tickets (handled by tickets.js)", ["/ticketpanel", ",claim", ",forceclaim", ",close", ",reopen", ",delete", ",recoverlogs", ",savelog"]],
     ["Transactions", [",add @user amount", ",add @user amount purchase", ",add @user amount cashout", ",history @user", ",removep @user amount", ",removec @user amount"]],
-    ["Support & applications", [",partner", ",mod", ",seller", ",promoter"]],
+    ["Support & applications", [",partner", ",mod", ",seller", ",sellerrules", ",promoter"]],
     ["Services", [",nitro", "!nitro", ",decor", "!decor", ",boosties", "!boosties", ",sellers", "!sellers", ",staff", "!staff", "!robuxcashout"]],
     ["Testing", ["!testwelcome", "!testgoodbye"]]
   ];
   // Discover slash commands, including module subcommands, from this bot only.
   const slash = new Set(["/vouch", "/help", "/question", "/request", "/chuppy bill", "/ticketpanel"]);
-  function walk(prefix, options) {
+  const registeredDescriptions = {};
+  function walk(prefix, options, description) {
     const children = (options || []).filter(o => o.type === 1 || o.type === 2);
-    if (!children.length) { slash.add(prefix); return; }
-    for (const child of children) walk(`${prefix} ${child.name}`, child.options);
+    if (!children.length) { slash.add(prefix); registeredDescriptions[prefix] = description; return; }
+    for (const child of children) walk(`${prefix} ${child.name}`, child.options, child.description);
   }
-  for (const c of registered) if (c.type === 1) walk(`/${c.name}`, c.options);
+  for (const c of registered) if (c.type === 1) walk(`/${c.name}`, c.options, c.description);
   const listed = new Set(groups.flatMap(([, commands]) => commands));
   const extra = [...slash].filter(x => !listed.has(x)).sort();
   if (extra.length) groups.push(["Vouch & other registered slash commands", extra]);
   const descriptions = {
+    ",sellerrules": "Post seller rules and strike policy", ",r @user ub": "Remove blacklist and restore saved roles",
+    "/schedule": "Post commission working hours", "/fastpass": "Post fast pass options", "/prices": "Post commission prices", "/portfolio": "Showcase commission features and pictures",
+    "/queue add": "Add a commission order", "/queue list": "View active orders", "/queue panel": "Post queue information",
+    "/giveaway start": "Start a giveaway", "/giveaway end": "End a giveaway early", "/giveaway reroll": "Choose new winners", "/giveaway cancel": "Cancel a giveaway", "/giveaway list": "View active giveaways",
+    "!ranked": "Post ranked roles", "!robuxcashout": "Post Robux cash-out information",
     "/help": "Command menu", "/question": "Ask a question", "/request": "Request stock",
     "/vouch": "Submit a vouch", "/chuppy bill": "Create a customer bill",
     ",pay": "Payment methods", ",dman": "Dman payment methods", ",vynx": "Vynx payment methods", ",boom": "Boom message",
@@ -4948,8 +5039,11 @@ function makeHelpEmbeds(registered = []) {
   for (const [name, commands] of groups) {
     let section = `**${name}**`;
     for (const command of commands) {
-      const detail = descriptions[command];
-      const line = `\`${command}\`${detail ? ` — ${detail}` : ""}`;
+      const detail = descriptions[command] || registeredDescriptions[command] ||
+        (ROLE_COMMANDS[command] ? `Post ${ROLE_COMMANDS[command]} role panel` :
+          BOOSTER_PERKS_COMMANDS.includes(command) ? "Post booster perks" :
+          /^[,!](nitro|decor|boosties|sellers|staff)$/.test(command) ? `Post ${command.slice(1)} information` : "Run this command");
+      const line = `\`\`\`\n${command}\n\`\`\`\n-# ${detail}\n`;
       if (section.length + line.length + 1 > 3500) {
         sections.push(section);
         section = `**${name} (continued)**`;
@@ -6723,6 +6817,8 @@ client.on(
         });
 
     try {
+      if (cmd === ",sellerrules") return await handleSellerRules(message);
+
       // Dman seller payment methods.
       if (cmd === ",dman") {
         const key = `dman:${message.channel.id}`;
@@ -7051,12 +7147,14 @@ client.on(
       if (/^,r(?:\s|$)/i.test(raw)) {
         const match =
           raw.match(
-            /^,r\s+<@!?(\d{17,20})>\s+(b|r|rmarket|rinv|rgive|rconv|rall)(?:\s+([\s\S]*))?$/i
+            /^,r\s+<@!?(\d{17,20})>\s+(ub|b|r|rmarket|rinv|rgive|rconv|rall)(?:\s+([\s\S]*))?$/i
           );
 
         if (!match) {
           return reply(
-            "**Chuppys Vouch Reminders**\n\n" +
+            "**Chuppys Staff Commands**\n\n" +
+            "`,r @user b reason` — Blacklist\n" +
+            "`,r @user ub` — Unblacklist and restore saved roles\n" +
 
             "`,r @user r` — Market\n" +
             "`,r @user rmarket` — Market\n" +
@@ -7076,6 +7174,8 @@ client.on(
 
         const action =
           actionRaw.toLowerCase();
+
+        if (action === "ub") return await handleUnblacklistCommand(message, targetId);
 
         if (action === "b") {
           return await handleBlacklistCommand(
@@ -7405,7 +7505,6 @@ client.on(
           .setThumbnail(
             message.author.displayAvatarURL()
           )
-          .setImage(WELCOME_IMAGE)
           .setFooter({
             text: message.guild.name
           });
@@ -7682,7 +7781,6 @@ client.on(
         .setThumbnail(
           member.user.displayAvatarURL()
         )
-        .setImage(WELCOME_IMAGE)
         .setFooter({
           text: member.guild.name
         });
