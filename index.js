@@ -253,8 +253,7 @@ const VERIFICATION_STAFF_ROLE_IDS = [
 
 const BLACKLIST_ROLE_NAME = "Blacklisted";
 
-const BLACKLIST_ROLE_ID =
-  process.env.BLACKLIST_ROLE_ID || "";
+const BLACKLIST_ROLE_ID = "1574205064841662594";
 
 const BLACKLIST_LOG_CHANNEL_ID =
   "1572620097267437743";
@@ -767,7 +766,6 @@ const locks = {
 };
 
 const welcomeMessageIds = new Map();
-const blacklistRoleJobs = new Map();
 
 const processedMessages = new Set();
 const processedInteractions = new Set();
@@ -1317,84 +1315,25 @@ async function handleWelcomeCommand(message) {
 // BLACKLIST LOOKUP
 // ============================================================
 
+// Use only the configured role for new blacklists; recognize legacy duplicates on members.
+function isBlacklistRole(role) {
+  return role.id === BLACKLIST_ROLE_ID || role.name.trim().toLowerCase() === BLACKLIST_ROLE_NAME.toLowerCase();
+}
+
 async function findBlacklistRole(guild) {
-  if (BLACKLIST_ROLE_ID) {
-    const configured =
-      guild.roles.cache.get(BLACKLIST_ROLE_ID) ||
-      await guild.roles.fetch(
-        BLACKLIST_ROLE_ID
-      ).catch(() => null);
-
-    if (configured) {
-      return configured;
-    }
-  }
-
-  let role = guild.roles.cache.find(
-    r =>
-      r.name.toLowerCase() ===
-      BLACKLIST_ROLE_NAME.toLowerCase()
-  );
-
-  if (role) {
-    return role;
-  }
-
-  await guild.roles.fetch();
-
-  return guild.roles.cache.find(
-    r =>
-      r.name.toLowerCase() ===
-      BLACKLIST_ROLE_NAME.toLowerCase()
-  ) || null;
+  return guild.roles.fetch(BLACKLIST_ROLE_ID);
 }
 
 async function ensureBlacklistRole(guild) {
-  if (blacklistRoleJobs.has(guild.id)) {
-    return blacklistRoleJobs.get(guild.id);
+  const role = await findBlacklistRole(guild);
+  if (!role || role.managed || role.id === guild.id) {
+    throw new Error("Configured Blacklisted role is missing or invalid. No role was created.");
   }
-
-  const job = (async () => {
-    const existing =
-      await findBlacklistRole(guild);
-
-    if (existing) {
-      return existing;
-    }
-
-    return guild.roles.create({
-      name: BLACKLIST_ROLE_NAME,
-      color: 0x2b2b2b,
-      hoist: false,
-      mentionable: false,
-      permissions: [],
-      reason:
-        "Chuppys blacklist moderation system"
-    });
-  })();
-
-  blacklistRoleJobs.set(guild.id, job);
-
-  try {
-    return await job;
-
-  } finally {
-    blacklistRoleJobs.delete(guild.id);
-  }
+  return role;
 }
 
 async function isBlacklisted(member) {
-  if (!member?.guild) {
-    return false;
-  }
-
-  const role =
-    await findBlacklistRole(member.guild);
-
-  return Boolean(
-    role &&
-    member.roles.cache.has(role.id)
-  );
+  return Boolean(member?.guild && member.roles.cache.some(isBlacklistRole));
 }
 
 function canBlacklist(member) {
@@ -1656,8 +1595,8 @@ async function handleBlacklistCommand(
       );
     }
 
-    const blacklisted =
-      await ensureBlacklistRole(guild);
+    const blacklisted = await ensureBlacklistRole(guild).catch(error => { console.error("[BLACKLIST ROLE]", error); return null; });
+    if (!blacklisted) return message.reply("Configured Blacklisted role 1574205064841662594 is unavailable. No role was created.");
 
     if (
       blacklisted.managed ||
@@ -1670,7 +1609,7 @@ async function handleBlacklistCommand(
     }
 
     if (
-      target.roles.cache.has(blacklisted.id)
+      target.roles.cache.some(isBlacklistRole)
     ) {
       return message.reply(
         "That member is already blacklisted."
@@ -1797,40 +1736,29 @@ async function handleUnblacklistCommand(message, targetId) {
     if (!target || target.user.bot || !canBlacklist(actor) || !canModerateTarget(actor, target)) {
       return reply("Cannot unblacklist this member. Check staff permissions and role hierarchy.");
     }
-    const blacklisted = await findBlacklistRole(guild);
-    if (!blacklisted || !target.roles.cache.has(blacklisted.id)) return reply("That member is not blacklisted.");
-    const backup = blacklistBackupPath(guild.id, target.id);
-    if (!fs.existsSync(backup)) return reply("No saved roles exist for this member. An owner must review and restore their original roles manually. No roles were changed.");
-    const saved = JSON.parse(fs.readFileSync(backup, "utf8"));
-    if (saved.guildId !== guild.id || saved.userId !== target.id || !Array.isArray(saved.roles) || !saved.roles.every(id => typeof id === "string" && /^\d{17,20}$/.test(id))) {
-      return reply("Role backup is invalid. No roles were changed.");
-    }
+    const blacklistRoles = target.roles.cache.filter(isBlacklistRole);
+    if (!blacklistRoles.size) return reply("That member is not blacklisted.");
     const bot = await guild.members.fetchMe();
-    if (!bot.permissions.has(PermissionFlagsBits.ManageRoles) || !target.manageable || !blacklisted.editable) return reply("The bot needs Manage Roles and must be above the member and Blacklisted role.");
-    const roles = await guild.roles.fetch();
-    const restore = [];
-    const missing = [];
-    const blocked = [];
-    for (const id of new Set(saved.roles)) {
-      if (id === guild.id || id === blacklisted.id) continue;
-      const role = roles.get(id);
-      if (!role) { missing.push(id); continue; }
-      if (role.managed || !role.editable || (actor.id !== guild.ownerId && actor.roles.highest.comparePositionTo(role) <= 0)) { blocked.push(id); continue; }
-      restore.push(id);
+    const verified = await guild.roles.fetch(CHUPPYS_ROLE_ID).catch(() => null);
+    if (!verified || verified.managed || !verified.editable) return reply("The verified Chuppy role is missing or above the bot role.");
+    if (!bot.permissions.has(PermissionFlagsBits.ManageRoles) || !target.manageable || blacklistRoles.some(role => !role.editable)) {
+      return reply("The bot needs Manage Roles and must be above the member and all Blacklisted roles.");
     }
-    if (blocked.length) return reply(`Some saved roles cannot be restored by you or the bot (${blocked.join(", ")}). Ask an owner to review the hierarchy. No roles were changed.`);
-    // Preserve any roles added since blacklisting; remove only the blacklist role.
-    const finalRoles = new Set([...target.roles.cache.keys(), ...restore]);
-    finalRoles.delete(guild.id);
-    finalRoles.delete(blacklisted.id);
-    await target.roles.set([...finalRoles], `Unblacklisted by ${actor.user.tag}`);
-    const description = `**Member:** <@${target.id}>\n**Unblacklisted by:** <@${actor.id}>\n**Restored saved roles:** ${restore.length}\n**Deleted roles unavailable:** ${missing.length}`;
-    const embed = whiteEmbed("Member Unblacklisted", description).setTimestamp();
+    if (actor.id !== guild.ownerId && actor.roles.highest.comparePositionTo(verified) <= 0) return reply("Your role must be above the verified Chuppy role.");
+    // Do not restore historical staff or other saved roles; grant verified Chuppy access only.
+    const nonChuppyRoles = target.roles.cache.filter(role => role.id !== guild.id && ((NON_CHUPPY_ROLE_ID && role.id === NON_CHUPPY_ROLE_ID) || ["nonchuppy", "nonchuppys"].includes(role.name.normalize("NFKC").toLowerCase().replace(/[^a-z0-9]/g, ""))));
+    if (nonChuppyRoles.some(role => !role.editable)) return reply("Move the Non Chuppy role below the bot role.");
+    const removed = new Set([...blacklistRoles.keys(), ...nonChuppyRoles.keys()]);
+    const finalRoles = [...target.roles.cache.keys()].filter(id => id !== guild.id && !removed.has(id));
+    if (!finalRoles.includes(verified.id)) finalRoles.push(verified.id);
+    await target.roles.set(finalRoles, `Unblacklisted by ${actor.user.tag}`);
+    const confirmed = await guild.members.fetch({ user: targetId, force: true });
+    if (confirmed.roles.cache.some(isBlacklistRole) || !confirmed.roles.cache.has(verified.id) || [...nonChuppyRoles.keys()].some(id => confirmed.roles.cache.has(id))) return reply("Role change could not be confirmed. Check permissions or other moderation bots.");
+    const description = `**Member:** <@${target.id}>\n**Unblacklisted by:** <@${actor.id}>\n**Blacklisted roles removed:** ${blacklistRoles.size}\n**Verified role:** <@&${verified.id}>`;
     let logged = true;
-    try { const channel = await guild.channels.fetch(BLACKLIST_LOG_CHANNEL_ID); await channel.send({ embeds: [embed], allowedMentions: NONE }); }
+    try { const channel = await guild.channels.fetch(BLACKLIST_LOG_CHANNEL_ID); await channel.send({ embeds: [whiteEmbed("Member Unblacklisted", description).setTimestamp()], allowedMentions: NONE }); }
     catch (error) { logged = false; console.error("[UNBLACKLIST LOG]", error); }
-    await privateNotice(target.user, `You have been unblacklisted from ${guild.name}. Your available saved roles have been restored.`);
-    // Retain backup for audit; a future blacklist overwrites it with a fresh snapshot.
+    await privateNotice(target.user, `You have been unblacklisted from ${guild.name} and given the verified Chuppy role.`);
     return message.reply({ embeds: [whiteEmbed("Blacklist Removed", description + `\n**Log:** ${logged ? "Sent" : "Failed"}`)], allowedMentions: NONE });
   } finally { locks.blacklist.delete(key); }
 }
@@ -5006,7 +4934,7 @@ function makeHelpEmbeds(registered = []) {
   const extra = [...slash].filter(x => !listed.has(x)).sort();
   if (extra.length) groups.push(["Vouch & other registered slash commands", extra]);
   const descriptions = {
-    ",sellerrules": "Post seller rules and strike policy", ",r @user ub": "Remove blacklist and restore saved roles",
+    ",sellerrules": "Post seller rules and strike policy", ",r @user ub": "Remove blacklist and grant verified Chuppy role",
     "/schedule": "Post commission working hours", "/fastpass": "Post fast pass options", "/prices": "Post commission prices", "/portfolio": "Showcase commission features and pictures",
     "/queue add": "Add a commission order", "/queue list": "View active orders", "/queue panel": "Post queue information",
     "/giveaway start": "Start a giveaway", "/giveaway end": "End a giveaway early", "/giveaway reroll": "Choose new winners", "/giveaway cancel": "Cancel a giveaway", "/giveaway list": "View active giveaways",
@@ -7154,7 +7082,7 @@ client.on(
           return reply(
             "**Chuppys Staff Commands**\n\n" +
             "`,r @user b reason` — Blacklist\n" +
-            "`,r @user ub` — Unblacklist and restore saved roles\n" +
+            "`,r @user ub` — Unblacklist and grant verified Chuppy role\n" +
 
             "`,r @user r` — Market\n" +
             "`,r @user rmarket` — Market\n" +
