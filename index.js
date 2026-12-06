@@ -63,6 +63,9 @@ const {
 const PORT = Number(process.env.PORT) || 3000;
 
 http.createServer((req, res) => {
+  if (req.url === "/internal/commissions/sync") {
+    return commissionRuntime.bridge(req,res);
+  }
   if (["/internal/stock/poll", "/internal/stock/result"].includes(req.url)) {
     return require("./bill-integrations").handle(req,res);
   }
