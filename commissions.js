@@ -1,7 +1,9 @@
 'use strict';
 const fs = require('node:fs');
+const { timingSafeEqual, createHash } = require('node:crypto');
 const path = require('node:path');
-const { SlashCommandBuilder, EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle, MessageFlags } = require('discord.js');
+const { SlashCommandBuilder, EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle, MessageFlags, ChannelType } = require('discord.js');
+const PORTFOLIO_CHANNEL = '1578532861865099357';
 const QUEUE_CHANNEL = '1578530841741762681';
 const CLOCK = '1578529554845147262';
 const READ = '1578530164206215359';
@@ -30,7 +32,7 @@ const labels = {'none':'Standard','1h':'Within the hour','12h':'Within 12 hours'
 const statuses = ['Noted','Processing','Completed'];
 const panel = (name,description)=>new SlashCommandBuilder().setName(name).setDescription(description);
 const commands = [panel('schedule','Post commission schedule'),panel('fastpass','Post commission fast pass prices'),panel('prices','Post commission prices')];
-commands.push(panel('portfolio','Post commission portfolio').addStringOption(o=>o.setName('feature').setDescription('Select one feature to showcase, or leave blank for all').addChoices(...choices)).addAttachmentOption(o=>o.setName('picture').setDescription('Optional example image (select a feature first)')));
+commands.push(panel('portfolio','Create or update commission forum posts').addStringOption(o=>o.setName('feature').setDescription('Select one feature to showcase, or leave blank for all').addChoices(...choices)).addAttachmentOption(o=>o.setName('picture').setDescription('Optional example image (select a feature first)')));
 const queue = panel('queue','Manage the commission queue');
 queue.addSubcommand(s=>s.setName('add').setDescription('Add a purchased commission to the queue').addUserOption(o=>o.setName('customer').setDescription('Customer').setRequired(true)).addStringOption(o=>o.setName('order').setDescription('Purchased features or custom order').setRequired(true).setMaxLength(700)).addNumberOption(o=>o.setName('total').setDescription('Base price in USD, before fast pass').setRequired(true).setMinValue(0.01).setMaxValue(100000)).addStringOption(o=>o.setName('fastpass').setDescription('Optional fast pass surcharge').addChoices({name:'Standard',value:'none'},{name:'Within the hour (+75%)',value:'1h'},{name:'Within 12 hours (+50%)',value:'12h'},{name:'Within 24 hours (+25%)',value:'24h'})));
 queue.addSubcommand(s=>s.setName('list').setDescription('Show active commissions in the queue channel'));
@@ -46,6 +48,7 @@ function init({client,isVerificationStaff,brand,guildId}) {
  const file=path.join(dir,'commissions.json');
  const data=fs.existsSync(file)?JSON.parse(fs.readFileSync(file,'utf8')):{};
  const busy=new Set();
+ const portfolioBusy=new Set();
  function save(){fs.writeFileSync(file+'.tmp',JSON.stringify(data,null,2));fs.renameSync(file+'.tmp',file);}
  const embed=(title,desc,id=CLOCK)=>new EmbedBuilder().setColor(0xffffff).setTitle(title).setDescription(desc).setThumbnail(thumb(id)).setFooter({text:brand});
  const priceText = rows=>rows.map(([,name,cents,desc])=>`**${name} — ${money(cents)}**\n-# ${desc}`).join('\n\n');
@@ -84,12 +87,89 @@ function init({client,isVerificationStaff,brand,guildId}) {
    if(picture&&!feature)return i.editReply('Select a feature to attach its portfolio picture.');
    if(picture&&!(picture.contentType||'').startsWith('image/'))return i.editReply('Please attach an image.');
    const rows=feature?ITEMS.filter(r=>r[0]===feature):ITEMS;
-   const e=embed('portfolio',priceText(rows),READ);
-   payload={embeds:[e]};if(picture){e.setImage('attachment://portfolio-image.'+(picture.name.split('.').pop()||'png').replace(/[^a-zA-Z0-9]/g,''));payload.files=[{attachment:picture.url,name:e.data.image.url.replace('attachment://','')}];}
+   if(!rows.length)return i.editReply('Unknown portfolio feature.');
+   if(portfolioBusy.has(i.guildId))return i.editReply('A portfolio update is already running. Try again shortly.');
+   portfolioBusy.add(i.guildId);
+   const results=[];
+   try {
+    const forum=await i.guild.channels.fetch(PORTFOLIO_CHANNEL);
+    if(!forum||forum.type!==ChannelType.GuildForum)return i.editReply('The configured portfolio channel must be a Forum channel.');
+    // Discover both active and archived posts, including after a restart.
+    const found=new Map();
+    const active=await forum.threads.fetchActive();
+    for(const t of active.threads.values())if(t.parentId===forum.id)found.set(t.id,t);
+    let before;
+    while(true){
+     const page=await forum.threads.fetchArchived({type:'public',limit:100,...(before?{before}:{})});
+     for(const t of page.threads.values())if(t.parentId===forum.id)found.set(t.id,t);
+     if(!page.hasMore)break;
+     const oldest=Math.min(...Array.from(page.threads.values(),t=>t.archiveTimestamp||Infinity));
+     if(!Number.isFinite(oldest)||(before&&oldest>=before.getTime()))throw Error('Could not finish scanning archived portfolio posts.');
+     before=new Date(oldest);
+    }
+    for(const row of rows){
+     const [,label,cents]=row;
+     const title=`${label} — ${money(cents)}`;
+     const matches=[...found.values()].filter(t=>t.ownerId===client.user.id&&(t.name===label||t.name.startsWith(label+' — '))).sort((a,b)=>a.createdTimestamp-b.createdTimestamp);
+     let thread=matches[0];
+     const e=embed('portfolio',priceText([row]),READ);
+     const message={embeds:[e],allowedMentions:none};
+     if(picture){
+      const ext=(picture.name.split('.').pop()||'png').replace(/[^a-zA-Z0-9]/g,'')||'png';
+      const filename='portfolio-image.'+ext;
+      e.setImage('attachment://'+filename);
+      message.files=[{attachment:picture.url,name:filename}];
+     }
+     if(thread){
+      if(thread.locked)await thread.setLocked(false,'Update commission portfolio');
+      if(thread.archived)await thread.setArchived(false,'Update commission portfolio');
+      const starter=await thread.fetchStarterMessage();
+      if(!starter||starter.author.id!==client.user.id)throw Error('Cannot edit the original portfolio message: '+label);
+      if(picture)message.attachments=[];
+      else if(starter.embeds[0]?.image?.url)e.setImage(starter.embeds[0].image.url);
+      await starter.edit(message);
+      if(thread.name!==title)await thread.setName(title);
+      results.push('Updated: '+thread.url);
+     }else{
+      thread=await forum.threads.create({name:title,message,reason:'Commission portfolio'});
+      found.set(thread.id,thread);
+      results.push('Created: '+thread.url);
+     }
+    }
+    return i.editReply(results.join('\n'));
+   }catch(error){
+    console.error('[PORTFOLIO]',error);
+    return i.editReply((results.length?results.join('\n')+'\n\n':'')+'Portfolio update stopped. Check bot permissions and any required forum tags, then retry.');
+   }finally{portfolioBusy.delete(i.guildId);}
   }
   if(!payload)return i.editReply('Unknown commission command.');
   await i.channel.send({...payload,allowedMentions:none});return i.editReply('Panel posted.');
  }
- return {handle};
+ // Main queue is authoritative. Only the configured dev service may access it.
+ const digest = x => createHash('sha256').update(x).digest();
+ async function bridge(req,res){
+  const reply=(code,body)=>{res.writeHead(code,{'Content-Type':'application/json','Cache-Control':'no-store'});res.end(JSON.stringify(body));};
+  const secret=process.env.COMMISSION_SYNC_SECRET||'';
+  if(secret.length<32||!guildId)return reply(503,{error:'Bridge not configured'});
+  if(!timingSafeEqual(digest(req.headers.authorization||''),digest('Bearer '+secret)))return reply(401,{error:'Unauthorized'});
+  if(!client.isReady())return reply(503,{error:'Bot not ready'});
+  const view=g=>({id:g.id,guild:g.guild,customer:g.customer,order:g.order,total:g.total,pass:g.pass,status:g.status,created:g.created,updated:g.updated||g.created});
+  try {
+   if(req.method==='GET')return reply(200,{orders:Object.values(data).filter(g=>g.guild===guildId).map(view)});
+   if(req.method!=='POST')return reply(405,{error:'Method not allowed'});
+   let raw='';for await(const chunk of req){raw+=chunk;if(raw.length>4096)return reply(413,{error:'Too large'});}
+   const {id,status,expected}=JSON.parse(raw);const g=data[id];
+   if(!g||g.guild!==guildId||!statuses.includes(status))return reply(404,{error:'Unknown order or status'});
+   if(busy.has(id))return reply(409,{error:'Order busy; retry'});
+   if(g.status!==status&&(g.status==='Completed'||(g.updated||g.created)!==expected))return reply(409,{error:'Order changed; refresh first'});
+   busy.add(id);
+   try{
+    if(g.status!==status){const before={...g};Object.assign(g,{status,updated:Date.now(),staff:client.user.id});try{save();}catch(e){Object.assign(g,before);throw e;}}
+    const guild=await client.guilds.fetch(guildId);const ch=await guild.channels.fetch(QUEUE_CHANNEL);await ch.messages.edit(id,orderPayload(g));
+    return reply(200,{order:view(g)});
+   }finally{busy.delete(id);}
+  }catch(e){console.error('[COMMISSION BRIDGE]',e);return reply(500,{error:'Queue update failed; check main logs and retry'});}
+ }
+ return {handle,bridge};
 }
 module.exports={commands,names,PREFIX,init};
