@@ -4290,7 +4290,8 @@ const VOUCH_TUTORIAL_CHANNELS = Object.freeze({
 const VOUCH_TUTORIALS = {
   personal: {
     title: "HOW TO VOUCH — CHUPPYS MARKET",
-    description: "**1. In your ticket, use:**\n```\n/vouch market\n```\n" +
+    command: "/vouch market",
+    description: "**1.** Use the command in the copy box above in your ticket.\n" +
       "**2.** Choose Purchase or Cash Out, select bunnii or twxn, and enter your items.\n" +
       "**3.** Rate 1–5, attach screenshot proof and submit.\n\n" +
       `**Vouches:** <#${PERSONAL_VOUCH_CHANNEL_ID}>\n` +
@@ -4299,7 +4300,8 @@ const VOUCH_TUTORIALS = {
   },
   market: {
     title: "HOW TO VOUCH — MARKET SELLERS",
-    description: "**1. In your ticket, use:**\n```\n/vouch market\n```\n" +
+    command: "/vouch market",
+    description: "**1.** Use the command in the copy box above in your ticket.\n" +
       "**2.** Choose Purchase or Cash Out, select your seller, and enter your items.\n" +
       "**3.** Rate 1–5, attach screenshot proof and submit.\n\n" +
       `**Vouches:** <#${VOUCH_CHANNEL_ID}>\n` +
@@ -4308,7 +4310,8 @@ const VOUCH_TUTORIALS = {
   },
   invite: {
     title: "HOW TO VOUCH — INVITE CHALLENGE",
-    description: "**1. In your ticket, use:**\n```\n/vouch invite\n```\n" +
+    command: "/vouch invite",
+    description: "**1.** Use the command in the copy box above in your ticket.\n" +
       "**2.** Select bunnii or twxn after receiving your invite reward.\n" +
       "**3.** Rate 1–5, attach screenshot proof and submit.\n\n" +
       `**Vouches:** <#${INVITE_VOUCH_CHANNEL_ID}>\n` +
@@ -4317,7 +4320,8 @@ const VOUCH_TUTORIALS = {
   },
   giveaway: {
     title: "HOW TO VOUCH — GIVEAWAY",
-    description: "**1. In your ticket, use:**\n```\n/vouch giveaway\n```\n" +
+    command: "/vouch giveaway",
+    description: "**1.** Use the command in the copy box above in your ticket.\n" +
       "**2.** Select bunnii or twxn after receiving your prize.\n" +
       "**3.** Rate 1–5, attach screenshot proof and submit.\n\n" +
       `**Vouches:** <#${GIVEAWAY_VOUCH_CHANNEL_ID}>\n` +
@@ -4326,7 +4330,8 @@ const VOUCH_TUTORIALS = {
   },
   converter: {
     title: "HOW TO VOUCH — CONVERTER FEES",
-    description: "**1. In your ticket, use:**\n```\n/vouch converter\n```\n" +
+    command: "/vouch converter",
+    description: "**1.** Use the command in the copy box above in your ticket.\n" +
       "**2.** Select bunnii or twxn and enter the conversion details and fee.\n" +
       "**3.** Rate 1–5, attach screenshot proof and submit.\n\n" +
       `**Vouches:** <#${CONVERTER_VOUCH_CHANNEL_ID}>\n` +
@@ -4445,7 +4450,7 @@ async function sendSingleVouchTutorial(guild, type) {
         ),
 
       {
-        content: "",
+        content: "```\n" + tutorial.command + "\n```",
         embeds,
         components: [],
         allowedMentions: NONE
@@ -4910,7 +4915,7 @@ function makeHelpEmbeds(registered = []) {
   const groups = [
     ["General Commands", ["/help", "/question", "/request", "/vouch", "/chuppy bill", ",pay", ",dman", ",vynx", ",boom", ",afk [reason]", ",client", ",verify"]],
     ["Commissions", ["/schedule", "/fastpass", "/prices", "/portfolio", "/queue add", "/queue list", "/queue panel"]],
-    ["Giveaways", ["/giveaway start", "/giveaway end", "/giveaway reroll", "/giveaway cancel", "/giveaway list"]],
+    ["Giveaways", [",winner @user", "/giveaway start", "/giveaway end", "/giveaway reroll", "/giveaway cancel", "/giveaway list"]],
     ["Utilities", ["/timer create", "/timer list", "/timer cancel", "/calculator"]],
     ["Vouch Tutorial Commands", Object.keys(VOUCH_TUTORIAL_COMMANDS)],
     ["Vouch Reminder Commands", [",r @user r", ",r @user rmarket", ",r @user rinv", ",r @user rgive", ",r @user rconv", ",r @user rall"]],
@@ -4960,6 +4965,7 @@ function makeHelpEmbeds(registered = []) {
     ",appealpanel": "Appeal panel", ",unblacklistpanel": "Unblacklist request panel",
     ",vclose": "Close verification ticket", ",vcancel": "Cancel verification ticket",
     ",refreshroles": "Refresh role panels", ",fixroles": "Repair role panels", "!ranked": "Ranked roles",
+    ",winner @user": "Assign winner role",
     ",testboost": "Test boost message", "/ticketpanel": "Open ticket panel",
     ",ticketremind @user [message]": "Send ticket and DM reminder", ",remind @user [message]": "Send ticket and DM reminder",
     ",claim": "Claim ticket", ",forceclaim": "Force claim ticket", ",close": "Close ticket",
@@ -6749,6 +6755,24 @@ client.on(
         });
 
     try {
+      if (/^,winner(?:\s|$)/i.test(raw)) {
+        if (GUILD_ID && message.guild.id !== GUILD_ID) return;
+        if (!isVerificationStaff(message.member)) return await reply("Only authorized staff can assign the winner role.");
+        const match = raw.match(/^,winner\s+<@!?(\d{17,20})>$/i);
+        if (!match) return await reply("Usage: `,winner @user`");
+        const target = await message.guild.members.fetch(match[1]).catch(() => null);
+        if (!target || target.user.bot) return await reply("Please mention a valid member.");
+        const role = await message.guild.roles.fetch("1559346431935123567").catch(() => null);
+        if (!role || !role.editable || role.managed || role.id === message.guild.id) return await reply("I cannot assign the winner role. Check my Manage Roles permission and role hierarchy.");
+        if (target.roles.cache.has(role.id)) return await reply(`<@${target.id}> already has the winner role.`);
+        try {
+          await target.roles.add(role, `Winner role assigned by ${message.author.id}`);
+          return await message.channel.send({ embeds: [new EmbedBuilder().setColor(WHITE).setTitle("Winner Role Added").setDescription(`**Member:** <@${target.id}>\n**Role:** <@&${role.id}>`).setFooter({ text: BRAND }).setTimestamp()], allowedMentions: NONE });
+        } catch (error) {
+          console.error("[WINNER ROLE]", error);
+          return await reply("I couldn't assign the winner role. Check my permissions and role hierarchy.");
+        }
+      }
       if (/^,(?:ticketremind|remind)(?:\s|$)/i.test(raw)) return await handleTicketReminder(message, raw);
       if (cmd === ",sellerrules") return await handleSellerRules(message);
 
