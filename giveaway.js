@@ -9,6 +9,7 @@ const PRESENT_THUMBNAIL=`https://cdn.discordapp.com/emojis/${PRESENT}.png?size=1
 const command=new SlashCommandBuilder().setName('giveaway').setDescription('Manage giveaways');
 command.addSubcommand(s=>s.setName('start').setDescription('Start a giveaway').addStringOption(o=>o.setName('prize').setDescription('Prize').setRequired(true).setMaxLength(200)).addStringOption(o=>o.setName('duration').setDescription('30m, 2h, 3d').setRequired(true)).addIntegerOption(o=>o.setName('winners').setDescription('Number of winners').setMinValue(1).setMaxValue(20).setRequired(true)).addChannelOption(o=>o.setName('channel').setDescription('Giveaway channel').addChannelTypes(ChannelType.GuildText,ChannelType.GuildAnnouncement)).addRoleOption(o=>o.setName('required_role').setDescription('Optional entry role')).addBooleanOption(o=>o.setName('loyal_royal_extra').setDescription('Allow Loyal Royal members one extra entry (default no)')).addBooleanOption(o=>o.setName('ping').setDescription('Ping giveaway role (default yes)')));
 for(const name of ['end','reroll','cancel'])command.addSubcommand(s=>s.setName(name).setDescription(`${name} a giveaway`).addStringOption(o=>o.setName('message_id').setDescription('Giveaway message ID').setRequired(true)));
+command.addSubcommand(s=>s.setName('restore').setDescription('Restore a deleted giveaway without losing entries').addStringOption(o=>o.setName('message_id').setDescription('Original giveaway message ID').setRequired(true)));
 command.addSubcommand(s=>s.setName('list').setDescription('List active giveaways'));
 module.exports={command,init({client,isVerificationStaff,roleId,emojiId,thumbnail,brand,guildId}){
 const dir=process.env.GIVEAWAY_DATA_DIR||process.env.SPENDING_DATA_DIR||process.env.BILL_DATA_DIR||__dirname;fs.mkdirSync(dir,{recursive:true});
@@ -37,5 +38,31 @@ save();await i.message.edit(payload(g)).catch(e=>console.error('[GIVEAWAY EDIT]'
 if(!isVerificationStaff(i.member))return i.reply({content:'Only staff can manage giveaways.',flags:MessageFlags.Ephemeral});await i.deferReply({flags:MessageFlags.Ephemeral});const sub=i.options.getSubcommand();
 if(sub==='start'){const match=/^(\d+)\s*([mhd])$/i.exec(i.options.getString('duration',true).trim());const ms=match?Number(match[1])*({m:60000,h:3600000,d:86400000}[match[2].toLowerCase()]):0;if(!ms||ms>90*86400000)return i.editReply('Use 30m, 2h or 3d (maximum 90 days).');const ch=i.options.getChannel('channel')||i.channel;const g={guild:i.guildId,channel:ch.id,host:i.user.id,prize:i.options.getString('prize',true),count:i.options.getInteger('winners',true),role:i.options.getRole('required_role')?.id||null,end:Date.now()+ms,entries:[],extraEntries:[],allowExtra:i.options.getBoolean('loyal_royal_extra')===true,status:'active'};const ping=i.options.getBoolean('ping')!==false;const m=await ch.send({...payload(g),content:ping?`<@&${roleId}>`:'',allowedMentions:{parse:[],roles:ping?[roleId]:[]}});g.id=m.id;data[g.id]=g;save();return i.editReply(`Giveaway created: ${m.url}\nMessage ID: \`${m.id}\``);}
 if(sub==='list'){const list=Object.values(data).filter(g=>g.guild===i.guildId&&g.status==='active');return i.editReply({content:list.length?list.map(g=>`${clean(g.prize)} — <t:${Math.floor(g.end/1000)}:R> — \`${g.id}\``).join('\n').slice(0,1900):'No active giveaways.',allowedMentions:none});}
-const g=data[i.options.getString('message_id',true).trim()];if(!g||g.guild!==i.guildId)return i.editReply('Giveaway not found.');if(busy.has(g.id)||g.pending)return i.editReply('Giveaway is processing. Try again shortly.');busy.add(g.id);try{if(sub==='reroll'){if(g.status!=='ended')return i.editReply('Only ended giveaways can be rerolled.');if(!await draw(g,true))return i.editReply('No new eligible entrants remain.');}else{if(g.status!=='active')return i.editReply('This giveaway is already closed.');if(sub==='cancel'){g.status='cancelled';g.pending=true;save();await publish(g);}else await draw(g);}return i.editReply('Giveaway updated.');}finally{busy.delete(g.id);}}
+const requested=i.options.getString('message_id',true).trim();
+const g=data[requested] || Object.values(data).find(x=>x.guild===i.guildId&&(x.restoredFrom||[]).includes(requested));
+if(sub==='restore'){
+ if(!g||g.guild!==i.guildId)return i.editReply('No saved giveaway found for that ID.');
+ if(busy.has(g.id))return i.editReply('Giveaway is processing. Try again shortly.');
+ const oldId=g.id; busy.add(oldId);
+ try{
+  const ch=await client.channels.fetch(g.channel);
+  if(!ch||ch.guildId!==i.guildId||!ch.messages||!ch.send)return i.editReply('The original giveaway channel is unavailable.');
+  let existing;
+  try{existing=await ch.messages.fetch({message:oldId,force:true,cache:false});}catch(e){if(Number(e.code)!==10008)throw e;}
+  if(existing)return i.editReply(`Giveaway message already exists: ${existing.url}`);
+  const restored={...g,restoredFrom:[...new Set([...(g.restoredFrom||[]),oldId])]};
+  const m=await ch.send({...payload(restored),allowedMentions:none});
+  restored.id=m.id; busy.add(m.id);
+  delete data[oldId];data[m.id]=restored;
+  try{save();}catch(e){delete data[m.id];data[oldId]=g;await m.delete().catch(()=>{});throw e;}
+  try{
+   if(restored.pending)await publish(restored);
+   else if(restored.status==='active'&&restored.end<=Date.now())await draw(restored);
+  }catch(e){console.error('[GIVEAWAY RESTORE PUBLISH]',e.message);}
+  finally{busy.delete(m.id);}
+  return i.editReply(`Giveaway restored: ${m.url}\nNew message ID: \`${m.id}\`\nSaved entries: ${restored.entries.length+(restored.extraEntries||[]).length}\nStatus: ${restored.status}`);
+ }catch(e){console.error('[GIVEAWAY RESTORE]',e);return i.editReply('Restore failed. Check the original channel and bot permissions. Saved data was not intentionally removed.');}
+ finally{busy.delete(oldId);}
+}
+if(!g||g.guild!==i.guildId)return i.editReply('Giveaway not found.');if(busy.has(g.id)||g.pending)return i.editReply('Giveaway is processing. Try again shortly.');busy.add(g.id);try{if(sub==='reroll'){if(g.status!=='ended')return i.editReply('Only ended giveaways can be rerolled.');if(!await draw(g,true))return i.editReply('No new eligible entrants remain.');}else{if(g.status!=='active')return i.editReply('This giveaway is already closed.');if(sub==='cancel'){g.status='cancelled';g.pending=true;save();await publish(g);}else await draw(g);}return i.editReply('Giveaway updated.');}finally{busy.delete(g.id);}}
 return {handle};}};
