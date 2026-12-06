@@ -4773,21 +4773,111 @@ async function handleTicketReminder(message, raw) {
   if (ticketReminderCooldowns.has(key)) return reply("A reminder was just sent. Please wait one minute.");
   ticketReminderCooldowns.set(key, now);
   const note = match[2]?.trim() ? safeText(match[2].trim(), 1200) : "Please respond to your open ticket when you have a chance so our staff can assist you.";
-  const embed = whiteEmbed("Ticket Reminder", `${note}\n\n[Return to your ticket](https://discord.com/channels/${message.guild.id}/${channel.id})\n\nThank you for your patience!`).setThumbnail(target.user.displayAvatarURL({ size: 128 })).setTimestamp();
+  const embed = whiteEmbed("Ticket Reminder", `${note}\n\n[Return to your ticket](https://discord.com/channels/${message.guild.id}/${channel.id})\n\nThank you for your patience!`).setThumbnail("https://cdn.discordapp.com/emojis/1578529554845147262.png?size=128&quality=lossless").setTimestamp();
   try {
     await channel.send({ content: `<@${target.id}>`, embeds: [embed], allowedMentions: { parse: [], users: [target.id] } });
   } catch (error) {
     ticketReminderCooldowns.delete(key);
     throw error;
   }
+  cancelBuyerReminder(channel.id);
   try {
     await target.send({ embeds: [embed], allowedMentions: NONE });
   } catch (error) {
     console.warn("[TICKET REMINDER] DM failed:", error.code || error.message);
-    return reply("Reminder posted in the ticket, but the DM could not be delivered.");
+    return;
   }
-  return reply("Reminder sent in the ticket and to the member's DMs.");
+  cancelBuyerReminder(channel.id);
+  return;
 }
+
+
+// Automatic buyer reminders: one per unanswered staff conversation.
+const buyerReminderWait = 30 * 60 * 1000;
+const buyerReminderStates = new Map();
+const buyerReminderQueues = new Map();
+function cancelBuyerReminder(id) {
+  const state = buyerReminderStates.get(id);
+  if (state?.timer) clearTimeout(state.timer);
+  buyerReminderStates.delete(id);
+}
+function isPurchaseReminderChannel(channel) {
+  return /^purchase-\d+$/i.test(channel?.name || "") && channel.type === ChannelType.GuildText;
+}
+async function findPurchaseBuyer(channel) {
+  if (!isPurchaseReminderChannel(channel)) return null;
+  // Require the existing ticket bot's controls and an unambiguous owner.
+  let before, found = false, owners = new Set();
+  for (let page = 0; page < 10; page++) {
+    const messages = await channel.messages.fetch({limit:100, ...(before ? {before} : {})});
+    for (const m of messages.values()) {
+      if (m.author.id !== client.user.id || !m.components.some(row => row.components.some(c => /^(?:chuppys_ticket_(?:claim|close)|chuppys_ticket:)/.test(c.customId || "")))) continue;
+      found = true;
+      for (const e of m.embeds) {
+        const match = (e.description || "").match(/welcome\s*<@!?(\d{17,20})>/i);
+        if (match) owners.add(match[1]);
+      }
+    }
+    if (messages.size < 100) break;
+    before = messages.last().id;
+  }
+  if (!found || owners.size > 1) return null;
+  const ids = owners.size ? [...owners] : [...channel.permissionOverwrites.cache.values()].filter(o => o.type === 1 && o.allow.has(PermissionFlagsBits.ViewChannel)).map(o => o.id);
+  const buyers = [];
+  for (const id of ids) {
+    const member = await channel.guild.members.fetch(id).catch(() => null);
+    if (member && !member.user.bot && !isVerificationStaff(member) && !isTicketSupport(member) && channel.permissionsFor(member)?.has([PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages])) buyers.push(member);
+  }
+  return buyers.length === 1 ? buyers[0] : null;
+}
+async function deliverBuyerReminder(channelId, state) {
+  if (buyerReminderStates.get(channelId) !== state || state.sent) return;
+  const channel = await client.channels.fetch(channelId, {force:true}).catch(() => null);
+  if (!isPurchaseReminderChannel(channel)) return cancelBuyerReminder(channelId);
+  const buyer = await channel.guild.members.fetch(state.buyerId).catch(() => null);
+  if (!buyer || !channel.permissionsFor(buyer)?.has([PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages])) return cancelBuyerReminder(channelId);
+  // Recheck recent messages, including replies missed while resolving the owner.
+  let after = state.messageId;
+  for (let page = 0; page < 10; page++) {
+    const recent = await channel.messages.fetch({limit:100, after});
+    if (recent.some(m => m.author.id === buyer.id)) return cancelBuyerReminder(channelId);
+    if (recent.size < 100) break;
+    // A full page may obscure earlier replies; skip rather than risk a false ping.
+    return cancelBuyerReminder(channelId);
+  }
+  if (buyerReminderStates.get(channelId) !== state || state.sent) return;
+  state.sent = true;
+  const embed = whiteEmbed("Ticket Reminder", `Please respond to your open ticket when you have a chance so our staff can assist you.\n\n[Return to your ticket](https://discord.com/channels/${channel.guild.id}/${channel.id})\n\nThank you for your patience!`).setThumbnail("https://cdn.discordapp.com/emojis/1578529554845147262.png?size=128&quality=lossless").setTimestamp();
+  await channel.send({content:`<@${buyer.id}>`, embeds:[embed], allowedMentions:{parse:[],users:[buyer.id]}});
+  await buyer.send({embeds:[embed],allowedMentions:NONE}).catch(error => console.warn("[AUTO TICKET REMINDER] DM failed:",error.code || error.message));
+}
+client.on(Events.MessageCreate, message => {
+  if (!message.guild || message.author.bot || (GUILD_ID && message.guild.id !== GUILD_ID) || !isPurchaseReminderChannel(message.channel)) return;
+  const id = message.channel.id;
+  const current = buyerReminderStates.get(id);
+  if (current?.buyerId === message.author.id) cancelBuyerReminder(id);
+  if (/^[,!/]/.test(message.content.trim())) {
+    if (/^,(?:close|delete)(?:\s|$)/i.test(message.content.trim()) && (isVerificationStaff(message.member) || isTicketSupport(message.member))) cancelBuyerReminder(id);
+    return;
+  }
+  const task = (buyerReminderQueues.get(id) || Promise.resolve()).then(async () => {
+    const existing = buyerReminderStates.get(id);
+    if (existing?.buyerId === message.author.id) return cancelBuyerReminder(id);
+    if (existing || (!isVerificationStaff(message.member) && !isTicketSupport(message.member))) return;
+    const buyer = await findPurchaseBuyer(message.channel);
+    if (!buyer || buyer.id === message.author.id) return;
+    const state = {buyerId:buyer.id,messageId:message.id,sent:false};
+    buyerReminderStates.set(id,state);
+    state.timer = setTimeout(() => void deliverBuyerReminder(id,state).catch(error => {cancelBuyerReminder(id); console.warn("[AUTO TICKET REMINDER]",error.message);}), Math.max(0,message.createdTimestamp + buyerReminderWait - Date.now()));
+    state.timer.unref?.();
+  }).catch(error => console.warn("[AUTO TICKET REMINDER]",error.message));
+  buyerReminderQueues.set(id,task);
+  void task.finally(() => {if (buyerReminderQueues.get(id) === task) buyerReminderQueues.delete(id);});
+});
+client.on(Events.ChannelDelete, channel => cancelBuyerReminder(channel.id));
+client.on(Events.ChannelUpdate, (oldChannel,newChannel) => {
+  if (!isPurchaseReminderChannel(newChannel)) cancelBuyerReminder(newChannel.id);
+});
 
 async function sendVouchReminder(message, target, type) {
   await message.channel.send({
