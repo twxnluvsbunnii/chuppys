@@ -14,7 +14,7 @@ const SELLERS = [
  ["1398772218359451668","jay",false],
  ["607007033891225601","dman",false],
  ["1457452077918847199","vynx",false],
- ["780184708059234335", "LGM",false]
+ ["780184708059234335", "lgm",false]
 ].map(([id,name,personal])=>({id,name:`ᆞ› ${name} ꒰ ꒱`,personal}));
 const SPECIAL_HOSTS=SELLERS.filter(s=>s.personal);
 const VOUCH_TYPES=Object.freeze({MARKET:"market",GIVEAWAY:"giveaway",INVITE:"invite",CONVERTER:"converter",MIDDLEMAN:"middleman"});
