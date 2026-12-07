@@ -4345,7 +4345,7 @@ const VOUCH_TUTORIALS = {
     title: "HOW TO VOUCH — GIVEAWAY",
     command: "/vouch giveaway",
     description: "**1.** Use the command in the copy box above in your ticket.\n" +
-      "**2.** Select bunnii or twxn after receiving your prize.\n" +
+      "**2.** Select your giveaway host after receiving your prize.\n" +
       "**3.** Rate 1–5, attach screenshot proof and submit.\n\n" +
       `**Vouches:** <#${GIVEAWAY_VOUCH_CHANNEL_ID}>\n` +
       "Only vouch after completion. No duplicates.",
@@ -4683,7 +4683,7 @@ function makeGiveawayVouchReminder() {
     "**HOW TO VOUCH**\n\n" +
     "```\n/vouch giveaway\n```" + "\n\n" +
 
-    "Select **Giveaway**, complete the form " +
+    "Select your giveaway host, complete the form " +
     "and attach proof of your received reward.\n\n" +
 
     "Only one genuine vouch per completed reward."
