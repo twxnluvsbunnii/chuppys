@@ -63,9 +63,6 @@ const {
 const PORT = Number(process.env.PORT) || 3000;
 
 http.createServer((req, res) => {
-  if (req.url === "/internal/commissions/sync") {
-    return commissionRuntime.bridge(req,res);
-  }
   if (["/internal/stock/poll", "/internal/stock/result"].includes(req.url)) {
     return require("./bill-integrations").handle(req,res);
   }
@@ -177,7 +174,11 @@ const INVITE_VOUCH_CHANNEL_ID =
 const CONVERTER_VOUCH_CHANNEL_ID =
   "1573189115162402857";
 
+const MIDDLEMAN_VOUCH_CHANNEL_ID = "1579294838396813363";
+const MIDDLEMAN_VOUCH_TUTORIAL_CHANNEL_ID = "1579295442892755004";
+
 const VOUCH_SOURCE_CHANNEL_IDS = [
+  MIDDLEMAN_VOUCH_CHANNEL_ID,
   PERSONAL_VOUCH_CHANNEL_ID,
   VOUCH_CHANNEL_ID,
   INVITE_VOUCH_CHANNEL_ID,
@@ -3275,6 +3276,7 @@ function detectVouchType(message) {
           .trim()
           .toLowerCase();
 
+      if (/middleman|middle man/.test(type)) return "middleman";
       if (/converter/.test(type)) {
         return "converter";
       }
@@ -3311,6 +3313,7 @@ function detectVouchType(message) {
   }
 
   const types = [];
+  if (/middleman vouch|middle man vouch/.test(text)) types.push("middleman");
 
   if (/converter|conversion fee/.test(text)) {
     types.push("converter");
@@ -3378,6 +3381,7 @@ function looksLikeVouch(message) {
 }
 
 function vouchDestination(type, message) {
+  if (type === "middleman") return MIDDLEMAN_VOUCH_CHANNEL_ID;
   if (type === "converter") {
     return CONVERTER_VOUCH_CHANNEL_ID;
   }
@@ -4090,7 +4094,8 @@ async function recountAllVouches() {
       marketMessages,
       inviteMessages,
       giveawayMessages,
-      converterMessages
+      converterMessages,
+      middlemanMessages
     ] = await Promise.all([
       fetchChannelVouches(
         PERSONAL_VOUCH_CHANNEL_ID
@@ -4110,7 +4115,8 @@ async function recountAllVouches() {
 
       fetchChannelVouches(
         CONVERTER_VOUCH_CHANNEL_ID
-      )
+      ),
+      fetchChannelVouches(MIDDLEMAN_VOUCH_CHANNEL_ID)
     ]);
 
     const personalCount =
@@ -4133,7 +4139,8 @@ async function recountAllVouches() {
         ...personalMessages,
         ...inviteMessages,
         ...giveawayMessages,
-        ...converterMessages.filter(record => record.converterId !== NAT_CONVERTER_ID)
+        ...converterMessages.filter(record => record.converterId !== NAT_CONVERTER_ID),
+        ...middlemanMessages
       ]);
 
     const serverTotal =
@@ -4142,7 +4149,8 @@ async function recountAllVouches() {
         ...marketMessages,
         ...inviteMessages,
         ...giveawayMessages,
-        ...converterMessages
+        ...converterMessages,
+        ...middlemanMessages
       ]);
 
     const personalCounter =
@@ -4234,6 +4242,7 @@ async function recountAllVouches() {
       invite: inviteCount,
       giveaway: giveawayCount,
       converter: converterCount,
+      middleman: uniqueVouches(middlemanMessages),
       chuppyTotal,
       serverTotal,
 
@@ -4283,6 +4292,7 @@ const VOUCH_TUTORIAL_CHANNELS = Object.freeze({
   market: VOUCH_TUTORIAL_CHANNEL_ID,
   invite: INVITE_VOUCH_TUTORIAL_CHANNEL_ID,
   giveaway: GIVEAWAY_VOUCH_TUTORIAL_CHANNEL_ID,
+  middleman: MIDDLEMAN_VOUCH_TUTORIAL_CHANNEL_ID,
   converter: CONVERTER_VOUCH_TUTORIAL_CHANNEL_ID
 });
 
@@ -4291,6 +4301,16 @@ const VOUCH_TUTORIAL_CHANNELS = Object.freeze({
 // ============================================================
 
 const VOUCH_TUTORIALS = {
+  middleman: {
+    title: "HOW TO VOUCH — MIDDLEMAN",
+    command: "/vouch middleman",
+    description: "**1.** Use the command above.\n" +
+      "**2.** Select minitwxn or twxn and enter what was traded.\n" +
+      "**3.** Rate 1–5, attach screenshot proof and submit. Feedback is optional.\n\n" +
+      `**Vouches:** <#${MIDDLEMAN_VOUCH_CHANNEL_ID}>\n` +
+      "Only vouch after your trade is complete. No duplicates.",
+    images: []
+  },
   personal: {
     title: "HOW TO VOUCH — CHUPPYS MARKET",
     command: "/vouch market",
@@ -4353,6 +4373,7 @@ const VOUCH_TUTORIAL_COMMANDS = Object.freeze({
   "!marketvouchtut": "market",
   "!invitevouchtut": "invite",
   "!giveawayvouchtut": "giveaway",
+  "!middlemanvouchtut": "middleman",
   "!convertervouchtut": "converter"
 });
 
@@ -4475,7 +4496,8 @@ async function sendVouchTutorial(guild) {
     "market",
     "invite",
     "giveaway",
-    "converter"
+    "converter",
+    "middleman"
   ];
 
   const results = [];
@@ -4712,6 +4734,8 @@ function makeAllVouchReminder() {
     "**CONVERTER FEES**\n" +
     `<#${CONVERTER_VOUCH_TUTORIAL_CHANNEL_ID}>\n\n` +
 
+    "**MIDDLEMAN**\n" +
+    `<#${MIDDLEMAN_VOUCH_TUTORIAL_CHANNEL_ID}>\n\n` +
     "**QUICK VOUCH**\n" +
     `<#${QUICK_VOUCH_CHANNEL_ID}>\n\n` +
 
@@ -4961,7 +4985,7 @@ function makeHelpEmbeds(registered = []) {
     ",removep @user amount": "Remove purchase amount", ",removec @user amount": "Remove cash-out amount",
     "!vouchtut": "Update all tutorials", "!personalvouchtut": "Chuppys Market",
     "!marketvouchtut": "Regular Market", "!invitevouchtut": "Invite Challenge",
-    "!giveawayvouchtut": "Giveaway", "!convertervouchtut": "Converter Fees",
+    "!giveawayvouchtut": "Giveaway", "!convertervouchtut": "Converter Fees", "!middlemanvouchtut": "Middleman",
     ",r @user r": "Market", ",r @user rmarket": "Market", ",r @user rinv": "Invite",
     ",r @user rgive": "Giveaway", ",r @user rconv": "Converter", ",r @user rall": "All categories",
     ",r @user b reason": "Blacklist member", ",r @user c": "Give Chuppy and remove Non Chuppy role",
