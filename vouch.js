@@ -40,7 +40,7 @@ function getVouchChannelId(sellerId,type){
  if(!seller)throw new Error("That seller is not in the seller list.");
  if(type===VOUCH_TYPES.MARKET)return seller.personal?CHANNELS.personal:CHANNELS.market;
  if(!Object.values(VOUCH_TYPES).includes(type))throw new Error("Invalid vouch category.");
- if(!isSpecialHost(sellerId))throw new Error("Only minitwxn and twxn can receive this category of vouch.");
+ if(type!==VOUCH_TYPES.GIVEAWAY&&!isSpecialHost(sellerId))throw new Error("Only minitwxn and twxn can receive this category of vouch.");
  return CHANNELS[type];
 }
 function person(sub,name,description,sellers){return sub.addStringOption(o=>o.setName(name).setDescription(description).setRequired(true).addChoices(...sellerChoices(sellers)));}
@@ -56,7 +56,7 @@ const vouchCommand=new SlashCommandBuilder().setName("vouch").setDescription("Su
  })
  .addSubcommand(sub=>{
   sub.setName("giveaway").setDescription(`${CATEGORY_EMOJI} Vouch for a Giveaway reward.`);
-  person(sub,"host","Choose minitwxn or twxn.",SPECIAL_HOSTS);
+  person(sub,"host","Choose your giveaway host.",SELLERS);
   return ratingProof(sub,"Rate your giveaway experience from 1 to 5.","Upload proof that you received your giveaway.");
  })
  .addSubcommand(sub=>{
@@ -101,7 +101,7 @@ function validateVouch({sellerId,userId,rating,proof,vouchType,transaction,items
  if(vouchType==="market"){
   if(!Object.values(MARKET_TRANSACTIONS).includes(transaction))throw new Error("You must select Purchase or Cash Out.");
   if(!valid(items,500))throw new Error("Please enter what you purchased or cashed out.");
- }else if(!isSpecialHost(sellerId))throw new Error("Only minitwxn and twxn can receive this category of vouch.");
+ }else if(vouchType!==VOUCH_TYPES.GIVEAWAY&&!isSpecialHost(sellerId))throw new Error("Only minitwxn and twxn can receive this category of vouch.");
  if(vouchType==="converter"){
   if(!valid(conversion,500))throw new Error("Please describe what you converted.");
   if(!valid(fee,100))throw new Error("Please enter the converter fee you paid.");
