@@ -4,29 +4,67 @@ const {randomInt}=require('node:crypto');
 const {SlashCommandBuilder,EmbedBuilder,ActionRowBuilder,ButtonBuilder,ButtonStyle,MessageFlags,Events,ChannelType}=require('discord.js');
 const prefix='chuppys_giveaway:';
 const LOYAL_ROYAL='1567054817149325464';
-const PRESENT='1570203193449779230';
-const PRESENT_THUMBNAIL=`https://cdn.discordapp.com/emojis/${PRESENT}.png?size=128&quality=lossless`;
+const BEIGE=0xF8E8D8;
+const FOOTER_NAME='chuppys-footer.png';
+const FOOTER_PATH=path.join(__dirname,FOOTER_NAME);
+const FOOTER_URL=String(process.env.TICKET_BRANDING_IMAGE_URL||process.env.VOUCH_BRANDING_IMAGE_URL||'').trim();
 const command=new SlashCommandBuilder().setName('giveaway').setDescription('Manage giveaways');
 command.addSubcommand(s=>s.setName('start').setDescription('Start a giveaway').addStringOption(o=>o.setName('prize').setDescription('Prize').setRequired(true).setMaxLength(200)).addStringOption(o=>o.setName('duration').setDescription('30m, 2h, 3d').setRequired(true)).addIntegerOption(o=>o.setName('winners').setDescription('Number of winners').setMinValue(1).setMaxValue(20).setRequired(true)).addChannelOption(o=>o.setName('channel').setDescription('Giveaway channel').addChannelTypes(ChannelType.GuildText,ChannelType.GuildAnnouncement)).addRoleOption(o=>o.setName('required_role').setDescription('Optional entry role')).addBooleanOption(o=>o.setName('loyal_royal_extra').setDescription('Allow Loyal Royal members one extra entry (default no)')).addBooleanOption(o=>o.setName('ping').setDescription('Ping giveaway role (default yes)')));
 for(const name of ['end','reroll','cancel'])command.addSubcommand(s=>s.setName(name).setDescription(`${name} a giveaway`).addStringOption(o=>o.setName('message_id').setDescription('Giveaway message ID').setRequired(true)));
 command.addSubcommand(s=>s.setName('restore').setDescription('Restore a deleted giveaway without losing entries').addStringOption(o=>o.setName('message_id').setDescription('Original giveaway message ID').setRequired(true)));
 command.addSubcommand(s=>s.setName('list').setDescription('List active giveaways'));
+command.addSubcommand(s=>s.setName('refresh').setDescription('Refresh giveaway styling without changing entries or winners').addStringOption(o=>o.setName('message_id').setDescription('One giveaway ID; leave blank to refresh all active giveaways')));
 module.exports={command,init({client,isVerificationStaff,roleId,emojiId,thumbnail,brand,guildId}){
 const dir=process.env.GIVEAWAY_DATA_DIR||process.env.SPENDING_DATA_DIR||process.env.BILL_DATA_DIR||__dirname;fs.mkdirSync(dir,{recursive:true});
 const file=path.join(dir,'giveaways.json'), data=fs.existsSync(file)?JSON.parse(fs.readFileSync(file,'utf8')):{};
 const busy=new Set(), none={parse:[],repliedUser:false};
 function save(){fs.writeFileSync(file+'.tmp',JSON.stringify(data,null,2));fs.renameSync(file+'.tmp',file);}
 const clean=s=>String(s).replace(/@/g,'＠');
-function payload(g){
+function payload(g,existing=null){
  const active=g.status==='active', extra=g.extraEntries||[];
- const row=new ActionRowBuilder().addComponents(new ButtonBuilder().setCustomId(prefix+'entry').setLabel('Join').setEmoji({id:PRESENT}).setStyle(ButtonStyle.Secondary).setDisabled(!active));
- if(g.allowExtra) row.addComponents(new ButtonBuilder().setCustomId(prefix+'extra').setLabel('Extra Entry').setEmoji({id:PRESENT}).setStyle(ButtonStyle.Secondary).setDisabled(!active));
- return {embeds:[new EmbedBuilder().setColor(0xffffff).setThumbnail(PRESENT_THUMBNAIL).setTitle(active?'giveaway':g.status==='cancelled'?'Giveaway cancelled':'Giveaway ended').setDescription(`**Prize:** ${clean(g.prize)}\n\n**Hosted by:** <@${g.host}>\n**Scheduled end:** <t:${Math.floor(g.end/1000)}:R>\n**Entries:** ${g.entries.length+extra.length}\n**Winners:** ${active?g.count:(g.winners||[]).map(id=>`<@${id}>`).join(', ')||'None'}${g.role?`\n**Required role:** <@&${g.role}>`:''}${g.allowExtra?`\n**Extra entry:** <@&${LOYAL_ROYAL}>` : ''}${active?'\n\nClick Join to enter!':''}`).setFooter({text:brand})],components:[row],allowedMentions:none};
+ const row=new ActionRowBuilder().addComponents(new ButtonBuilder().setCustomId(prefix+'entry').setLabel('Join').setStyle(ButtonStyle.Secondary).setDisabled(!active));
+ if(g.allowExtra) row.addComponents(new ButtonBuilder().setCustomId(prefix+'extra').setLabel('Extra Entry').setStyle(ButtonStyle.Secondary).setDisabled(!active));
+ const embed=new EmbedBuilder().setColor(BEIGE).setTitle(active?'giveaway':g.status==='cancelled'?'Giveaway cancelled':'Giveaway ended').setDescription(`**Prize:** ${clean(g.prize)}\n\n**Hosted by:** <@${g.host}>\n**Scheduled end:** <t:${Math.floor(g.end/1000)}:R>\n**Entries:** ${g.entries.length+extra.length}\n**Winners:** ${active?g.count:(g.winners||[]).map(id=>`<@${id}>`).join(', ')||'None'}${g.role?`\n**Required role:** <@&${g.role}>`:''}${g.allowExtra?`\n**Extra entry:** <@&${LOYAL_ROYAL}>` : ''}${active?'\n\nClick Join to enter!':''}`);
+ const result={embeds:[embed],components:[row],allowedMentions:none};
+ const previous=existing?.attachments ? [...existing.attachments.values()] : [];
+ const oldFooter=previous.find(a=>a.name===FOOTER_NAME);
+ if(fs.existsSync(FOOTER_PATH)){
+  embed.setImage(`attachment://${FOOTER_NAME}`);
+  // Retain a single existing footer to avoid re-uploading it on every entry.
+  if(!oldFooter)result.files=[{attachment:FOOTER_PATH,name:FOOTER_NAME}];
+ }else if(oldFooter){embed.setImage(`attachment://${FOOTER_NAME}`);}
+ else if(/^https:\/\//i.test(FOOTER_URL)){embed.setImage(FOOTER_URL);}
+ else {embed.setFooter({text:brand||'.gg/chuppys'});}
+ if(existing)result.attachments=previous.filter(a=>a.name!==FOOTER_NAME||a.id===oldFooter?.id).map(a=>({id:a.id}));
+ return result;
 }
-async function publish(g){const ch=await client.channels.fetch(g.channel);const m=await ch.messages.fetch(g.id);await m.edit(payload(g));if(g.pending){const ids=g.winners||[];await m.reply({content:g.status==='cancelled'?'Giveaway cancelled.':ids.length?`Congratulations ${ids.map(id=>`<@${id}>`).join(', ')}! You won **${clean(g.prize)}**!`:'Giveaway ended with no eligible entries.',allowedMentions:{parse:[],users:ids,repliedUser:false}});g.pending=false;save();}}
+async function publish(g){const ch=await client.channels.fetch(g.channel);const m=await ch.messages.fetch(g.id);await m.edit(payload(g,m));if(g.pending){const ids=g.winners||[];await m.reply({content:g.status==='cancelled'?'Giveaway cancelled.':ids.length?`Congratulations ${ids.map(id=>`<@${id}>`).join(', ')}! You won **${clean(g.prize)}**!`:'Giveaway ended with no eligible entries.',allowedMentions:{parse:[],users:ids,repliedUser:false}});g.pending=false;save();}}
 async function draw(g,reroll=false){const guild=await client.guilds.fetch(g.guild);const pool=[];for(const id of g.entries){if(reroll&&(g.previous||[]).includes(id))continue;try{const m=await guild.members.fetch({user:id,force:true});if(!m.user.bot&&(!g.role||m.roles.cache.has(g.role))){pool.push(id);if(g.allowExtra&&(g.extraEntries||[]).includes(id)&&m.roles.cache.has(LOYAL_ROYAL))pool.push(id);}}catch(e){if(Number(e.code)!==10007)throw e;}}if(reroll&&!pool.length)return false;const winners=[];while(pool.length&&winners.length<g.count){const id=pool[randomInt(pool.length)];winners.push(id);for(let j=pool.length-1;j>=0;j--)if(pool[j]===id)pool.splice(j,1);}g.winners=winners;g.previous=[...new Set([...(g.previous||[]),...winners])];g.status='ended';g.pending=true;save();await publish(g);return true;}
 async function tick(){for(const g of Object.values(data)){if(busy.has(g.id)||!(g.pending||(g.status==='active'&&g.end<=Date.now())))continue;busy.add(g.id);try{if(g.pending)await publish(g);else await draw(g);}catch(e){console.error('[GIVEAWAY]',e.message);}finally{busy.delete(g.id);}}}
-client.once(Events.ClientReady,()=>{void tick();setInterval(tick,5000).unref();});
+// Styling-only edits: do not call publish/draw/save or ping entrants.
+async function refreshOne(g){
+ if(busy.has(g.id)||g.pending||(g.status==='active'&&g.end<=Date.now()))return 'skipped';
+ busy.add(g.id);
+ try{
+  const ch=await client.channels.fetch(g.channel);
+  if(!ch||ch.guildId!==g.guild||!ch.messages)throw Error('Original giveaway channel unavailable');
+  const m=await ch.messages.fetch({message:g.id,force:true,cache:false});
+  if(m.author?.id!==client.user.id)throw Error('Not a message owned by this bot');
+  await m.edit(payload(g,m));
+  return 'updated';
+ }catch(e){console.warn('[GIVEAWAY REFRESH]',g.id,e.message);return 'failed';}
+ finally{busy.delete(g.id);}
+}
+async function refreshMany(guild,requested){
+ const list=Object.values(data).filter(g=>g.guild===guild&&(requested?(g.id===requested||(g.restoredFrom||[]).includes(requested)):g.status==='active'));
+ const result={updated:0,skipped:0,failed:0,total:list.length};
+ for(const g of list)result[await refreshOne(g)]++;
+ return result;
+}
+client.once(Events.ClientReady,()=>{
+ void (async()=>{await tick();if(guildId)await refreshMany(guildId);})().catch(e=>console.error('[GIVEAWAY STARTUP]',e.message));
+ setInterval(tick,5000).unref();
+});
 async function handle(i){if(!i.inGuild()||(guildId&&i.guildId!==guildId))return i.reply({content:'Not available here.',flags:MessageFlags.Ephemeral});
 if(i.isButton()){await i.deferReply({flags:MessageFlags.Ephemeral});const g=data[i.message.id];if(!g||g.guild!==i.guildId||g.status!=='active'||g.end<=Date.now())return i.editReply('This giveaway is closed.');if(busy.has(g.id))return i.editReply('Please try again in a moment.');busy.add(g.id);try{const extra=i.customId===prefix+'extra';
 if(!extra&&i.customId!==prefix+'entry')return i.editReply('Unknown giveaway button.');
@@ -34,10 +72,15 @@ if(extra&&!g.allowExtra)return i.editReply('Extra entries are not enabled.');
 const m=await i.guild.members.fetch({user:i.user.id,force:true});
 if(i.user.bot||(g.role&&!m.roles.cache.has(g.role)))return i.editReply('You do not meet the entry requirements.');
 if(extra){if(!m.roles.cache.has(LOYAL_ROYAL))return i.editReply('Only Loyal Royal members can claim an extra entry.');if(!g.entries.includes(i.user.id))return i.editReply('Click Join first.');g.extraEntries ||= [];if(g.extraEntries.includes(i.user.id))return i.editReply('You already claimed your extra entry.');g.extraEntries.push(i.user.id);}else{if(g.entries.includes(i.user.id))return i.editReply('You already joined this giveaway.');g.entries.push(i.user.id);}
-save();await i.message.edit(payload(g)).catch(e=>console.error('[GIVEAWAY EDIT]',e.message));return i.editReply(extra?'Extra entry claimed! You now have two entries.':'You joined the giveaway!');}finally{busy.delete(g.id);}}
+save();await i.message.edit(payload(g,i.message)).catch(e=>console.error('[GIVEAWAY EDIT]',e.message));return i.editReply(extra?'Extra entry claimed! You now have two entries.':'You joined the giveaway!');}finally{busy.delete(g.id);}}
 if(!isVerificationStaff(i.member))return i.reply({content:'Only staff can manage giveaways.',flags:MessageFlags.Ephemeral});await i.deferReply({flags:MessageFlags.Ephemeral});const sub=i.options.getSubcommand();
 if(sub==='start'){const match=/^(\d+)\s*([mhd])$/i.exec(i.options.getString('duration',true).trim());const ms=match?Number(match[1])*({m:60000,h:3600000,d:86400000}[match[2].toLowerCase()]):0;if(!ms||ms>90*86400000)return i.editReply('Use 30m, 2h or 3d (maximum 90 days).');const ch=i.options.getChannel('channel')||i.channel;const g={guild:i.guildId,channel:ch.id,host:i.user.id,prize:i.options.getString('prize',true),count:i.options.getInteger('winners',true),role:i.options.getRole('required_role')?.id||null,end:Date.now()+ms,entries:[],extraEntries:[],allowExtra:i.options.getBoolean('loyal_royal_extra')===true,status:'active'};const ping=i.options.getBoolean('ping')!==false;const m=await ch.send({...payload(g),content:ping?`<@&${roleId}>`:'',allowedMentions:{parse:[],roles:ping?[roleId]:[]}});g.id=m.id;data[g.id]=g;save();return i.editReply(`Giveaway created: ${m.url}\nMessage ID: \`${m.id}\``);}
 if(sub==='list'){const list=Object.values(data).filter(g=>g.guild===i.guildId&&g.status==='active');return i.editReply({content:list.length?list.map(g=>`${clean(g.prize)} — <t:${Math.floor(g.end/1000)}:R> — \`${g.id}\``).join('\n').slice(0,1900):'No active giveaways.',allowedMentions:none});}
+if(sub==='refresh'){
+ const requested=i.options.getString('message_id')?.trim()||null;
+ const result=await refreshMany(i.guildId,requested);
+ return i.editReply(result.total?`Giveaway styling refreshed. Updated: ${result.updated} | Skipped (busy or finishing): ${result.skipped} | Failed: ${result.failed}. Entries, winners and end times unchanged.`:'No matching saved giveaway found.');
+}
 const requested=i.options.getString('message_id',true).trim();
 const g=data[requested] || Object.values(data).find(x=>x.guild===i.guildId&&(x.restoredFrom||[]).includes(requested));
 if(sub==='restore'){
