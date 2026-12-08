@@ -65,6 +65,8 @@ const {
 } = require("discord.js");
 
 const { createHash } = require("node:crypto");
+const fs = require("node:fs");
+const path = require("node:path");
 
 // ============================================================
 // CHANNELS AND ROLES
@@ -104,12 +106,28 @@ const SELLER_USER_IDS = new Set([
 
 const BRAND = ".gg/chuppys";
 
-const EMOJI =
- "<:chuppyhi:1561103471325745242>";
-const BUTTON_EMOJI_OBJECT = {
-  id: "1561094713153429746",
-  name: "uppyty"
-};
+// Reuse the same decorative footer artwork as vouch.js.
+const TICKET_BRAND_FILE = path.join(__dirname, "chuppys-footer.png");
+const TICKET_BRAND_URL = String(process.env.TICKET_BRANDING_IMAGE_URL || process.env.VOUCH_BRANDING_IMAGE_URL || "").trim();
+const TICKET_BRAND_NAME = "chuppys-ticket-footer.png";
+let warnedMissingTicketBrand = false;
+function customerTicketPayload(payload) {
+  const embeds = payload.embeds || [];
+  if (!embeds.length) return payload;
+  const imageEmbed = EmbedBuilder.from(embeds[embeds.length - 1]).setColor(0xF8E8D8);
+  let files = [...(payload.files || [])];
+  if (fs.existsSync(TICKET_BRAND_FILE)) {
+    imageEmbed.setImage(`attachment://${TICKET_BRAND_NAME}`);
+    files.push(new AttachmentBuilder(TICKET_BRAND_FILE, {name: TICKET_BRAND_NAME}));
+  } else if (/^https:\/\//i.test(TICKET_BRAND_URL)) {
+    imageEmbed.setImage(TICKET_BRAND_URL);
+  } else {
+    if (!warnedMissingTicketBrand) console.warn("[TICKETS] Missing chuppys-footer.png or TICKET_BRANDING_IMAGE_URL; ticket footer image omitted.");
+    warnedMissingTicketBrand = true;
+    return {...payload, embeds: [...embeds.slice(0,-1), imageEmbed]};
+  }
+  return {...payload, embeds: [...embeds.slice(0,-1), imageEmbed], ...(files.length ? {files} : {})};
+}
 
 const WHITE = 0xffffff;
 const PREFIX = ",";
@@ -457,10 +475,10 @@ function numberText(number) {
   return String(number).padStart(4, "0");
 }
 
-function ticketName(type, number, closed = false) {
+function ticketName(type, number, closed = false, vouched = false) {
   return (
     `${closed ? "closed-" : ""}` +
-    `${type}-${numberText(number)}`
+    `${type}-${numberText(number)}${vouched ? "-vouched" : ""}`
   ).slice(0, 100);
 }
 
@@ -472,7 +490,7 @@ function normalizeCategoryName(value) {
 
 function parseTicketName(name) {
  const match = String(name || "").match(
-    /^(closed-)?(purchase|purchasing|cashout|cash-out|giveaway|partnership|support|verification|unblacklist)-(\d+)$/i
+    /^(closed-)?(purchase|purchasing|cashout|cash-out|giveaway|partnership|support|verification|unblacklist)-(\d+)(-vouched)?$/i
  );
 
     if (!match) return null;
@@ -2453,7 +2471,6 @@ function ticketButton(
   return new ButtonBuilder()
     .setCustomId(BUTTONS[action])
     .setLabel(label)
-    .setEmoji(BUTTON_EMOJI_OBJECT)
     .setStyle(style)
     .setDisabled(disabled);
 }
@@ -2501,20 +2518,30 @@ function closedControls() {
     ];
 }
 
+// Update only bot-authored control messages; avoid re-uploading an existing footer.
+function refreshedControlPayload(message, components) {
+  const payload = { components };
+  if (!message.embeds.length) return payload;
+  const old = message.embeds[0];
+  const embed = EmbedBuilder.from(old);
+  if (old.thumbnail) embed.setThumbnail(null);
+  const title = (old.title || "").replace(/^<a?:chuppyhi:\d+>\s*/i, "");
+  if (title && title !== old.title) embed.setTitle(title);
+  if (old.image) {
+    // Preserve an image that already exists on the control message.
+    return { ...payload, embeds: [embed, ...message.embeds.slice(1)] };
+  }
+  return customerTicketPayload({ ...payload, embeds: [embed, ...message.embeds.slice(1)] });
+}
 async function updateControls(channel, state) {
  if (!state.controlMessageId) return;
-
-    await channel.messages.edit(
-      state.controlMessageId,
-      {
-         components: controls(state)
-      }
-    ).catch(error => {
-      console.warn(
-         "[CONTROLS]",
-         error.message
-      );
-    });
+ try {
+   const message = await channel.messages.fetch(state.controlMessageId);
+   if (message.author.id !== channel.client.user.id) return;
+   await message.edit(refreshedControlPayload(message, controls(state)));
+ } catch(error) {
+   console.warn("[CONTROLS]", error.message);
+ }
 }
 
 async function clearClosedControls(channel, state) {
@@ -2564,7 +2591,7 @@ if (!message && !actorId) {
 }
 
 if (!message) {
-  message = await channel.send({
+  message = await channel.send(customerTicketPayload({
     embeds: [
      whiteEmbed(
       "Ticket Closed",
@@ -2583,12 +2610,10 @@ if (!message) {
 
    components: closedControls(),
    allowedMentions: NONE
- });
+ }));
 
 } else {
-  await message.edit({
-    components: closedControls()
-  });
+  if (message.author.id === channel.client.user.id) await message.edit(refreshedControlPayload(message, closedControls()));
 }
 
 if (
@@ -2628,10 +2653,15 @@ function scheduleRename(channel) {
 
          const state = entry.state;
 
+         let vouched = false;
+         if (isTradingTicket(state)) {
+           try { const status = require('./vouch-ledger').ticketStatus(channel.guild.id, channel.id); vouched = status.bills.length ? status.fullyVouched : channel.name.endsWith('-vouched'); }
+           catch (error) { console.error('[VOUCH STATUS]', error.message); vouched = channel.name.endsWith('-vouched'); }
+         }
          const expected = ticketName(
             state.type,
             state.number,
-            state.status === "closed"
+            state.status === "closed", vouched
          );
 
          if (channel.name === expected) {
@@ -2692,7 +2722,7 @@ function panelPayload() {
        )
    );
 
-    return {
+    return customerTicketPayload({
      embeds: [
        new EmbedBuilder()
          .setColor(WHITE)
@@ -2700,9 +2730,6 @@ function panelPayload() {
            "Welcome to .gg/chuppys tickets\n\n" +
            "Select the category that best suits what you would like to do today\n\n" +
            ".gg/chuppys tickets"
-         )
-         .setThumbnail(
-           "https://cdn.discordapp.com/emojis/1561103471325745242.png"
          )
          .setFooter({ text: ".gg/chuppys tickets" })
      ],
@@ -2713,7 +2740,7 @@ function panelPayload() {
      ],
 
       allowedMentions: NONE
-    };
+    });
 }
 
 // ============================================================
@@ -3017,7 +3044,7 @@ if (type === "verification") {
     id => guild.roles.cache.has(id)
  );
 
- const welcome = await channel.send({
+ const welcome = await channel.send(customerTicketPayload({
   content: [
    `<@${interaction.user.id}>`,
 
@@ -3028,7 +3055,7 @@ if (type === "verification") {
 
   embeds: [
      whiteEmbed(
-       `${EMOJI} ${config.label} Ticket #${numberText(number)}`,
+       `${config.label} Ticket #${numberText(number)}`,
        description
      )
   ],
@@ -3040,7 +3067,7 @@ if (type === "verification") {
      users: [interaction.user.id],
      roles: pingRoles
    }
- });
+ }));
 
  state.controlMessageId =
   welcome.id;
@@ -5569,7 +5596,7 @@ await updateControls(
    state
 );
 
-await channel.send({
+await channel.send(customerTicketPayload({
  embeds: [
   whiteEmbed(
    "Ticket Claimed",
@@ -5579,7 +5606,7 @@ await channel.send({
      ],
 
       allowedMentions: NONE
-    }).catch(error => {
+    })).catch(error => {
       void reportError(
          channel.guild,
          "Claim notification",
@@ -5836,7 +5863,7 @@ await updateControls(
    state
 );
 
-await channel.send({
+await channel.send(customerTicketPayload({
  embeds: [
   whiteEmbed(
    "Ticket Reopened",
@@ -5846,7 +5873,7 @@ await channel.send({
     ],
 
   allowedMentions: NONE
-}).catch(console.error);
+})).catch(console.error);
     scheduleRename(channel);
 
     if (context.kind !== "prefix") {
@@ -7247,9 +7274,9 @@ const existing = messages.find(
 );
 
 if (existing) {
-  await existing.edit(
-     panelPayload()
-  );
+  await existing.edit({
+     ...panelPayload(), attachments: []
+  });
 
 } else {
   await channel.send(
@@ -7676,6 +7703,18 @@ function setupTickets(client) {
     client.__chuppysTicketsInstalled =
      true;
 
+    const vouchRenameTimer = setInterval(() => {
+      for (const [id, entry] of tickets) {
+        if (entry.state.deleted || !isTradingTicket(entry.state)) continue;
+        const channel = client.channels.cache.get(id);
+        if (!channel || !correctGuild(channel.guild.id)) continue;
+        try {
+          const status = require('./vouch-ledger').ticketStatus(channel.guild.id,id);
+          if (status.records.length || channel.name.endsWith('-vouched')) scheduleRename(channel);
+        } catch(error) { console.warn('[VOUCH RENAME]', error.message); }
+      }
+    }, 60000);
+    vouchRenameTimer.unref();
     const seenMessages = new Set();
     const seenInteractions = new Set();
 
@@ -8175,3 +8214,17 @@ module.exports.openVerificationTicket =
 // END OF CHUPPYS TICKETS.JS
 // ============================================================
  
+
+// Trusted ticket lookup for the vouch module; no channel-name guessing.
+module.exports.getVouchTicket = async function(channel) {
+  const guildId = process.env.DISCORD_GUILD_ID || process.env.GUILD_ID;
+  if (!channel?.guild || !guildId || channel.guild.id !== guildId) return null;
+  const entry = await loadState(channel);
+  return entry && !entry.state.deleted && entry.state.channelId === channel.id ? {...entry.state} : null;
+};
+module.exports.refreshVouchTicketName = async function(channel) {
+  const entry = await loadState(channel);
+  if (!entry || entry.state.deleted) return;
+  scheduleRename(channel);
+  await renameJobs.get(channel.id);
+};
