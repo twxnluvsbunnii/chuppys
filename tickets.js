@@ -2667,7 +2667,7 @@ function scheduleRename(channel) {
 
          let vouched = false;
          if (isTradingTicket(state)) {
-           try { const status = require('./vouch-ledger').ticketStatus(channel.guild.id, channel.id); vouched = status.bills.length ? status.fullyVouched : channel.name.endsWith('-vouched'); }
+           try { const status = require('./vouch-ledger').ticketStatus(channel.guild.id, channel.id); vouched = (status.records.length || status.bills.length) ? status.fullyVouched : channel.name.endsWith('-vouched'); }
            catch (error) { console.error('[VOUCH STATUS]', error.message); vouched = channel.name.endsWith('-vouched'); }
          }
          const expected = ticketName(
