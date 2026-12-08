@@ -114,6 +114,14 @@ function panelFooterPayload(payload, editing = false) {
   };
 }
 
+function announcementFooterPayload(payload) {
+  const result = panelFooterPayload(payload);
+  if (result === payload) return payload;
+  // The full-width brand graphic replaces the redundant plain guild footer.
+  result.embeds[0].setFooter(null);
+  return result;
+}
+
 function restyleLegacyEmbed(original) {
   const json = typeof original.toJSON === "function" ? original.toJSON() : { ...original };
   const clean = value => typeof value === "string" ? value.replace(/<a?:[A-Za-z0-9_]+:\d+>/g, "").trim() : value;
@@ -793,6 +801,38 @@ const client = new Client({
   ]
 });
 
+// One gray theme for every ordinary Discord message button, including module-generated
+// buttons and raw API components. Link/premium styles, custom IDs, disabled state and URLs are untouched.
+function grayButtonComponents(components) {
+  if (!Array.isArray(components)) return components;
+  return components.map(component => {
+    if (!component || typeof component !== "object") return component;
+    const copy = { ...component };
+    if (copy.type === 2 && [1, 2, 3, 4].includes(copy.style)) copy.style = ButtonStyle.Secondary;
+    if (Array.isArray(copy.components)) copy.components = grayButtonComponents(copy.components);
+    if (copy.accessory) copy.accessory = grayButtonComponents([copy.accessory])[0];
+    return copy;
+  });
+}
+function installGrayButtonTheme() {
+  const { MessagePayload } = require("discord.js");
+  const key = Symbol.for("chuppys.gray-button-theme.v1");
+  const prototype = MessagePayload?.prototype;
+  if (!prototype || typeof prototype.resolveBody !== "function") {
+    console.warn("[THEME] MessagePayload unavailable; using local gray buttons only.");
+    return;
+  }
+  if (prototype[key]) return;
+  const resolveBody = prototype.resolveBody;
+  prototype.resolveBody = function (...args) {
+    const result = resolveBody.apply(this, args);
+    if (Array.isArray(result.body?.components)) result.body.components = grayButtonComponents(result.body.components);
+    return result;
+  };
+  Object.defineProperty(prototype, key, { value: true });
+}
+installGrayButtonTheme();
+
 // Hide comma-prefixed command messages globally, including module commands.
 // Replies become ordinary channel messages so deleted command references cannot fail.
 client.prependListener(Events.MessageCreate, message => {
@@ -1437,7 +1477,7 @@ function makeUnblacklistPanelButtons() {
       new ButtonBuilder()
         .setCustomId(UNBLACKLIST_BUTTON_ID)
         .setLabel("Request Unblacklist Ticket")
-        .setStyle(ButtonStyle.Primary)
+        .setStyle(ButtonStyle.Secondary)
     )
   ];
 }
@@ -1762,16 +1802,15 @@ function isMainRulesEmbed(embed) {
   return String(embed?.title || "").replace(/<a?:[A-Za-z0-9_]+:\d+>/g, "").trim().toLowerCase() === ".gg/chuppys rules";
 }
 
+function isChuppysFooterName(name) {
+  return /^(?:chuppys(?:-ticket|-vouch)?-footer|chuppys-vouch-brand|portfolio-footer)(?:[-_ ]\d+)?\.png$/i.test(String(name || ""));
+}
 function isRulesFooterImage(url) {
   if (!url) return false;
-  if (url === `attachment://${PANEL_FOOTER_NAME}`) return true;
   if (PANEL_FOOTER_URL && url === PANEL_FOOTER_URL) return true;
-  try {
-    const pathname = decodeURIComponent(new URL(url).pathname);
-    return pathname.split("/").pop() === PANEL_FOOTER_NAME;
-  } catch {
-    return url === `attachment://${PANEL_FOOTER_NAME}`;
-  }
+  if (String(url).startsWith("attachment://")) return isChuppysFooterName(String(url).slice(13));
+  try { return isChuppysFooterName(decodeURIComponent(new URL(url).pathname).split("/").pop()); }
+  catch { return false; }
 }
 
 async function handleMainRulesRefresh(message, raw) {
@@ -1813,7 +1852,7 @@ async function handleMainRulesRefresh(message, raw) {
     embed.setImage(local ? `attachment://${PANEL_FOOTER_NAME}` : PANEL_FOOTER_URL);
     const embeds = target.embeds.map((e, i) => i === index ? embed : EmbedBuilder.from(e));
     // Keep all unrelated attachments; replace only the old shared footer.
-    const attachments = [...target.attachments.values()].filter(a => a.name !== PANEL_FOOTER_NAME).map(a => ({ id: a.id }));
+    const attachments = [...target.attachments.values()].filter(a => !isChuppysFooterName(a.name)).map(a => ({ id: a.id }));
     await target.edit({
       embeds, attachments,
       ...(local ? { files: [{ attachment: PANEL_FOOTER_PATH, name: PANEL_FOOTER_NAME }] } : {}),
@@ -2466,7 +2505,7 @@ function makeVerificationButton() {
     new ButtonBuilder()
       .setCustomId(VERIFY_TICKET_BUTTON_ID)
       .setLabel("Create Verification Ticket")
-      .setStyle(ButtonStyle.Primary)
+      .setStyle(ButtonStyle.Secondary)
   );
 }
 
@@ -4578,8 +4617,9 @@ async function sendVouchTutorial(guild) {
 // Refresh only recognized reusable panels, in place. Never modify orders or logs.
 const REFRESH_TICKET_PANEL_ID = "1530811385678790716";
 const REFRESH_TICKET_MENU_IDS = new Set(["chuppys_ticket_select", "chuppys_ticket_category", "chuppys_tickets", "ticket_select", "ticket_category", "ticket_open", "ticket_create"]);
-const REFRESH_FIXED_CHANNELS = new Set([RULES_CHANNEL_ID, VERIFY_CHANNEL_ID, ROLES_CHANNEL_ID, RANKED_ROLES_CHANNEL_ID, BOOSTER_PERKS_CHANNEL_ID, NITRO_CHANNEL_ID, DECOR_CHANNEL_ID, BOOSTIES_CHANNEL_ID, SELLERS_CHANNEL_ID, STAFF_CHANNEL_ID, ROBUX_CASHOUT_CHANNEL_ID, REFRESH_TICKET_PANEL_ID, ...Object.values(VOUCH_TUTORIAL_CHANNELS)]);
-const REFRESH_SKIP_CHANNELS = new Set([WELCOME_CHANNEL_ID, GOODBYE_CHANNEL_ID, BLACKLIST_LOG_CHANNEL_ID, QUESTION_CHANNEL_ID, REQUEST_CHANNEL_ID, BOOST_ANNOUNCEMENT_CHANNEL_ID, "1570913954333728808", "1571112668037644388", ...VOUCH_SOURCE_CHANNEL_IDS]);
+const REFRESH_ANNOUNCEMENT_CHANNELS = new Set([WELCOME_CHANNEL_ID, GOODBYE_CHANNEL_ID, BOOST_ANNOUNCEMENT_CHANNEL_ID]);
+const REFRESH_FIXED_CHANNELS = new Set([...REFRESH_ANNOUNCEMENT_CHANNELS, RULES_CHANNEL_ID, VERIFY_CHANNEL_ID, ROLES_CHANNEL_ID, RANKED_ROLES_CHANNEL_ID, BOOSTER_PERKS_CHANNEL_ID, NITRO_CHANNEL_ID, DECOR_CHANNEL_ID, BOOSTIES_CHANNEL_ID, SELLERS_CHANNEL_ID, STAFF_CHANNEL_ID, ROBUX_CASHOUT_CHANNEL_ID, REFRESH_TICKET_PANEL_ID, ...Object.values(VOUCH_TUTORIAL_CHANNELS)]);
+const REFRESH_SKIP_CHANNELS = new Set([BLACKLIST_LOG_CHANNEL_ID, QUESTION_CHANNEL_ID, REQUEST_CHANNEL_ID, "1570913954333728808", "1571112668037644388", ...VOUCH_SOURCE_CHANNEL_IDS]);
 const REFRESH_TITLES = new Set(["seller rules", ".gg/chuppys ranked roles", ".gg/chuppys promoter information", ".gg/chuppys partnership", ".gg/chuppys moderator responsibilities", "cashing out robux", "robux cash out", "robux cashout", "request to be unblacklisted", "payment methods", "dman payment methods", "vynx payment methods", "schedule", "fast pass", "prices"]);
 function refreshComponentIds(message) {
   return (message.components || []).flatMap(row => (row.components || []).map(c => c.customId || c.custom_id));
@@ -4589,6 +4629,9 @@ function refreshPanelKind(message, embed) {
   const desc = String(embed.description || "").replace(/<a?:\w+:\d+>/g, "");
   const ids = refreshComponentIds(message);
   const ch = message.channelId || message.channel?.id;
+  if (ch === WELCOME_CHANNEL_ID && title === "welcome to .gg/chuppys") return "welcome";
+  if (ch === GOODBYE_CHANNEL_ID && title === "goodbye") return "leave";
+  if (ch === BOOST_ANNOUNCEMENT_CHANNEL_ID && title === "thank you for boosting .gg/chuppys!") return "boost";
   if (ch === RULES_CHANNEL_ID && isMainRulesEmbed(embed)) return "rules";
   if (ch === VERIFY_CHANNEL_ID && (title === "verify to access .gg/chuppys" || ids.some(id => [VERIFY_BUTTON_ID, VERIFY_TICKET_BUTTON_ID, VERIFY_SECURE_TICKET_BUTTON_ID].includes(id)))) return "verify";
   if (ch === ROLES_CHANNEL_ID) {
@@ -4607,8 +4650,8 @@ function refreshPanelKind(message, embed) {
   return null;
 }
 function refreshPanelComponents(rows) {
-  // Preserve every custom ID, role option, link, style and selection limit.
-  return rows.map(row => {
+  // Preserve custom IDs, role options, links, disabled state and selection limits.
+  return grayButtonComponents(rows.map(row => {
     const data = typeof row.toJSON === "function" ? row.toJSON() : JSON.parse(JSON.stringify(row));
     for (const component of data.components || []) {
       // Emoji-only buttons must retain their emoji so they remain valid.
@@ -4616,7 +4659,7 @@ function refreshPanelComponents(rows) {
       for (const option of component.options || []) delete option.emoji;
     }
     return data;
-  });
+  }));
 }
 function buildRefreshPanelEdit(message) {
   if (message.author?.id !== client.user.id || !message.embeds?.length) return null;
@@ -4626,6 +4669,7 @@ function buildRefreshPanelEdit(message) {
   // In ambiguous old multi-panel messages, leave the message alone rather than overwrite the wrong panel.
   if (matches.length !== 1) throw new Error("Multiple recognized panels share one message; refresh those individually.");
   const {index, kind} = matches[0];
+  const isAnnouncement = ["welcome", "leave", "boost"].includes(kind);
   const old = message.embeds[index];
   let embed = restyleLegacyEmbed(old);
   let components = refreshPanelComponents(message.components || []);
@@ -4646,16 +4690,17 @@ function buildRefreshPanelEdit(message) {
   const allOtherEmbeds = message.embeds.filter((_, i) => i !== index);
   // Preserve footer attachments referenced by a different embed. In that rare case use the existing URL.
   const sharedFooter = allOtherEmbeds.some(e => isRulesFooterImage(e.image?.url) || isRulesFooterImage(e.thumbnail?.url));
-  const attachments = [...message.attachments.values()].filter(a => sharedFooter || a.name !== PANEL_FOOTER_NAME).map(a => ({id:a.id}));
+  const attachments = [...message.attachments.values()].filter(a => sharedFooter || !isChuppysFooterName(a.name)).map(a => ({id:a.id}));
   let files;
   if (addFooter) {
-    const existing = [...message.attachments.values()].find(a => a.name === PANEL_FOOTER_NAME);
-    if (sharedFooter && existing) embed.setImage(`attachment://${PANEL_FOOTER_NAME}`);
+    if (isAnnouncement && [BRAND, message.guild?.name].includes(embed.data.footer?.text)) embed.setFooter(null);
+    const existing = [...message.attachments.values()].find(a => isChuppysFooterName(a.name));
+    if (sharedFooter && existing) embed.setImage(`attachment://${existing.name}`);
     else { embed.setImage(url); if (local) files = [{attachment:PANEL_FOOTER_PATH,name:PANEL_FOOTER_NAME}]; }
   } else if (!usefulImage && isRulesFooterImage(oldImage)) {
     // No replacement artwork available: preserve existing footer instead of dropping it.
     embed.setImage(oldImage);
-    for (const a of message.attachments.values()) if (a.name === PANEL_FOOTER_NAME && !attachments.some(x => x.id === a.id)) attachments.push({id:a.id});
+    for (const a of message.attachments.values()) if (isChuppysFooterName(a.name) && !attachments.some(x => x.id === a.id)) attachments.push({id:a.id});
   }
   const payload = {embeds: message.embeds.map((e,i) => i === index ? embed : EmbedBuilder.from(e)), components, attachments, allowedMentions:NONE, ...(files ? {files} : {})};
   // Remove only the old standalone tutorial command box, now contained in the embed.
@@ -4670,9 +4715,9 @@ async function handleRefreshAll(message) {
   let report;
   const summary = {updated:0, failed:0, scanned:0, kinds:new Map(), errors:[]};
   try {
-    report = await message.channel.send({content:"Refreshing existing Chuppys panels and vouch tutorials…",allowedMentions:NONE});
+    report = await message.channel.send({content:"Refreshing Chuppys panels, tutorials, recent announcements, active giveaways and open tickets…",allowedMentions:NONE});
     const channels = await message.guild.channels.fetch();
-    const candidates = [...channels.values()].filter(ch => ch?.type === ChannelType.GuildText && ch.messages?.fetch && !REFRESH_SKIP_CHANNELS.has(ch.id) && (REFRESH_FIXED_CHANNELS.has(ch.id) || !/^(?:closed-)?(?:purchase|purchasing|cashout|cash-out|verification|unblacklist|giveaway|support|partnership)-\d+(?:-vouched)?$/i.test(ch.name || "") && !/(?:archive|transcript|ticket.logs|private.data)/i.test(`${ch.name} ${ch.parent?.name || ""}`)));
+    const candidates = [...channels.values()].filter(ch => [ChannelType.GuildText, ChannelType.GuildAnnouncement].includes(ch?.type) && ch.messages?.fetch && !REFRESH_SKIP_CHANNELS.has(ch.id) && (REFRESH_FIXED_CHANNELS.has(ch.id) || !/^(?:closed-)?(?:purchase|purchasing|cashout|cash-out|verification|unblacklist|giveaway|support|partnership)-\d+(?:-vouched)?$/i.test(ch.name || "") && !/(?:archive|transcript|ticket.logs|private.data)/i.test(`${ch.name} ${ch.parent?.name || ""}`)));
     candidates.sort((a,b) => Number(REFRESH_FIXED_CHANNELS.has(b.id)) - Number(REFRESH_FIXED_CHANNELS.has(a.id)));
     for (const channel of candidates) {
       try {
@@ -4680,7 +4725,7 @@ async function handleRefreshAll(message) {
         if (bot && !channel.permissionsFor(bot)?.has([PermissionFlagsBits.ViewChannel,PermissionFlagsBits.ReadMessageHistory])) continue;
         await queuePanelUpdate(channel.id, async () => {
           // Deep scan for old rules, up to 1000 messages in known panel channels, 100 elsewhere.
-          const pages = channel.id === RULES_CHANNEL_ID ? 50 : REFRESH_FIXED_CHANNELS.has(channel.id) ? 10 : 1;
+          const pages = channel.id === RULES_CHANNEL_ID ? 50 : REFRESH_ANNOUNCEMENT_CHANNELS.has(channel.id) ? 1 : REFRESH_FIXED_CHANNELS.has(channel.id) ? 10 : 1;
           const messages = await findBotMessages(channel,m => m.embeds?.some(e => refreshPanelKind(m,e)),pages);
           for (const target of messages) {
             try {
@@ -4695,8 +4740,21 @@ async function handleRefreshAll(message) {
         summary.scanned++;
       } catch(error) { summary.failed++; if(summary.errors.length<8) summary.errors.push(`${channel.name}: ${safeText(error.message,120)}`); }
     }
+    // Use the modules' own locks and saved state for active controls. Never replay a command or reset state.
+    const moduleResults = [];
+    for (const [label, run] of [
+      ["Active giveaways", typeof giveawayRuntime.refreshStyling === "function" ? () => giveawayRuntime.refreshStyling(message.guild.id) : null],
+      ["Open ticket controls", typeof ticketModule.refreshStyling === "function" ? () => ticketModule.refreshStyling(message.guild) : null]
+    ]) {
+      if (!run) { moduleResults.push(`${label}: update module first`); continue; }
+      try {
+        const r = await run();
+        moduleResults.push(`${label}: ${r.updated} updated, ${r.skipped} skipped, ${r.failed} failed`);
+        summary.updated += r.updated; summary.failed += r.failed;
+      } catch(error) { summary.failed++; moduleResults.push(`${label}: failed (${safeText(error.message,100)})`); }
+    }
     const missing = ["rules","verify","ticket",...Object.keys(ROLE_MENU_CONFIG).map(t=>`role:${t}`),...Object.keys(VOUCH_TUTORIALS).map(t=>`tutorial:${t}`)].filter(t=>!summary.kinds.has(t));
-    await report.edit({content:`**Chuppys refresh complete**\nUpdated: ${summary.updated} existing messages • Channels scanned: ${summary.scanned} • Errors: ${summary.failed}\n${missing.length?`Not updated: ${missing.join(", ")}\n`:""}${summary.errors.length?`\n${summary.errors.join("\n")}\n`:""}No new panels or duplicate posts created. Existing transactions, vouches and ticket archives were not changed. Use \`!vouchtut\` to post missing tutorials.`,allowedMentions:NONE});
+    await report.edit({content:`**Chuppys refresh complete**\nUpdated: ${summary.updated} existing messages • Channels scanned: ${summary.scanned} • Errors: ${summary.failed}\n${missing.length?`Not updated: ${missing.join(", ")}\n`:""}${summary.errors.length?`\n${summary.errors.join("\n")}\n`:""}${moduleResults.join("\n")}\nNo new panels or duplicate posts created. Recent announcements (last 100 messages per channel) styled without repinging. Bills, commission orders, posted vouches and ticket archives were not changed. Use \`!vouchtut\` to post missing tutorials.`,allowedMentions:NONE});
   } catch(error) { console.error("[REFRESH ALL]",error); const content=`Refresh stopped: ${safeText(error.message,350)}. ${summary.updated} existing messages updated.`; if(report) await report.edit({content,allowedMentions:NONE}).catch(()=>{}); else await message.reply({content,allowedMentions:NONE}).catch(()=>{}); }
   finally { locks.role.delete(key); }
 }
@@ -4747,7 +4805,7 @@ async function handleVouchTutorialCommand(message, type) {
 
       return message.reply({
         content:
-          `**${successful.length}/5 tutorials updated.**\n\n` +
+          `**${successful.length}/${Object.keys(VOUCH_TUTORIALS).length} tutorials updated.**\n\n` +
           details.join("\n"),
 
         allowedMentions: NONE
@@ -5109,7 +5167,7 @@ function makeHelpEmbeds(registered = []) {
   const groups = [
     ["General Commands", ["/help", "/question", "/request", "/vouch", "/chuppy bill", ",pay", ",dman", ",vynx", ",boom", ",afk [reason]", ",client", ",verify"]],
     ["Commissions", ["/schedule", "/fastpass", "/prices", "/portfolio", "/queue add", "/queue list", "/queue panel"]],
-    ["Giveaways", [",winner @user", "/giveaway start", "/giveaway end", "/giveaway reroll", "/giveaway cancel", "/giveaway list"]],
+    ["Giveaways", [",winner @user", "/giveaway start", "/giveaway end", "/giveaway reroll", "/giveaway cancel", "/giveaway list", "/giveaway refresh"]],
     ["Utilities", ["/timer create", "/timer list", "/timer cancel", "/calculator"]],
     ["Vouch Tutorial Commands", Object.keys(VOUCH_TUTORIAL_COMMANDS)],
     ["Panel & Vouch Maintenance", [",refreshall", ",clearvouchhearts"]],
@@ -5137,7 +5195,7 @@ function makeHelpEmbeds(registered = []) {
   const extra = [...slash].filter(x => !listed.has(x)).sort();
   if (extra.length) groups.push(["Vouch & other registered slash commands", extra]);
   const descriptions = {
-    ",refreshall": "Refresh all recognized existing panels and tutorials in place",
+    ",refreshall": "Refresh recognized panels, tutorials, recent announcements, open tickets and active giveaways",
     ",rules": "Refresh the original server rules embed in place",
     ",sellerrules": "Post seller rules and strike policy", ",r @user ub": "Remove blacklist and grant verified Chuppy role",
     "/schedule": "Post commission working hours", "/fastpass": "Post fast pass options", "/prices": "Post commission prices", "/portfolio": "Showcase commission features and pictures",
@@ -6073,12 +6131,12 @@ function makeBillButtons(customerId, disabled = false) {
     new ButtonBuilder()
       .setCustomId(`${BILL_BUTTON_PREFIX}yes:${customerId}`)
       .setLabel("Yes")
-      .setStyle(ButtonStyle.Success)
+      .setStyle(ButtonStyle.Secondary)
       .setDisabled(disabled),
     new ButtonBuilder()
       .setCustomId(`${BILL_BUTTON_PREFIX}no:${customerId}`)
       .setLabel("No")
-      .setStyle(ButtonStyle.Danger)
+      .setStyle(ButtonStyle.Secondary)
       .setDisabled(disabled)
   );
 }
@@ -6608,7 +6666,7 @@ client.on(
             new ButtonBuilder()
               .setCustomId("question_reply")
               .setLabel("Reply to Question")
-              .setStyle(ButtonStyle.Primary)
+              .setStyle(ButtonStyle.Secondary)
           );
 
         await interaction.channel.send({
@@ -6953,7 +7011,7 @@ client.on(
         }
       }
       if (/^,(?:ticketremind|remind)(?:\s|$)/i.test(raw)) return await handleTicketReminder(message, raw);
-      if (cmd === ",refreshall") return await handleRefreshAll(message);
+      if ([",refreshall", ",refresheverything"].includes(cmd)) return await handleRefreshAll(message);
       if (/^,(?:rules|refreshrules)(?:\s|$)/i.test(raw)) return await handleMainRulesRefresh(message, raw);
       if (cmd === ",sellerrules") return await handleSellerRules(message);
 
@@ -7649,7 +7707,7 @@ client.on(
             text: message.guild.name
           });
 
-        await channel.send({
+        await channel.send(announcementFooterPayload({
           content: `<@${message.author.id}>`,
           embeds: [embed],
 
@@ -7659,7 +7717,7 @@ client.on(
               message.author.id
             ]
           }
-        });
+        }));
 
         return;
       }
@@ -7687,10 +7745,10 @@ client.on(
             text: message.guild.name
           });
 
-        await channel.send({
+        await channel.send(announcementFooterPayload({
           embeds: [embed],
           allowedMentions: NONE
-        });
+        }));
 
         return;
       }
@@ -7883,11 +7941,11 @@ async function sendBoostThankYou(guild, userId) {
     `Visit <#${BOOSTER_PERKS_CHANNEL_ID}> to see what perks you have gained!`
   );
 
-  return channel.send({
+  return channel.send(announcementFooterPayload({
     content: `<@${userId}>`,
     embeds: [embed],
     allowedMentions: { parse: [], users: [userId] }
-  });
+  }));
 }
 
 client.on(Events.MessageCreate, async message => {
@@ -7956,7 +8014,7 @@ client.on(
           text: member.guild.name
         });
 
-      await channel.send({
+      await channel.send(announcementFooterPayload({
         content: `${member}`,
         embeds: [embed],
 
@@ -7964,7 +8022,7 @@ client.on(
           parse: [],
           users: [member.id]
         }
-      });
+      }));
 
     } catch (error) {
       console.error(
@@ -8008,10 +8066,10 @@ client.on(
           text: member.guild.name
         });
 
-      await channel.send({
+      await channel.send(announcementFooterPayload({
         embeds: [embed],
         allowedMentions: NONE
-      });
+      }));
 
     } catch (error) {
       console.error(
