@@ -19,8 +19,7 @@
 // BOOSTER PERKS:
 // ,boosterperks / ,boostperks
 //
-// All role dropdowns use Mochaa emojis.
-// All role panels use Mochaa thumbnails.
+// Beige embeds, plain role menus and single decorative panel footers.
 // Decorative text hearts removed.
 // Duplicate role panel cleanup.
 // Duplicate command protection.
@@ -87,8 +86,53 @@ const TOKEN = process.env.DISCORD_BOT_TOKEN;
 const GUILD_ID = process.env.DISCORD_GUILD_ID;
 
 const BRAND = ".gg/chuppys";
-const WHITE = 0xffffff;
+const WHITE = 0xF8E8D8; // Chuppys beige, including shared whiteEmbed helper
 const EPHEMERAL = MessageFlags.Ephemeral;
+
+// Shared artwork for informational panels. Ordinary confirmations, bills and logs stay compact.
+const PANEL_FOOTER_PATH = path.join(__dirname, "chuppys-footer.png");
+const PANEL_FOOTER_NAME = "chuppys-footer.png";
+const PANEL_FOOTER_URL = String(process.env.TICKET_BRANDING_IMAGE_URL || process.env.VOUCH_BRANDING_IMAGE_URL || "").trim();
+
+function panelFooterPayload(payload, editing = false) {
+  // Never replace tutorial screenshots, proof, GIFs or other existing media.
+  if (payload.embeds?.length !== 1 || payload.files?.length) return payload;
+  const original = payload.embeds[0];
+  const json = typeof original.toJSON === "function" ? original.toJSON() : original;
+  if (json.image?.url) return payload;
+  const local = fs.existsSync(PANEL_FOOTER_PATH);
+  if (!local && !/^https:\/\//i.test(PANEL_FOOTER_URL)) return payload;
+  const embed = EmbedBuilder.from(original).setColor(WHITE);
+  // Do not duplicate plain branding underneath the decorative image.
+  if (json.footer?.text === BRAND || json.footer?.text === `${BRAND} • Verification`) embed.setFooter(null);
+  embed.setImage(local ? `attachment://${PANEL_FOOTER_NAME}` : PANEL_FOOTER_URL);
+  return {
+    ...payload,
+    embeds: [embed],
+    ...(local ? { files: [{ attachment: PANEL_FOOTER_PATH, name: PANEL_FOOTER_NAME }] } : {}),
+    ...(editing ? { attachments: [] } : {})
+  };
+}
+
+function restyleLegacyEmbed(original) {
+  const json = typeof original.toJSON === "function" ? original.toJSON() : { ...original };
+  const clean = value => typeof value === "string" ? value.replace(/<a?:[A-Za-z0-9_]+:\d+>/g, "").trim() : value;
+  const emojiUrl = value => typeof value === "string" && /discord(?:app)?\.(?:com|net)\/emojis\//i.test(value);
+  const data = { ...json, color: WHITE };
+  if (emojiUrl(data.thumbnail?.url)) delete data.thumbnail;
+  if (data.title) data.title = clean(data.title);
+  if (data.description) data.description = clean(data.description);
+  if (data.fields) data.fields = data.fields.map(f => ({ ...f, name: clean(f.name) || "Details", value: clean(f.value) || "—" }));
+  if (data.footer) {
+    data.footer = { ...data.footer, text: clean(data.footer.text) || BRAND };
+    if (emojiUrl(data.footer.icon_url)) delete data.footer.icon_url;
+  }
+  if (data.author) {
+    data.author = { ...data.author, name: clean(data.author.name) || BRAND };
+    if (emojiUrl(data.author.icon_url)) delete data.author.icon_url;
+  }
+  return new EmbedBuilder(data);
+}
 
 const NONE = {
   parse: [],
@@ -111,21 +155,15 @@ const STAFF_CHANNEL_ID = "1561013244905132122";
 
 const ROBUX_CASHOUT_CHANNEL_ID = "1552385740405473513";
 
-const ROBUX_CASHOUT_THUMBNAIL_URL =
-  "https://cdn.discordapp.com/emojis/1561094713153429746.png";
 
 const REQUEST_CHANNEL_ID = "1569732416388726834";
 
-const REQUEST_THUMBNAIL_URL =
-  "https://cdn.discordapp.com/emojis/1561388594625511514.png?size=128&quality=lossless";
 
 const VERIFY_CHANNEL_ID = "1528716328985301052";
 const ROLES_CHANNEL_ID = "1530808091380285592";
 
 const RANKED_ROLES_CHANNEL_ID = "1567178497917718568";
 
-const RANKED_ROLES_THUMBNAIL_URL =
-  "https://cdn.discordapp.com/emojis/1568404337154068618.png?size=128&quality=lossless";
 
 const QUESTION_CHANNEL_ID = "1566490648549527602";
 const QUESTION_TICKET_CHANNEL_ID = "1530811385678790716";
@@ -221,7 +259,7 @@ const COUNT_NAMES = Object.freeze({
 // ============================================================
 
 const CHUPPY_TY_EMOJI =
-  "<:uppyty:1561094713153429746>";
+  "🤍";
 
 const AUTO_ROUTE_VOUCHES =
   process.env.AUTO_ROUTE_VOUCHES !== "false";
@@ -268,8 +306,6 @@ const UNBLACKLIST_BUTTON_ID =
 const UNBLACKLIST_PANEL_TITLE =
   "Request to Be Unblacklisted";
 
-const UNBLACKLIST_THUMBNAIL_URL =
-  "https://cdn.discordapp.com/emojis/1561103471325745242.png";
 
 // ============================================================
 // VERIFICATION
@@ -284,11 +320,6 @@ const VERIFY_TICKET_BUTTON_ID =
 const VERIFY_SECURE_TICKET_BUTTON_ID =
   "chuppys_secure_verification_ticket_v2";
 
-const VERIFY_THUMBNAIL_URL =
-  "https://cdn.discordapp.com/emojis/1561103471325745242.png";
-
-const VERIFY_BUTTON_EMOJI_ID =
-  "1561103471325745242";
 
 const CHUPPYS_ROLE_ID =
   "1550230619127021568";
@@ -299,11 +330,6 @@ const CLIENT_ROLE_ID =
 const CLIENT_BUTTON_ID =
   "chuppys_client";
 
-const CLIENT_EMOJI_ID =
-  "1569091548468219985";
-
-const CLIENT_EMOJI =
-  "<:mochaa:1569091548468219985>";
 
 // Optional exact role ID; otherwise locate the existing Non Chuppy role by name.
 const NON_CHUPPY_ROLE_ID = process.env.NON_CHUPPY_ROLE_ID || "";
@@ -337,11 +363,9 @@ const VERIFICATION_WELCOME_TITLE =
   "Welcome to Chuppy's";
 
 // ============================================================
-// MOCHAA EMOJI
+// LEGACY GIVEAWAY MODULE CONFIGURATION (module controls its own appearance)
 // ============================================================
 
-const MOCHAA_EMOJI =
-  "<:mochaa:1569091548468219985>";
 
 const MOCHAA_EMOJI_ID =
   "1569091548468219985";
@@ -451,8 +475,6 @@ const ROLE_MENU_CONFIG = {
       ["ᆞ› limiteds ping ꒰ ꒱", PING_ROLES.limiteds]
     ],
 
-    thumbnail: MOCHAA_THUMBNAIL_URL,
-
     success:
       "ᆞ› your ping roles have been updated ꒰ ꒱"
   },
@@ -471,8 +493,6 @@ const ROLE_MENU_CONFIG = {
       ["ᆞ› 21 + ꒰ ꒱", AGE_ROLES.age21plus]
     ],
 
-    thumbnail: MOCHAA_THUMBNAIL_URL,
-
     success:
       "ᆞ› your age role has been updated ꒰ ꒱"
   },
@@ -489,8 +509,6 @@ const ROLE_MENU_CONFIG = {
       ["ᆞ› he him ꒰ ꒱", PRONOUN_ROLES.hehim],
       ["ᆞ› they them ꒰ ꒱", PRONOUN_ROLES.theythem]
     ],
-
-    thumbnail: MOCHAA_THUMBNAIL_URL,
 
     success:
       "ᆞ› your pronoun roles have been updated ꒰ ꒱"
@@ -510,8 +528,6 @@ const ROLE_MENU_CONFIG = {
       ["ᆞ› mst ꒰ ꒱", TIMEZONE_ROLES.mst],
       ["ᆞ› pst ꒰ ꒱", TIMEZONE_ROLES.pst]
     ],
-
-    thumbnail: MOCHAA_THUMBNAIL_URL,
 
     success:
       "ᆞ› your time zone role has been updated ꒰ ꒱"
@@ -535,8 +551,6 @@ const ROLE_COMMANDS = {
 
 const BOOST_ANNOUNCEMENT_CHANNEL_ID = "1570412397712244906";
 const BOOSTER_PERKS_CHANNEL_ID = "1573961905540964352";
-const BOOSTER_THUMBNAIL_URL =
-  "https://cdn.discordapp.com/emojis/1569738982114459701.png?size=128&quality=lossless";
 
 const BOOSTER_PERKS_TITLE =
   "ᆞ› booster perks ꒰ ꒱";
@@ -581,22 +595,8 @@ const RANKED_ROLE_IDS = [
 // ============================================================
 
 const INVITE_REACTION_EMOJI =
-  "<:chuppynewinv:1561398288593330326>";
+  "👋";
 
-const AFK_GOING_EMOJI =
-  "<:chuppybye:1561103844832846014>";
-
-const AFK_RETURN_EMOJI =
-  "<:chuppyhi:1561103471325745242>";
-
-const QUESTION_EMOJI =
-  "<:chuppypayment:1561388594625511514>";
-
-const QUESTION_EMOJI_URL =
-  "https://cdn.discordapp.com/emojis/1561388594625511514.png";
-
-const PAYMENT_EMOJI_URL =
-  QUESTION_EMOJI_URL;
 
 const SERVICE_EMOJI =
   "<a:aBouncyDiscord:1557138733717782599>";
@@ -604,8 +604,6 @@ const SERVICE_EMOJI =
 const BOOST_EMOJI =
   "<:white_nitro_boost:1557165507600326756>";
 
-const SELLER_EMOJI =
-  "<:chuppyseller:1560284517955141653>";
 
 const VOUCH_TUTORIAL_IMAGES = {
   command:
@@ -689,10 +687,8 @@ const REQUEST_COMMAND = new SlashCommandBuilder()
 // CHUPPY BILL COMMAND
 // ============================================================
 
-const BILL_EMOJI_ID = "1559954991429587024";
 const BILL_BUTTON_PREFIX = "chuppys_bill:";
 const billResponseLocks = new Set();
-
 
 
 const CHUPPY_COMMAND = new SlashCommandBuilder()
@@ -1162,7 +1158,7 @@ async function upsertBotMessage(
 
       for (const existing of matching) {
         try {
-          result = await existing.edit(payload);
+          result = await existing.edit(panelFooterPayload(payload, true));
           updated = true;
           break;
 
@@ -1176,7 +1172,7 @@ async function upsertBotMessage(
       // Only create a message if none exists.
 
       if (!result) {
-        result = await channel.send(payload);
+        result = await channel.send(panelFooterPayload(payload));
       }
 
       // Delete other matching messages from this bot.
@@ -1220,7 +1216,7 @@ async function upsertApplicationMessage(channel, kind, predicate, payload) {
     const remembered = applicationMessageIds.get(key);
     if (remembered) {
       try {
-        const result = await channel.messages.edit(remembered, payload);
+        const result = await channel.messages.edit(remembered, panelFooterPayload(payload, true));
         console.log(`[APPLICATION] ${kind} updated in ${Date.now() - start}ms`);
         return { message: result, updated: true };
       } catch (error) {
@@ -1234,14 +1230,14 @@ async function upsertApplicationMessage(channel, kind, predicate, payload) {
     let updated = false;
     for (const existing of matching) {
       try {
-        result = await existing.edit(payload);
+        result = await existing.edit(panelFooterPayload(payload, true));
         updated = true;
         break;
       } catch (error) {
         if (Number(error.code) !== 10008) throw error;
       }
     }
-    if (!result) result = await channel.send(payload);
+    if (!result) result = await channel.send(panelFooterPayload(payload));
     applicationMessageIds.set(key, result.id);
     if (applicationMessageIds.size > 2000) {
       applicationMessageIds.delete(applicationMessageIds.keys().next().value);
@@ -1262,32 +1258,15 @@ async function upsertApplicationMessage(channel, kind, predicate, payload) {
 // ============================================================
 
 function makeVerificationWelcomeEmbed() {
-  return new EmbedBuilder()
-    .setColor(WHITE)
-    .setTitle(VERIFICATION_WELCOME_TITLE)
-    .setThumbnail(VERIFY_THUMBNAIL_URL)
-    .setDescription(
-      "Welcome to **.gg/chuppys**!\n\n" +
-
-      "Please complete these steps to get verified:\n\n" +
-
-      "**1. Invited By**\n" +
-      "Tell us who invited you.\n\n" +
-
-      "**2. Invite Proof**\n" +
-      "Send a clear screenshot showing your invite.\n\n" +
-
-      "**3. Complete Your Roles**\n" +
-      `Select your roles in <#${ROLES_CHANNEL_ID}>.\n\n` +
-
-      "**4. Request Verification**\n" +
-      `When finished, ping <@&${TICKET_SUPPORT_ROLE_ID}>.\n\n` +
-
-      "-# Please complete all steps before pinging staff."
-    )
-    .setFooter({
-      text: `${BRAND} • Verification`
-    });
+  return whiteEmbed(
+    VERIFICATION_WELCOME_TITLE,
+    "Welcome to **.gg/chuppys**!\n\n" +
+    "**1.** Tell us who invited you.\n" +
+    "**2.** Send a clear screenshot of your invite.\n" +
+    `**3.** Select your roles in <#${ROLES_CHANNEL_ID}>.\n` +
+    `**4.** When finished, ping <@&${TICKET_SUPPORT_ROLE_ID}>.\n\n` +
+    "-# Complete all steps before pinging staff."
+  );
 }
 
 async function handleWelcomeCommand(message) {
@@ -1307,7 +1286,7 @@ async function handleWelcomeCommand(message) {
       allowedMentions: NONE
     };
 
-    const sent = await message.channel.send(payload);
+    const sent = await message.channel.send(panelFooterPayload(payload));
     welcomeMessageIds.set(channelId, sent.id);
     console.log(`[VERIFY] Sent welcome embed in ${channelId}`);
 
@@ -1427,7 +1406,6 @@ function makeBlacklistDMEmbed(guild, reason) {
 
     "An appeal does not guarantee removal."
   )
-    .setThumbnail(UNBLACKLIST_THUMBNAIL_URL)
     .setTimestamp();
 }
 
@@ -1451,7 +1429,7 @@ function makeUnblacklistPanelEmbed() {
     "**Important**\n" +
     "Submitting an appeal does not guarantee approval. " +
     "Do not spam duplicate appeals."
-  ).setThumbnail(UNBLACKLIST_THUMBNAIL_URL);
+  );
 }
 
 function makeUnblacklistPanelButtons() {
@@ -1460,9 +1438,6 @@ function makeUnblacklistPanelButtons() {
       new ButtonBuilder()
         .setCustomId(UNBLACKLIST_BUTTON_ID)
         .setLabel("Request Unblacklist Ticket")
-        .setEmoji({
-          id: VERIFY_BUTTON_EMOJI_ID
-        })
         .setStyle(ButtonStyle.Primary)
     )
   ];
@@ -1799,7 +1774,7 @@ async function handleSellerRules(message) {
     "**6. Accountability**",
     "Be honest about transactions and any issues. Follow staff instructions and treat customers and fellow staff respectfully.",
     "-# Thank you for helping keep .gg/chuppys organized and reliable."
-  ].join("\n\n")).setThumbnail(MOCHAA_THUMBNAIL_URL);
+  ].join("\n\n"));
   await upsertBotMessage(message.channel, m => m.embeds.some(e => e.title === "seller rules"), { embeds: [embed], allowedMentions: NONE }, 5);
   await deleteCommandMessage(message);
 }
@@ -1826,8 +1801,6 @@ function makeRoleEmbed(type) {
       .join("\n\n") +
 
     `\n\n${config.instruction}`
-  ).setThumbnail(
-    MOCHAA_THUMBNAIL_URL
   );
 }
 
@@ -1835,7 +1808,7 @@ function makeRoleEmbed(type) {
 // SELF ROLE DROPDOWNS
 // ============================================================
 //
-// Every dropdown option uses the same Mochaa emoji.
+// Dropdown options use text labels without decorative emojis.
 //
 // Pings: multiple selections
 // Age: one selection
@@ -1858,13 +1831,7 @@ function makeRoleDropdown(type) {
     config.options.map(
       ([label, value]) => ({
         label,
-        value,
-
-        emoji: {
-          id: MOCHAA_EMOJI_ID,
-          name: "mochaa",
-          animated: false
-        }
+        value
       })
     );
 
@@ -2356,8 +2323,6 @@ function makeBoosterPerksEmbed() {
   return whiteEmbed(
     BOOSTER_PERKS_TITLE,
     BOOSTER_PERKS_TEXT
-  ).setThumbnail(
-    BOOSTER_THUMBNAIL_URL
   );
 }
 
@@ -2423,31 +2388,12 @@ async function handleBoosterPerksCommand(message) {
 function makeVerificationEmbed() {
   return whiteEmbed(
     "Verify to Access .gg/chuppys",
-
-    "Welcome to **.gg/chuppys**!\n\n" +
-
-    "For the safety of our community, all new members " +
-    "must complete **manual verification through a ticket**.\n\n" +
-
-    "**HOW TO VERIFY**\n\n" +
-
-    `**1.** Select your preferred roles in <#${ROLES_CHANNEL_ID}>.\n\n` +
-
-    "**2.** Click **Create Verification Ticket** below.\n\n" +
-
-    "**3.** Answer the questions asked by our staff.\n\n" +
-
-    "**4.** Wait for staff to review and approve your verification.\n\n" +
-
-    "**IMPORTANT**\n\n" +
-
-    "Verification is not automatic.\n\n" +
-
-    "Opening a ticket does not instantly grant server access.\n\n" +
-
-    "Please do not open duplicate tickets or share " +
-    "passwords, login codes, or private account information."
-  ).setThumbnail(VERIFY_THUMBNAIL_URL);
+    "Welcome! Complete these steps to gain access.\n\n" +
+    `**1.** Select your roles in <#${ROLES_CHANNEL_ID}>.\n` +
+    "**2.** Create a verification ticket.\n" +
+    "**3.** Answer the questions and wait for staff approval.\n\n" +
+    "-# Verification is manual. Do not open duplicate tickets or share private account information."
+  );
 }
 
 function makeVerificationButton() {
@@ -2455,9 +2401,6 @@ function makeVerificationButton() {
     new ButtonBuilder()
       .setCustomId(VERIFY_TICKET_BUTTON_ID)
       .setLabel("Create Verification Ticket")
-      .setEmoji({
-        id: VERIFY_BUTTON_EMOJI_ID
-      })
       .setStyle(ButtonStyle.Primary)
   );
 }
@@ -3051,16 +2994,13 @@ function makeClientEmbed() {
       "Please click the button below for the client role " +
       "to be able to successfully submit a vouch."
     )
-    .setThumbnail(
-      `https://cdn.discordapp.com/emojis/${CLIENT_EMOJI_ID}.png`
-    )
     .setFooter({
       text: BRAND
     });
 }
 
 async function sendBillClientEmbed(channel, nonce) {
-  return channel.send({ embeds: [makeClientEmbed()], components: [makeClientButton()], allowedMentions: NONE, nonce, enforceNonce: true });
+  return channel.send(panelFooterPayload({ embeds: [makeClientEmbed()], components: [makeClientButton()], allowedMentions: NONE, nonce, enforceNonce: true }));
 }
 
 function makeClientButton() {
@@ -3068,9 +3008,6 @@ function makeClientButton() {
     new ButtonBuilder()
       .setCustomId(CLIENT_BUTTON_ID)
       .setLabel("client")
-      .setEmoji({
-        id: CLIENT_EMOJI_ID
-      })
       .setStyle(ButtonStyle.Secondary)
   );
 }
@@ -3439,9 +3376,9 @@ function buildMovedVouch(message) {
           : { ...original };
 
       const previousFooter =
-        json.footer?.text || "";
+        (json.footer?.text || "").replace(/<a?:[A-Za-z0-9_]+:\d+>/g, "").trim();
 
-      return new EmbedBuilder(json)
+      return restyleLegacyEmbed(json)
         .setFooter({
           text:
             `${previousFooter ? previousFooter + " • " : ""}` +
@@ -4805,7 +4742,7 @@ async function handleTicketReminder(message, raw) {
   if (ticketReminderCooldowns.has(key)) return reply("A reminder was just sent. Please wait one minute.");
   ticketReminderCooldowns.set(key, now);
   const note = match[2]?.trim() ? safeText(match[2].trim(), 1200) : "Please respond to your open ticket when you have a chance so our staff can assist you.";
-  const embed = whiteEmbed("Ticket Reminder", `${note}\n\n[Return to your ticket](https://discord.com/channels/${message.guild.id}/${channel.id})\n\nThank you for your patience!`).setThumbnail("https://cdn.discordapp.com/emojis/1578529554845147262.png?size=128&quality=lossless").setTimestamp();
+  const embed = whiteEmbed("Ticket Reminder", `${note}\n\n[Return to your ticket](https://discord.com/channels/${message.guild.id}/${channel.id})\n\nThank you for your patience!`).setTimestamp();
   try {
     await channel.send({ content: `<@${target.id}>`, embeds: [embed], allowedMentions: { parse: [], users: [target.id] } });
   } catch (error) {
@@ -4879,7 +4816,7 @@ async function deliverBuyerReminder(channelId, state) {
   }
   if (buyerReminderStates.get(channelId) !== state || state.sent) return;
   state.sent = true;
-  const embed = whiteEmbed("Ticket Reminder", `Please respond to your open ticket when you have a chance so our staff can assist you.\n\n[Return to your ticket](https://discord.com/channels/${channel.guild.id}/${channel.id})\n\nThank you for your patience!`).setThumbnail("https://cdn.discordapp.com/emojis/1578529554845147262.png?size=128&quality=lossless").setTimestamp();
+  const embed = whiteEmbed("Ticket Reminder", `Please respond to your open ticket when you have a chance so our staff can assist you.\n\n[Return to your ticket](https://discord.com/channels/${channel.guild.id}/${channel.id})\n\nThank you for your patience!`).setTimestamp();
   await channel.send({content:`<@${buyer.id}>`, embeds:[embed], allowedMentions:{parse:[],users:[buyer.id]}});
   await buyer.send({embeds:[embed],allowedMentions:NONE}).catch(error => console.warn("[AUTO TICKET REMINDER] DM failed:",error.code || error.message));
 }
@@ -5031,7 +4968,6 @@ function makeHelpEmbeds(registered = []) {
     .setColor(WHITE)
     .setTitle(i === 0 ? ".gg/chuppys Bot Commands" : ".gg/chuppys Bot Commands (continued)")
     .setDescription(description)
-    .setThumbnail("https://cdn.discordapp.com/emojis/1569039366880235560.png")
     .setFooter({text: BRAND}));
 }
 
@@ -5131,7 +5067,7 @@ function makePaymentEmbed() {
 
     "Choose a payment method below.\n\n" +
     "Please confirm payment details before sending."
-  ).setThumbnail(PAYMENT_EMOJI_URL);
+  );
 
   for (const method of paymentMethods()) {
     embed.addFields({
@@ -5179,12 +5115,12 @@ async function sendPaymentEmbed(channel, nonce) {
     throw new Error("Payment channel unavailable.");
   }
 
-  const sent = await channel.send({
+  const sent = await channel.send(panelFooterPayload({
     embeds: [makePaymentEmbed()],
     components: makePaymentButtons(),
     ...(nonce ? { nonce, enforceNonce: true } : {}),
     allowedMentions: NONE
-  });
+  }));
 
   console.log(`[PAY] Payment embed sent: ${sent.id}`);
   return sent;
@@ -5199,7 +5135,7 @@ async function sendDmanPaymentEmbed(channel) {
     "Dman Payment Methods",
     "Choose a payment method below.\n\n" +
     "Please send a screenshot of your receipt after payment."
-  ).setThumbnail(PAYMENT_EMOJI_URL).addFields(
+  ).addFields(
     { name: "Cash App", value: "`$WhosDman`\nUse an accurate payment note (food or groceries only if applicable)." },
     { name: "PayPal", value: "`PayPal.me/DennisBajao`\nPayPal balance only. Use an accurate note and friends & family only for purchases." },
     { name: "Zelle", value: "`cali4dj@gmail.com`" }
@@ -5208,7 +5144,7 @@ async function sendDmanPaymentEmbed(channel) {
     new ButtonBuilder().setLabel("Cash App").setStyle(ButtonStyle.Link).setURL("https://cash.app/$WhosDman"),
     new ButtonBuilder().setLabel("PayPal").setStyle(ButtonStyle.Link).setURL("https://www.paypal.me/DennisBajao")
   );
-  return channel.send({ embeds: [embed], components: [buttons], allowedMentions: NONE });
+  return channel.send(panelFooterPayload({ embeds: [embed], components: [buttons], allowedMentions: NONE }));
 }
 
 // ============================================================
@@ -5220,7 +5156,7 @@ async function sendVynxPaymentEmbed(channel) {
     "Vynx Payment Methods",
     "Choose a payment method below.\n\n" +
     "Please send a screenshot of your receipt after payment."
-  ).setThumbnail(PAYMENT_EMOJI_URL).addFields(
+  ).addFields(
     { name: "Apple Pay", value: "`806-702-0248`" },
     { name: "Cash App", value: "`$MarcusScott77`" },
     { name: "Chime", value: "`Skyler-Martinez-18`" }
@@ -5228,7 +5164,7 @@ async function sendVynxPaymentEmbed(channel) {
   const buttons = new ActionRowBuilder().addComponents(
     new ButtonBuilder().setLabel("Cash App").setStyle(ButtonStyle.Link).setURL("https://cash.app/$MarcusScott77")
   );
-  return channel.send({ embeds: [embed], components: [buttons], allowedMentions: NONE });
+  return channel.send(panelFooterPayload({ embeds: [embed], components: [buttons], allowedMentions: NONE }));
 }
 
 // ============================================================
@@ -5439,7 +5375,7 @@ function makeSellersEmbed() {
 
   for (const [id, role, limit] of sellers) {
     lines.push(
-      `${SELLER_EMOJI} **<@${id}>**`,
+      `**<@${id}>**`,
       `Role: ${role}`,
       `Limit: ${limit}`,
       `ID: ${id}`,
@@ -5481,7 +5417,7 @@ function makeStaffEmbed() {
 
   for (const [id, role, limit] of staff) {
     lines.push(
-      `${SELLER_EMOJI} **<@${id}>**`,
+      `**<@${id}>**`,
       `Role: ${role}`
     );
 
@@ -5614,7 +5550,6 @@ async function sendRobuxCashoutEmbed(channel) {
     new EmbedBuilder()
       .setColor(WHITE)
       .setTitle("Cashing Out Robux")
-      .setThumbnail(ROBUX_CASHOUT_THUMBNAIL_URL)
       .setDescription(
         "RATES\n\n" +
 
@@ -5623,8 +5558,7 @@ async function sendRobuxCashoutEmbed(channel) {
         "**Above 10k**\n3.5/k\n\n" +
 
         "-# make a cash out ticket now !! " +
-        "make sure u ping me in tickets " +
-        "<:uppyty:1561094713153429746>"
+        "make sure u ping me in tickets"
       )
       .setFooter({
         text: BRAND
@@ -5666,8 +5600,6 @@ async function sendRankedRoles(guild) {
       (id, index) =>
         `**${index + 1}.** <@&${id}>`
     ).join("\n\n")
-  ).setThumbnail(
-    RANKED_ROLES_THUMBNAIL_URL
   );
 
   return sendEmbedToChannel(
@@ -5708,7 +5640,7 @@ async function handleAFK(message) {
 
     await message.reply({
       content:
-        `${AFK_GOING_EMOJI} ${message.author}, you're now AFK!\n` +
+        `${message.author}, you're now AFK!\n` +
         `**Reason:** ${reason}`,
 
       allowedMentions: NONE
@@ -5722,7 +5654,7 @@ async function handleAFK(message) {
 
     await message.channel.send({
       content:
-        `${AFK_RETURN_EMOJI} Welcome back, ${message.author}! ` +
+        `Welcome back, ${message.author}! ` +
         "Your AFK status has been removed.",
 
       allowedMentions: NONE
@@ -5745,7 +5677,7 @@ async function handleAFK(message) {
     if (info) {
       await message.channel.send({
         content:
-          `${AFK_GOING_EMOJI} **${user.username} is currently AFK.**\n` +
+          `**${user.username} is currently AFK.**\n` +
           `**Reason:** ${info.reason}`,
 
         allowedMentions: NONE
@@ -5870,11 +5802,11 @@ client.once(
     );
 
     console.log(
-      "[READY] Mochaa emoji enabled on every dropdown."
+      "[READY] Plain role dropdowns enabled."
     );
 
     console.log(
-      "[READY] Mochaa thumbnails enabled."
+      "[READY] Beige panels and single decorative footers enabled."
     );
 
     console.log(
@@ -5908,13 +5840,11 @@ function makeBillButtons(customerId, disabled = false) {
     new ButtonBuilder()
       .setCustomId(`${BILL_BUTTON_PREFIX}yes:${customerId}`)
       .setLabel("Yes")
-      .setEmoji({ id: BILL_EMOJI_ID })
       .setStyle(ButtonStyle.Success)
       .setDisabled(disabled),
     new ButtonBuilder()
       .setCustomId(`${BILL_BUTTON_PREFIX}no:${customerId}`)
       .setLabel("No")
-      .setEmoji({ id: BILL_EMOJI_ID })
       .setStyle(ButtonStyle.Danger)
       .setDisabled(disabled)
   );
@@ -5977,7 +5907,6 @@ async function handleChuppyBill(interaction) {
       { name: "Payment Method", value: payment, inline: true },
       { name: "Status", value: "Awaiting customer confirmation" }
     )
-    .setThumbnail(`https://cdn.discordapp.com/emojis/${BILL_EMOJI_ID}.png?size=128&quality=lossless`)
     .setTimestamp();
 
   const billMessage = await interaction.channel.send({
@@ -6030,7 +5959,7 @@ async function handleBillResponse(interaction) {
     }
 
     const confirmed = answer === "yes";
-    const embed = new EmbedBuilder(original.toJSON())
+    const embed = restyleLegacyEmbed(original)
       .setFields(original.fields.map(field => field.name === "Status" ? {
         name: "Status",
         value: confirmed ? `Confirmed by <@${customerId}>` : `Correction requested by <@${customerId}>`
@@ -6285,7 +6214,6 @@ client.on(
           "**What they'd like Chuppys to stock up on:**\n" +
           safeText(items)
         )
-          .setThumbnail(REQUEST_THUMBNAIL_URL)
           .setTimestamp();
 
         const channel =
@@ -6370,7 +6298,7 @@ client.on(
           );
 
           return interaction.editReply(
-            `${CLIENT_EMOJI} You've received the client role! ` +
+            `You've received the client role! ` +
             "You can now submit your vouch."
           );
 
@@ -6427,7 +6355,6 @@ client.on(
 
           `**Question**\n${safeText(questionText)}`
         )
-          .setThumbnail(QUESTION_EMOJI_URL)
           .setFooter({
             text:
               `${BRAND} • Question User ID: ${interaction.user.id}`
@@ -6443,17 +6370,11 @@ client.on(
             new ButtonBuilder()
               .setCustomId("question_ticket")
               .setLabel("Make a Support Ticket")
-              .setEmoji({
-                id: VERIFY_BUTTON_EMOJI_ID
-              })
               .setStyle(ButtonStyle.Secondary),
 
             new ButtonBuilder()
               .setCustomId("question_reply")
               .setLabel("Reply to Question")
-              .setEmoji({
-                id: VERIFY_BUTTON_EMOJI_ID
-              })
               .setStyle(ButtonStyle.Primary)
           );
 
@@ -6477,7 +6398,6 @@ client.on(
         const embed =
           new EmbedBuilder()
             .setColor(WHITE)
-            .setThumbnail(QUESTION_EMOJI_URL)
             .setDescription(
               "This question requires a support ticket.\n\n" +
 
@@ -6487,7 +6407,7 @@ client.on(
               `Our <@&${TICKET_SUPPORT_ROLE_ID}> team ` +
               "will assist you there.\n\n" +
 
-              "Thank you! <:uppyty:1561094713153429746>"
+              "Thank you!"
             )
             .setFooter({
               text: BRAND
@@ -6640,11 +6560,10 @@ client.on(
         const embed = whiteEmbed(
           "Response to Your Question",
 
-          `${QUESTION_EMOJI} **Replied by:** ` +
+          `**Replied by:** ` +
           `${interaction.user.username}\n\n` +
           `**Response:**\n${safeText(answer)}`
         )
-          .setThumbnail(QUESTION_EMOJI_URL)
           .setTimestamp();
 
         try {
@@ -6980,7 +6899,7 @@ client.on(
           .test(raw)
       ) {
         return reply(
-          `Hi ! ${AFK_RETURN_EMOJI}`
+          `Hi !`
         );
       }
 
@@ -7479,7 +7398,7 @@ client.on(
           );
 
         const embed = whiteEmbed(
-          `Welcome to .gg/chuppys ${AFK_RETURN_EMOJI}`,
+          `Welcome to .gg/chuppys`,
 
           `Welcome <@${message.author.id}>!\n\n` +
 
@@ -7517,7 +7436,7 @@ client.on(
           );
 
         const embed = whiteEmbed(
-          `Goodbye ${AFK_GOING_EMOJI}`,
+          `Goodbye`,
 
           `**${message.author.username}** has left ` +
           `**${message.guild.name}**.\n\n` +
@@ -7725,7 +7644,7 @@ async function sendBoostThankYou(guild, userId) {
     "Thank you for boosting .gg/chuppys!",
     `Thank you <@${userId}> for supporting our server!\n\n` +
     `Visit <#${BOOSTER_PERKS_CHANNEL_ID}> to see what perks you have gained!`
-  ).setThumbnail(BOOSTER_THUMBNAIL_URL);
+  );
 
   return channel.send({
     content: `<@${userId}>`,
@@ -7786,7 +7705,7 @@ client.on(
       }
 
       const embed = whiteEmbed(
-        `Welcome to .gg/chuppys ${AFK_RETURN_EMOJI}`,
+        `Welcome to .gg/chuppys`,
 
         `Welcome ${member}!\n\n` +
 
@@ -7838,7 +7757,7 @@ client.on(
       }
 
       const embed = whiteEmbed(
-        `Goodbye ${AFK_GOING_EMOJI}`,
+        `Goodbye`,
 
         `**${member.user.username}** has left ` +
         `**${member.guild.name}**.\n\n` +
