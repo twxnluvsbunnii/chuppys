@@ -108,4 +108,7 @@ if(sub==='restore'){
  finally{busy.delete(oldId);}
 }
 if(!g||g.guild!==i.guildId)return i.editReply('Giveaway not found.');if(busy.has(g.id)||g.pending)return i.editReply('Giveaway is processing. Try again shortly.');busy.add(g.id);try{if(sub==='reroll'){if(g.status!=='ended')return i.editReply('Only ended giveaways can be rerolled.');if(!await draw(g,true))return i.editReply('No new eligible entrants remain.');}else{if(g.status!=='active')return i.editReply('This giveaway is already closed.');if(sub==='cancel'){g.status='cancelled';g.pending=true;save();await publish(g);}else await draw(g);}return i.editReply('Giveaway updated.');}finally{busy.delete(g.id);}}
-return {handle};}};
+return {handle,refreshStyling:async guild=>{
+ if(guildId&&guild!==guildId)throw Error('Wrong guild');
+ return refreshMany(guild);
+}};}};
