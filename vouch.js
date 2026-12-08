@@ -1,10 +1,24 @@
 "use strict";
 // CHUPPYS VOUCH SYSTEM — Discord.js v14 / Render
-const { SlashCommandBuilder, EmbedBuilder, MessageFlags, PermissionsBitField, Events } = require("discord.js");
-const BRAND = ".gg/chuppys", WHITE = 0xffffff, EPHEMERAL = MessageFlags.Ephemeral;
+const { SlashCommandBuilder, EmbedBuilder, MessageFlags, PermissionsBitField, Events, AttachmentBuilder } = require("discord.js");
+const fs = require("node:fs");
+const path = require("node:path");
+const sharp = require("sharp");
+
+const BRAND = ".gg/chuppys";
+const WHITE = 0xffffff;
+const VOUCH_BEIGE = 0xF8E8D8; // matched from the uploaded Chuppys art
+const EPHEMERAL = MessageFlags.Ephemeral;
 const CATEGORY_EMOJI = "<:zymochadance:1565501941675462719>";
 const BEAR_THUMBNAIL_URL = "https://cdn.discordapp.com/emojis/1561197586554036318.png?size=128&quality=lossless";
 const CLIENT_ROLE_ID = "1550373434301878282";
+
+// Put the image file in the same folder as vouch.js with this exact name,
+// or set VOUCH_BRANDING_IMAGE_URL in Render if you want to use a CDN/hosted link.
+const VOUCH_BRANDING_FILENAME = "chuppys-footer.png";
+const VOUCH_BRANDING_LOCAL_PATH = path.join(__dirname, VOUCH_BRANDING_FILENAME);
+const VOUCH_BRANDING_IMAGE_URL = String(process.env.VOUCH_BRANDING_IMAGE_URL || "").trim();
+
 const CHANNELS = Object.freeze({personal:"1562227276051910676",market:"1530811494168657980",giveaway:"1572974320781885450",invite:"1572972324930724041",converter:"1573189115162402857",middleman:"1579294838396813363"});
 const SELLERS = [
  ["1530733554869473320","minitwxn",true],
@@ -13,9 +27,8 @@ const SELLERS = [
  ["1473335012769267807","kitako",false],
  ["1398772218359451668","jay",false],
  ["607007033891225601","dman",false],
- ["1457452077918847199","vynx",false],
- ["780184708059234335", "lgm",false]
-].map(([id,name,personal])=>({id,name:`ᆞ› ${name} ꒰ ꒱`,personal}));
+ ["1457452077918847199","vynx",false]
+].map(([id,name,personal])=>({id,name:`ᆞ› ${name} ꒰ ꒱`,personal,plainName:name}));
 const SPECIAL_HOSTS=SELLERS.filter(s=>s.personal);
 const VOUCH_TYPES=Object.freeze({MARKET:"market",GIVEAWAY:"giveaway",INVITE:"invite",CONVERTER:"converter",MIDDLEMAN:"middleman"});
 const MARKET_TRANSACTIONS=Object.freeze({PURCHASE:"purchase",CASHOUT:"cashout"});
@@ -23,6 +36,7 @@ const getSeller=id=>SELLERS.find(s=>s.id===id)||null;
 const isSpecialHost=id=>SPECIAL_HOSTS.some(s=>s.id===id);
 const sellerChoices=sellers=>sellers.map(s=>({name:s.name,value:s.id}));
 const safeText=(value,max=500)=>String(value??"").replace(/@/g,"＠").replace(/</g,"‹").replace(/>/g,"›").trim().slice(0,max);
+
 async function replyPrivate(interaction,payload){
  const data=typeof payload==="string"?{content:payload}:{...payload};
  data.allowedMentions={parse:[]};
@@ -30,12 +44,14 @@ async function replyPrivate(interaction,payload){
  if(interaction.replied)return interaction.followUp({...data,flags:EPHEMERAL});
  return interaction.reply({...data,flags:EPHEMERAL});
 }
+
 function isValidProof(proof){
  if(!proof?.url)return false;
  const contentType=String(proof.contentType||"").toLowerCase(), filename=String(proof.name||"");
  const validExtension=/\.(png|jpg|jpeg|gif|webp)$/i.test(filename);
  return contentType?["image/png","image/jpeg","image/gif","image/webp"].includes(contentType)&&(!filename.includes(".")||validExtension):validExtension;
 }
+
 function getVouchChannelId(sellerId,type){
  const seller=getSeller(sellerId);
  if(!seller)throw new Error("That seller is not in the seller list.");
@@ -44,9 +60,11 @@ function getVouchChannelId(sellerId,type){
  if(type!==VOUCH_TYPES.GIVEAWAY&&!isSpecialHost(sellerId))throw new Error("Only minitwxn and twxn can receive this category of vouch.");
  return CHANNELS[type];
 }
+
 function person(sub,name,description,sellers){return sub.addStringOption(o=>o.setName(name).setDescription(description).setRequired(true).addChoices(...sellerChoices(sellers)));}
 function textOption(sub,name,description,max=500,required=true){return sub.addStringOption(o=>o.setName(name).setDescription(description).setRequired(required).setMinLength(1).setMaxLength(max));}
 function ratingProof(sub,ratingDescription,proofDescription){return sub.addIntegerOption(o=>o.setName("rating").setDescription(ratingDescription).setRequired(true).setMinValue(1).setMaxValue(5)).addAttachmentOption(o=>o.setName("proof").setDescription(proofDescription).setRequired(true));}
+
 const vouchCommand=new SlashCommandBuilder().setName("vouch").setDescription("Submit a Chuppys Market, Giveaway, Invite, Converter, or Middleman vouch.")
  .addSubcommand(sub=>{
   sub.setName("market").setDescription(`${CATEGORY_EMOJI} Market Purchase or Cash Out vouch.`);
@@ -79,6 +97,7 @@ const vouchCommand=new SlashCommandBuilder().setName("vouch").setDescription("Su
   ratingProof(sub,"Rate your middleman experience from 1 to 5.","Upload a screenshot of your completed trade.");
   return textOption(sub,"feedback","Optional feedback about your experience.",500,false);
  });
+
 async function registerVouch(client){
  try{
   const guildId=process.env.DISCORD_GUILD_ID||process.env.GUILD_ID;
@@ -90,7 +109,11 @@ async function registerVouch(client){
   console.log("[VOUCH] All five categories registered.");
  }catch(error){console.error("[VOUCH] Registration failed:",error);}
 }
-function makeClientRequiredEmbed(){return new EmbedBuilder().setColor(WHITE).setDescription("You need the **client** role to submit a vouch!\n\nThank you for shopping at **.gg/chuppys**.\n\nPlease visit the client verification message and click the **client** button to receive your role.\n\nOnce you have the role, you can use `/vouch` successfully.").setFooter({text:BRAND});}
+
+function makeClientRequiredEmbed(){
+ return new EmbedBuilder().setColor(WHITE).setDescription("You need the **client** role to submit a vouch!\n\nThank you for shopping at **.gg/chuppys**.\n\nPlease visit the client verification message and click the **client** button to receive your role.\n\nOnce you have the role, you can use `/vouch` successfully.").setFooter({text:BRAND});
+}
+
 function validateVouch({sellerId,userId,rating,proof,vouchType,transaction,items,conversion,fee,trade,feedback}){
  const seller=getSeller(sellerId);
  if(!seller)throw new Error("That seller or host is not in the seller list.");
@@ -113,17 +136,119 @@ function validateVouch({sellerId,userId,rating,proof,vouchType,transaction,items
  }
  return seller;
 }
-function getVouchTypeName(type,transaction){return ({giveaway:"Giveaway",invite:"Invite Challenge",converter:"Converter Fees",middleman:"Middleman"})[type]||(transaction==="cashout"?"Market Cash Out":"Market Purchase");}
-function makeVouchEmbed({sellerId,userId,rating,proof,vouchType,transaction,items,conversion,fee,trade,feedback}){
+
+function getVouchTypeName(type,transaction){
+ return ({giveaway:"Giveaway",invite:"Invite Challenge",converter:"Converter Fees",middleman:"Middleman"})[type]||(transaction==="cashout"?"Market Cash Out":"Market Purchase");
+}
+
+function makeVouchEmbed({sellerId,userId,rating,proof,vouchType,transaction,items,conversion,fee,trade,feedback}, brandedImage){
  const typeName=getVouchTypeName(vouchType,transaction);
  let description="";
- if(vouchType==="market")description=`**seller:** <@${sellerId}>\n**buyer:** <@${userId}>\n**vouch type:** ${typeName}\n**items ${transaction==="purchase"?"purchased":"cashed out"}:** ${safeText(items)}\n`;
- if(vouchType==="giveaway"||vouchType==="invite")description=`**host:** <@${sellerId}>\n**vouched by:** <@${userId}>\n**vouch type:** ${typeName}\n`;
- if(vouchType==="converter")description=`**converter:** <@${sellerId}>\n**customer:** <@${userId}>\n**vouch type:** Converter Fees\n**converted:** ${safeText(conversion)}\n**converter fee:** ${safeText(fee,100)}\n`;
- if(vouchType==="middleman")description=`**middleman:** <@${sellerId}>\n**customer:** <@${userId}>\n**vouch type:** Middleman\n**trade:** ${safeText(trade)}\n`+(feedback?.trim()?`**feedback:** ${safeText(feedback)}\n`:"");
- description+=`**rating:** ${rating}/5\n**proof:** 📎 ${safeText(proof.name||"Vouch proof",200)}\n\n*thank you for vouching! shop again ♡*`;
- return new EmbedBuilder().setColor(WHITE).setTitle("NEW VOUCH").setDescription(description).setThumbnail(BEAR_THUMBNAIL_URL).setImage(proof.url).setTimestamp();
+ if(vouchType==="market")description=`**seller:** <@${sellerId}>
+**buyer:** <@${userId}>
+**vouch type:** ${typeName}
+**items ${transaction==="purchase"?"purchased":"cashed out"}:** ${safeText(items)}
+`;
+ if(vouchType==="giveaway"||vouchType==="invite")description=`**host:** <@${sellerId}>
+**vouched by:** <@${userId}>
+**vouch type:** ${typeName}
+`;
+ if(vouchType==="converter")description=`**converter:** <@${sellerId}>
+**customer:** <@${userId}>
+**vouch type:** Converter Fees
+**converted:** ${safeText(conversion)}
+**converter fee:** ${safeText(fee,100)}
+`;
+ if(vouchType==="middleman")description=`**middleman:** <@${sellerId}>
+**customer:** <@${userId}>
+**vouch type:** Middleman
+**trade:** ${safeText(trade)}
+`+(feedback?.trim()?`**feedback:** ${safeText(feedback)}
+`:"");
+ description+=`**rating:** ${rating}/5
+**proof:** 📎 ${safeText(proof.name||"Vouch proof",200)}
+
+*thank you for vouching! shop again ♡*`;
+ const embed=new EmbedBuilder().setColor(VOUCH_BEIGE).setTitle("NEW VOUCH").setDescription(description).setThumbnail(BEAR_THUMBNAIL_URL).setTimestamp();
+ return embed.setImage(brandedImage ? "attachment://vouch-branded.webp" : proof.url);
 }
+
+// One image for the classic Discord embed: proof on top, full-width divider below.
+async function downloadImage(url){
+ const response=await fetch(url,{signal:AbortSignal.timeout(20000)});
+ if(!response.ok||!response.body)throw new Error(`Image download failed (${response.status})`);
+ const max=20*1024*1024;
+ if(Number(response.headers.get("content-length"))>max)throw new Error("Image too large");
+ const reader=response.body.getReader(),chunks=[];
+ let size=0;
+ try{
+  while(true){
+   const {done,value}=await reader.read();
+   if(done)break;
+   size+=value.byteLength;
+   if(size>max)throw new Error("Image too large");
+   chunks.push(Buffer.from(value));
+  }
+ }finally{await reader.cancel().catch(()=>{});}
+ return Buffer.concat(chunks);
+}
+async function composeVouchImage(proofBuffer,brandBuffer){
+ const width=1200,gap=14;
+ const proof=await sharp(proofBuffer,{limitInputPixels:40000000}).rotate()
+  .resize({width,height:1500,fit:"inside",withoutEnlargement:true})
+  .ensureAlpha().png().toBuffer({resolveWithObject:true});
+ const brand=await sharp(brandBuffer,{limitInputPixels:40000000})
+  .trim().resize({width}).ensureAlpha().png().toBuffer({resolveWithObject:true});
+ return sharp({create:{width,height:proof.info.height+gap+brand.info.height,channels:4,background:{r:0,g:0,b:0,alpha:0}}})
+  .composite([
+   {input:proof.data,left:Math.floor((width-proof.info.width)/2),top:0},
+   {input:brand.data,left:0,top:proof.info.height+gap}
+  ]).webp({quality:94,alphaQuality:100}).toBuffer();
+}
+async function buildBrandedImage(proof){
+ try{
+  const brand=fs.existsSync(VOUCH_BRANDING_LOCAL_PATH)?await fs.promises.readFile(VOUCH_BRANDING_LOCAL_PATH):
+   VOUCH_BRANDING_IMAGE_URL?await downloadImage(VOUCH_BRANDING_IMAGE_URL):null;
+  if(!brand)throw new Error("Missing branding image");
+  return await composeVouchImage(await downloadImage(proof.url),brand);
+ }catch(error){
+  console.warn("[VOUCH IMAGE] Using original proof without divider:",error.message);
+  return null;
+ }
+}
+function buildVouchMessagePayload(data,sellerId,brandedImage){
+ return {
+  content:`<@${sellerId}>`,
+  embeds:[makeVouchEmbed(data,brandedImage)],
+  files:brandedImage?[new AttachmentBuilder(brandedImage,{name:"vouch-branded.webp"})]:[],
+  allowedMentions:{parse:[],users:[sellerId]}
+ };
+}
+function buildSellerDmPayload(data,messageUrl,brandedImage){
+ return {
+  content:`You received a new vouch in **${BRAND}**! ♡\n\n[View original vouch](${messageUrl})`,
+  embeds:[makeVouchEmbed(data,brandedImage)],
+  files:brandedImage?[new AttachmentBuilder(brandedImage,{name:"vouch-branded.webp"})]:[],
+  allowedMentions:{parse:[]}
+ };
+}
+
+function buildTicketReceipt(interaction,seller,data,messageUrl){
+ const typeName=getVouchTypeName(data.vouchType,data.transaction);
+ const where=interaction.channel?.isThread?.() ? `thread ${interaction.channel.name}` : `ticket ${interaction.channel?.name||"unknown"}`;
+ return `-# ${interaction.user.username} vouched ${seller.plainName} for ${where} • ${typeName} • [view vouch](${messageUrl})`;
+}
+
+async function sendTicketReceipt(interaction,seller,data,messageUrl){
+ const channel=interaction.channel;
+ if(!channel||!channel.isTextBased?.()||typeof channel.send!=="function"||Object.values(CHANNELS).includes(channel.id))return;
+ try{
+  await channel.send({content:buildTicketReceipt(interaction,seller,data,messageUrl),allowedMentions:{parse:[]}});
+ }catch(error){
+  console.warn("[VOUCH TICKET NOTE] Failed:",error?.message||error);
+ }
+}
+
 async function getDestinationChannel(interaction,sellerId,type){
  const channel=await interaction.guild.channels.fetch(getVouchChannelId(sellerId,type));
  if(!channel||!channel.isTextBased()||typeof channel.send!=="function")throw new Error("I couldn't access the correct vouch channel.");
@@ -132,6 +257,7 @@ async function getDestinationChannel(interaction,sellerId,type){
  if(!channel.permissionsFor(botMember)?.has([f.ViewChannel,f.SendMessages,f.EmbedLinks,f.AttachFiles]))throw new Error("The bot needs View Channel, Send Messages, Embed Links, and Attach Files permissions in the destination vouch channel.");
  return channel;
 }
+
 async function submitVouch(interaction){
  try{
   if(!interaction.inGuild())return replyPrivate(interaction,"You can only submit vouches inside the server.");
@@ -147,15 +273,30 @@ async function submitVouch(interaction){
   if(vouchType==="converter"){data.conversion=o.getString("conversion",true).trim();data.fee=o.getString("fee",true).trim();}
   if(vouchType==="middleman"){data.trade=o.getString("trade",true).trim();data.feedback=o.getString("feedback")?.trim()||null;}
   const seller=validateVouch(data),channel=await getDestinationChannel(interaction,sellerId,vouchType);
-  const message=await channel.send({embeds:[makeVouchEmbed(data)],allowedMentions:{parse:[]}});
+
+  const brandedImage=await buildBrandedImage(data.proof);
+  const message=await channel.send(buildVouchMessagePayload(data,sellerId,brandedImage));
   const typeName=getVouchTypeName(vouchType,data.transaction);
   console.log(`[VOUCH] ${typeName} posted: ${message.id} | Channel: ${channel.id} | Submitted by: ${interaction.user.id} | Recipient: ${sellerId}`);
-  return replyPrivate(interaction,`Your **${typeName}** vouch for ${seller.name} was submitted successfully! ♡\n\n**Sent to:** <#${channel.id}>`);
+
+  await sendTicketReceipt(interaction,seller,data,message.url);
+
+  await replyPrivate(interaction,`Your **${typeName}** vouch for ${seller.name} was submitted successfully! ♡\n\n**Sent to:** <#${channel.id}>`).catch(error=>console.warn("[VOUCH] Confirmation failed:",error));
+
+  try{
+   const recipient=await interaction.client.users.fetch(sellerId);
+   await recipient.send(buildSellerDmPayload(data,message.url,brandedImage));
+   console.log(`[VOUCH DM] Delivered | Recipient: ${sellerId} | Vouch: ${message.id}`);
+  }catch(error){
+   console.warn(`[VOUCH DM] Delivery failed | Recipient: ${sellerId} | Vouch: ${message.id} | Code: ${error?.code??"unknown"}`,error?.message);
+  }
+  return;
  }catch(error){
   console.error("[VOUCH] Submission failed:",error);
   return replyPrivate(interaction,`Your vouch could not be submitted.\n\n${safeText(error instanceof Error?error.message:"An unknown error occurred.",700)}`).catch(console.error);
  }
 }
+
 function setupVouch(client){
  if(client.__chuppysVouchLoaded)return;
  client.__chuppysVouchLoaded=true;
@@ -163,5 +304,6 @@ function setupVouch(client){
  client.on(Events.InteractionCreate,async interaction=>{if(interaction.isChatInputCommand()&&interaction.commandName==="vouch")await submitVouch(interaction);});
  console.log("[VOUCH] Chuppys Vouch System loaded. Market, Giveaway, Invite, Converter and Middleman enabled. Counters handled by index.js.");
 }
+
 module.exports=setupVouch;
 Object.assign(module.exports,{VOUCH_CHANNEL_IDS:CHANNELS,SELLERS,SPECIAL_HOSTS,VOUCH_TYPES,MARKET_TRANSACTIONS,getSeller,getVouchChannelId});
