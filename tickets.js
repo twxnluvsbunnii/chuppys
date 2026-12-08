@@ -115,7 +115,7 @@ function customerTicketPayload(payload) {
   const embeds = payload.embeds || [];
   if (!embeds.length) return payload;
   const imageEmbed = EmbedBuilder.from(embeds[embeds.length - 1]).setColor(0xF8E8D8);
-  let files = [...(payload.files || [])];
+  let files = [...(payload.files || [])].filter(file => file.name !== TICKET_BRAND_NAME);
   if (fs.existsSync(TICKET_BRAND_FILE)) {
     imageEmbed.setImage(`attachment://${TICKET_BRAND_NAME}`);
     files.push(new AttachmentBuilder(TICKET_BRAND_FILE, {name: TICKET_BRAND_NAME}));
@@ -2518,20 +2518,32 @@ function closedControls() {
     ];
 }
 
-// Update only bot-authored control messages; avoid re-uploading an existing footer.
+// When editing a message, Discord retains old attachments unless explicitly
+// told which IDs to keep. Keep only the attachment used by the embed, or
+// replace all old branding attachments with one new footer.
+function isTicketFooterAttachment(file) {
+  return /^(?:chuppys-ticket-footer|chuppys-footer|chuppys-vouch-brand|portfolio-footer)(?:[-_ ]\d+)?\.png$/i.test(file.name || "");
+}
 function refreshedControlPayload(message, components) {
   const payload = { components };
   if (!message.embeds.length) return payload;
-  const old = message.embeds[0];
-  const embed = EmbedBuilder.from(old);
-  if (old.thumbnail) embed.setThumbnail(null);
-  const title = (old.title || "").replace(/^<a?:chuppyhi:\d+>\s*/i, "");
-  if (title && title !== old.title) embed.setTitle(title);
-  if (old.image) {
-    // Preserve an image that already exists on the control message.
-    return { ...payload, embeds: [embed, ...message.embeds.slice(1)] };
+  const embeds = message.embeds.map(old => {
+    const embed = EmbedBuilder.from(old);
+    if (old.thumbnail) embed.setThumbnail(null);
+    const title = (old.title || "").replace(/^<a?:chuppyhi:\d+>\s*/i, "");
+    if (title && title !== old.title) embed.setTitle(title);
+    return embed;
+  });
+  const files = [...message.attachments.values()];
+  const otherFiles = files.filter(file => !isTicketFooterAttachment(file));
+  // Re-upload ONE footer and use attachment:// to bind it to the embed.
+  // Explicitly remove old footer attachments, preserving unrelated files.
+  // Reusing a resolved CDN image URL can display the file separately.
+  if (fs.existsSync(TICKET_BRAND_FILE) || /^https:\/\//i.test(TICKET_BRAND_URL)) {
+    return customerTicketPayload({ ...payload, embeds, attachments: otherFiles.map(file => ({id:file.id})) });
   }
-  return customerTicketPayload({ ...payload, embeds: [embed, ...message.embeds.slice(1)] });
+  // The branding asset is unavailable. Do not destroy existing attachments.
+  return { ...payload, embeds };
 }
 async function updateControls(channel, state) {
  if (!state.controlMessageId) return;
