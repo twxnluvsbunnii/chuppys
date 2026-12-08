@@ -258,8 +258,7 @@ const COUNT_NAMES = Object.freeze({
 // VOUCH SETTINGS
 // ============================================================
 
-const CHUPPY_TY_EMOJI =
-  "🤍";
+const CHUPPY_TY_EMOJI = "<:uppyty:1561094713153429746>";
 
 const AUTO_ROUTE_VOUCHES =
   process.env.AUTO_ROUTE_VOUCHES !== "false";
@@ -3419,23 +3418,62 @@ function buildMovedVouch(message) {
 }
 
 // ============================================================
-// VOUCH REACTIONS
+// VOUCH REACTION CLEANUP
 // ============================================================
 
+// Restore the original bear on vouches only. Keep panel styling unchanged.
 async function reactToVouch(message) {
-  if (!looksLikeVouch(message)) {
-    return;
-  }
-
+  if (!looksLikeVouch(message)) return;
   try {
     await message.react(CHUPPY_TY_EMOJI);
-
   } catch (error) {
-    console.error(
-      `[VOUCH REACTION] ${message.id}:`,
-      error.message
-    );
+    console.error(`[VOUCH REACTION] ${message.id}:`, error.message);
   }
+}
+
+// Staff can replace the bot's old white hearts with the original bear.
+const heartCleanupLocks = new Set();
+async function clearBotWhiteHearts(message) {
+  const guild = message.guild;
+  const reply = content => message.reply({ content, allowedMentions: NONE });
+  if (GUILD_ID && guild.id !== GUILD_ID) return;
+  if (!canBlacklist(message.member)) return reply("Only Owner, Admin and Mod can clear bot reactions.");
+  if (heartCleanupLocks.has(guild.id)) return reply("White-heart cleanup is already running.");
+  heartCleanupLocks.add(guild.id);
+  let removed = 0, restored = 0, scanned = 0, failed = 0;
+  try {
+    await reply("Replacing this bot's old white-heart reactions on vouches with the original bear.");
+    for (const id of new Set(VOUCH_SOURCE_CHANNEL_IDS)) {
+      try {
+        const channel = await guild.channels.fetch(id);
+        if (!channel?.messages?.fetch) { failed++; continue; }
+        let before;
+        while (true) {
+          const batch = await channel.messages.fetch({ limit: 100, cache: false, ...(before ? { before } : {}) });
+          if (!batch.size) break;
+          for (const post of batch.values()) {
+            scanned++;
+            for (const reaction of post.reactions.cache.values()) {
+              if (reaction.emoji.id || reaction.emoji.name !== String.fromCodePoint(0x1f90d) || !reaction.me) continue;
+              try {
+                if (looksLikeVouch(post)) {
+                  await post.react(CHUPPY_TY_EMOJI);
+                  restored++;
+                }
+                await reaction.users.remove(client.user.id);
+                removed++;
+              }
+              catch (error) { failed++; console.warn("[HEART CLEANUP]", post.id, error.message); }
+            }
+          }
+          const next = batch.last()?.id;
+          if (batch.size < 100 || !next || next === before) break;
+          before = next;
+        }
+      } catch (error) { failed++; console.warn("[HEART CLEANUP]", id, error.message); }
+    }
+    await reply(`White-heart cleanup finished. Bear reactions restored: ${restored}. White hearts removed: ${removed}. Messages checked: ${scanned}. Errors: ${failed}. Member reactions were left untouched.`);
+  } finally { heartCleanupLocks.delete(guild.id); }
 }
 
 // ============================================================
@@ -4882,6 +4920,7 @@ function makeHelpEmbeds(registered = []) {
     ["Giveaways", [",winner @user", "/giveaway start", "/giveaway end", "/giveaway reroll", "/giveaway cancel", "/giveaway list"]],
     ["Utilities", ["/timer create", "/timer list", "/timer cancel", "/calculator"]],
     ["Vouch Tutorial Commands", Object.keys(VOUCH_TUTORIAL_COMMANDS)],
+    ["Vouch Maintenance", [",clearvouchhearts"]],
     ["Vouch Reminder Commands", [",r @user r", ",r @user rmarket", ",r @user rinv", ",r @user rgive", ",r @user rconv", ",r @user rall"]],
     ["Moderation & verification", [",r @user b reason", ",r @user ub", ",r @user c", ",appealpanel", ",unblacklistpanel", ",vclose", ",vcancel"]],
     ["Self Role Commands", [...Object.keys(ROLE_COMMANDS), ",refreshroles", ",fixroles", "!ranked"]],
@@ -6846,6 +6885,8 @@ client.on(
           verifyCommand[1]
         );
       }
+
+      if (cmd === ",clearvouchhearts") return await clearBotWhiteHearts(message);
 
       // Refresh all role panels.
 
