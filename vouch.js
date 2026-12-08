@@ -8,7 +8,7 @@ const ledger = require("./vouch-ledger");
 const ticketAPI = () => require("./tickets");
 
 const BRAND = ".gg/chuppys";
-const WHITE = 0xffffff;
+const WHITE = 0xF8E8D8;
 const VOUCH_BEIGE = 0xF8E8D8; // matched from the uploaded Chuppys art
 const EPHEMERAL = MessageFlags.Ephemeral;
 const CLIENT_ROLE_ID = "1550373434301878282";
@@ -71,7 +71,7 @@ const vouchCommand=new SlashCommandBuilder().setName("vouch").setDescription("Su
   person(sub,"seller","Choose the seller you purchased from or cashed out with.",SELLERS);
   sub.addStringOption(o=>o.setName("transaction").setDescription("Choose Purchase or Cash Out.").setRequired(true).addChoices({name:"Purchase",value:"purchase"},{name:"Cash Out",value:"cashout"}));
   textOption(sub,"items","Type what you purchased or cashed out.");
-  return ratingProof(sub,"Rate your experience from 1 to 5.","Upload a screenshot of your purchase or cash out.").addStringOption(o=>o.setName("bill").setDescription("Choose the completed bill if this ticket contains multiple orders.").setAutocomplete(true));
+  return ratingProof(sub,"Rate your experience from 1 to 5.","Upload a screenshot of your purchase or cash out.").addStringOption(o=>o.setName("bill").setDescription("Optional: select a completed bill if this ticket has multiple orders.").setAutocomplete(true));
  })
  .addSubcommand(sub=>{
   sub.setName("giveaway").setDescription(`Vouch for a Giveaway reward.`);
@@ -105,14 +105,16 @@ function correctGuild(i){const id=process.env.DISCORD_GUILD_ID||process.env.GUIL
 async function marketTicket(i){
  const ticket=await ticketAPI().getVouchTicket(i.channel);
  if(!ticket||!['purchase','cashout'].includes(ticket.type)||ticket.status!=='open')throw Error("Submit your market vouch inside the original open purchase or cash-out ticket.");
- if(ticket.ownerId!==i.user.id)throw Error("Only the owner of this ticket can vouch for its bills.");
+ if(ticket.ownerId!==i.user.id)throw Error("Only the owner of this ticket can submit its market vouch.");
  return ticket;
 }
 async function autocompleteBill(i){
  try{
   if(!correctGuild(i))return i.respond([]);
   const t=await marketTicket(i), o=i.options;
-  const list=ledger.eligible(i.guildId,t.channelId,t.ownerId,o.getString('seller'),o.getString('transaction'));
+  const transaction=o.getString('transaction');
+  if(transaction&&transaction!==t.type)return i.respond([]);
+  const list=ledger.eligible(i.guildId,t.channelId,t.ownerId,o.getString('seller'),transaction||t.type);
   const query=String(o.getFocused()||'').toLowerCase();
   return i.respond(list.map(b=>({name:`${b.items} • $${b.total} • ${b.id.slice(-6)}`.slice(0,100),value:b.id})).filter(b=>(b.name+' '+b.value).toLowerCase().includes(query)).slice(0,25));
  }catch(e){return i.respond([]).catch(()=>{});}
@@ -132,10 +134,14 @@ async function checkVouches(i){
   if(channel&&ticket)void ticketAPI().refreshVouchTicketName(channel).catch(e=>console.warn('[VOUCH RENAME]',e.message));
   const lines=status.bills.map(b=>{
    const r=status.records.find(r=>r.billId===b.id);
-   return `Bill \`${b.id}\` • ${safeText(b.items,100)} • ${r?.status==='posted'?`[Vouched](${r.messageUrl})`:r?'Submission pending staff review':'Awaiting vouch'}`;
+   return `Bill \`${b.id}\` • ${safeText(b.items,100)} • ${r?.status==='posted'?`[Vouched](${r.messageUrl})`:r?'Submission pending staff review':status.manual?'Not individually linked to ticket vouch':'Awaiting vouch'}`;
   });
-  for(const r of status.records.filter(r=>!status.bills.some(b=>b.id===r.billId)))lines.push(`Archived bill \`${r.billId}\` • ${r.status==='posted'?`[Vouched](${r.messageUrl})`:'Pending review'}`);
-  return replyPrivate(i,`**Ticket vouch status** • \`${id}\`\n${status.posted.length}/${status.bills.length} saved completed bills vouched.\n${lines.join('\n').slice(0,1700)||'No completed bills found.'}`);
+  for(const r of status.records.filter(r=>!status.bills.some(b=>b.id===r.billId))){
+   const label=r.source==='ticket'||String(r.billId).startsWith('ticket:')?'Ticket vouch (not bill-verified)':`Archived bill \`${r.billId}\``;
+   lines.push(`${label} • <@${r.sellerId}> • ${r.status==='posted'?`[Vouched](${r.messageUrl})`:'Pending review'}`);
+  }
+  const summary=status.manual?(status.manual.status==='posted'?'Vouched directly in ticket; checkout not verified by this vouch.':'Ticket vouch pending staff review.'):`${status.bills.filter(b=>status.posted.some(r=>r.billId===b.id)).length}/${status.bills.length} saved completed bills vouched.`;
+  return replyPrivate(i,`**Ticket vouch status** • \`${id}\`\n${summary}\n${lines.join('\n').slice(0,1600)||'No saved vouches or completed bills found.'}`);
  }catch(e){return replyPrivate(i,`Unable to check: ${safeText(e.message,300)}`).catch(console.error);}
 }
 async function registerVouch(client){
@@ -281,7 +287,7 @@ async function sendTicketReceipt(interaction,seller,data,messageUrl,record){
  const channel=interaction.channel;
  if(!channel||!record||channel.id!==record.ticketId)return null;
  try{
-  const note=await channel.send({content:`-# <@${record.buyerId}> vouched for <@${record.sellerId}> for this transaction. • Bill ${record.billId} • [view vouch](${messageUrl})`,allowedMentions:{parse:[]}});
+  const note=await channel.send({content:`-# <@${record.buyerId}> vouched for <@${record.sellerId}> for this transaction. • ${record.source==='ticket'?'Ticket vouch':`Bill ${record.billId}`} • [view vouch](${messageUrl})`,allowedMentions:{parse:[]}});
   return note.id;
  }catch(error){console.warn("[VOUCH TICKET NOTE] Failed:",error?.message||error);return null;}
 }
@@ -315,9 +321,9 @@ async function submitVouch(interaction){
   let ticket=null,bill=null;
   if(vouchType==='market'){
    ticket=await marketTicket(interaction);
-   bill=ledger.select(interaction.guildId,ticket.channelId,ticket.ownerId,sellerId,data.transaction,o.getString('bill'));
-   if(ticket.type!==data.transaction)throw Error("The selected transaction type does not match this ticket.");
-   data.items=String(bill.items || data.items);
+   if(ticket.type!==data.transaction)throw Error("The selected transaction type does not match this ticket. Choose Purchase for a purchase ticket or Cash Out for a cash-out ticket.");
+   bill=ledger.select(interaction.guildId,ticket.channelId,ticket.ownerId,sellerId,data.transaction,o.getString('bill'),data.items);
+   if(bill.source==='bill')data.items=String(bill.items || data.items);
   }
   const brandedImage=await buildBrandedImage(data.proof);
   if(ticket){
