@@ -3,14 +3,14 @@
 const { SlashCommandBuilder, EmbedBuilder, MessageFlags, PermissionsBitField, Events, AttachmentBuilder } = require("discord.js");
 const fs = require("node:fs");
 const path = require("node:path");
-const sharp = require("sharp");
+
+const ledger = require("./vouch-ledger");
+const ticketAPI = () => require("./tickets");
 
 const BRAND = ".gg/chuppys";
 const WHITE = 0xffffff;
 const VOUCH_BEIGE = 0xF8E8D8; // matched from the uploaded Chuppys art
 const EPHEMERAL = MessageFlags.Ephemeral;
-const CATEGORY_EMOJI = "<:zymochadance:1565501941675462719>";
-const BEAR_THUMBNAIL_URL = "https://cdn.discordapp.com/emojis/1561197586554036318.png?size=128&quality=lossless";
 const CLIENT_ROLE_ID = "1550373434301878282";
 
 // Put the image file in the same folder as vouch.js with this exact name,
@@ -67,37 +67,77 @@ function ratingProof(sub,ratingDescription,proofDescription){return sub.addInteg
 
 const vouchCommand=new SlashCommandBuilder().setName("vouch").setDescription("Submit a Chuppys Market, Giveaway, Invite, Converter, or Middleman vouch.")
  .addSubcommand(sub=>{
-  sub.setName("market").setDescription(`${CATEGORY_EMOJI} Market Purchase or Cash Out vouch.`);
+  sub.setName("market").setDescription(`Market Purchase or Cash Out vouch.`);
   person(sub,"seller","Choose the seller you purchased from or cashed out with.",SELLERS);
   sub.addStringOption(o=>o.setName("transaction").setDescription("Choose Purchase or Cash Out.").setRequired(true).addChoices({name:"Purchase",value:"purchase"},{name:"Cash Out",value:"cashout"}));
   textOption(sub,"items","Type what you purchased or cashed out.");
-  return ratingProof(sub,"Rate your experience from 1 to 5.","Upload a screenshot of your purchase or cash out.");
+  return ratingProof(sub,"Rate your experience from 1 to 5.","Upload a screenshot of your purchase or cash out.").addStringOption(o=>o.setName("bill").setDescription("Choose the completed bill if this ticket contains multiple orders.").setAutocomplete(true));
  })
  .addSubcommand(sub=>{
-  sub.setName("giveaway").setDescription(`${CATEGORY_EMOJI} Vouch for a Giveaway reward.`);
+  sub.setName("giveaway").setDescription(`Vouch for a Giveaway reward.`);
   person(sub,"host","Choose your giveaway host.",SELLERS);
   return ratingProof(sub,"Rate your giveaway experience from 1 to 5.","Upload proof that you received your giveaway.");
  })
  .addSubcommand(sub=>{
-  sub.setName("invite").setDescription(`${CATEGORY_EMOJI} Vouch for an Invite Challenge reward.`);
+  sub.setName("invite").setDescription(`Vouch for an Invite Challenge reward.`);
   person(sub,"host","Choose minitwxn or twxn.",SPECIAL_HOSTS);
   return ratingProof(sub,"Rate your Invite Challenge experience from 1 to 5.","Upload proof of your Invite Challenge reward.");
  })
  .addSubcommand(sub=>{
-  sub.setName("converter").setDescription(`${CATEGORY_EMOJI} Vouch for Converter Fees.`);
+  sub.setName("converter").setDescription(`Vouch for Converter Fees.`);
   person(sub,"converter","Choose minitwxn or twxn as your converter.",SPECIAL_HOSTS);
   textOption(sub,"conversion","What money or payment method did you convert?");
   textOption(sub,"fee","How much was the converter fee? Example: $2",100);
   return ratingProof(sub,"Rate your conversion experience from 1 to 5.","Upload a screenshot proving the conversion.");
  })
  .addSubcommand(sub=>{
-  sub.setName("middleman").setDescription(`${CATEGORY_EMOJI} Vouch for a completed Middleman trade.`);
+  sub.setName("middleman").setDescription(`Vouch for a completed Middleman trade.`);
   person(sub,"middleman","Choose minitwxn or twxn as your middleman.",SPECIAL_HOSTS);
   textOption(sub,"trade","What was traded?");
   ratingProof(sub,"Rate your middleman experience from 1 to 5.","Upload a screenshot of your completed trade.");
   return textOption(sub,"feedback","Optional feedback about your experience.",500,false);
  });
 
+const checkCommand=new SlashCommandBuilder().setName("vouchcheck").setDescription("Check saved market vouches for a ticket (staff only).")
+ .addStringOption(o=>o.setName("ticket_id").setDescription("Optional original ticket channel ID, including deleted tickets."));
+const STAFF_ROLES=["1530988662970650865","1531800870444994641","1531800784700706887","1563003884656398406"];
+function correctGuild(i){const id=process.env.DISCORD_GUILD_ID||process.env.GUILD_ID;return !!id&&i.guildId===id;}
+async function marketTicket(i){
+ const ticket=await ticketAPI().getVouchTicket(i.channel);
+ if(!ticket||!['purchase','cashout'].includes(ticket.type)||ticket.status!=='open')throw Error("Submit your market vouch inside the original open purchase or cash-out ticket.");
+ if(ticket.ownerId!==i.user.id)throw Error("Only the owner of this ticket can vouch for its bills.");
+ return ticket;
+}
+async function autocompleteBill(i){
+ try{
+  if(!correctGuild(i))return i.respond([]);
+  const t=await marketTicket(i), o=i.options;
+  const list=ledger.eligible(i.guildId,t.channelId,t.ownerId,o.getString('seller'),o.getString('transaction'));
+  const query=String(o.getFocused()||'').toLowerCase();
+  return i.respond(list.map(b=>({name:`${b.items} • $${b.total} • ${b.id.slice(-6)}`.slice(0,100),value:b.id})).filter(b=>(b.name+' '+b.value).toLowerCase().includes(query)).slice(0,25));
+ }catch(e){return i.respond([]).catch(()=>{});}
+}
+async function checkVouches(i){
+ try{
+  if(!correctGuild(i))return replyPrivate(i,"Not available here.");
+  await i.deferReply({flags:EPHEMERAL});
+  const m=await i.guild.members.fetch({user:i.user.id,force:true});
+  if(m.id!==i.guild.ownerId&&!m.permissions.has(PermissionsBitField.Flags.Administrator)&&!STAFF_ROLES.some(r=>m.roles.cache.has(r)))return replyPrivate(i,"Only staff can check ticket vouches.");
+  const id=i.options.getString('ticket_id')||i.channelId;
+  if(!/^\d{17,20}$/.test(id))return replyPrivate(i,"Enter a valid ticket channel ID.");
+  const status=ledger.ticketStatus(i.guildId,id);
+  const channel=await i.guild.channels.fetch(id).catch(()=>null);
+  const ticket=channel?await ticketAPI().getVouchTicket(channel):null;
+  if(!ticket&&!status.records.length)return replyPrivate(i,"No verified ticket or saved vouch record found.");
+  if(channel&&ticket)void ticketAPI().refreshVouchTicketName(channel).catch(e=>console.warn('[VOUCH RENAME]',e.message));
+  const lines=status.bills.map(b=>{
+   const r=status.records.find(r=>r.billId===b.id);
+   return `Bill \`${b.id}\` • ${safeText(b.items,100)} • ${r?.status==='posted'?`[Vouched](${r.messageUrl})`:r?'Submission pending staff review':'Awaiting vouch'}`;
+  });
+  for(const r of status.records.filter(r=>!status.bills.some(b=>b.id===r.billId)))lines.push(`Archived bill \`${r.billId}\` • ${r.status==='posted'?`[Vouched](${r.messageUrl})`:'Pending review'}`);
+  return replyPrivate(i,`**Ticket vouch status** • \`${id}\`\n${status.posted.length}/${status.bills.length} saved completed bills vouched.\n${lines.join('\n').slice(0,1700)||'No completed bills found.'}`);
+ }catch(e){return replyPrivate(i,`Unable to check: ${safeText(e.message,300)}`).catch(console.error);}
+}
 async function registerVouch(client){
  try{
   const guildId=process.env.DISCORD_GUILD_ID||process.env.GUILD_ID;
@@ -106,7 +146,10 @@ async function registerVouch(client){
   const existing=commands.find(c=>c.name==="vouch");
   if(existing)await guild.commands.edit(existing.id,vouchCommand.toJSON());
   else await guild.commands.create(vouchCommand.toJSON());
-  console.log("[VOUCH] All five categories registered.");
+  const existingCheck=commands.find(c=>c.name==="vouchcheck");
+  if(existingCheck)await guild.commands.edit(existingCheck.id,checkCommand.toJSON());
+  else await guild.commands.create(checkCommand.toJSON());
+  console.log("[VOUCH] All five categories and vouchcheck registered.");
  }catch(error){console.error("[VOUCH] Registration failed:",error);}
 }
 
@@ -169,7 +212,7 @@ function makeVouchEmbed({sellerId,userId,rating,proof,vouchType,transaction,item
 **proof:** 📎 ${safeText(proof.name||"Vouch proof",200)}
 
 *thank you for vouching! shop again ♡*`;
- const embed=new EmbedBuilder().setColor(VOUCH_BEIGE).setTitle("NEW VOUCH").setDescription(description).setThumbnail(BEAR_THUMBNAIL_URL).setTimestamp();
+ const embed=new EmbedBuilder().setColor(VOUCH_BEIGE).setTitle("NEW VOUCH").setDescription(description).setTimestamp();
  return embed.setImage(brandedImage ? "attachment://vouch-branded.webp" : proof.url);
 }
 
@@ -193,23 +236,24 @@ async function downloadImage(url){
  return Buffer.concat(chunks);
 }
 async function composeVouchImage(proofBuffer,brandBuffer){
+ const sharp = require("sharp");
  const width=1200,gap=14;
  const proof=await sharp(proofBuffer,{limitInputPixels:40000000}).rotate()
   .resize({width,height:1500,fit:"inside",withoutEnlargement:true})
   .ensureAlpha().png().toBuffer({resolveWithObject:true});
  const brand=await sharp(brandBuffer,{limitInputPixels:40000000})
-  .trim().resize({width}).ensureAlpha().png().toBuffer({resolveWithObject:true});
+  .trim().resize({width,height:450,fit:"inside"}).ensureAlpha().png().toBuffer({resolveWithObject:true});
  return sharp({create:{width,height:proof.info.height+gap+brand.info.height,channels:4,background:{r:0,g:0,b:0,alpha:0}}})
   .composite([
    {input:proof.data,left:Math.floor((width-proof.info.width)/2),top:0},
-   {input:brand.data,left:0,top:proof.info.height+gap}
+   {input:brand.data,left:Math.floor((width-brand.info.width)/2),top:proof.info.height+gap}
   ]).webp({quality:94,alphaQuality:100}).toBuffer();
 }
 async function buildBrandedImage(proof){
  try{
   const brand=fs.existsSync(VOUCH_BRANDING_LOCAL_PATH)?await fs.promises.readFile(VOUCH_BRANDING_LOCAL_PATH):
    VOUCH_BRANDING_IMAGE_URL?await downloadImage(VOUCH_BRANDING_IMAGE_URL):null;
-  if(!brand)throw new Error("Missing branding image");
+  if(!brand)throw new Error("Missing chuppys-footer.png or VOUCH_BRANDING_IMAGE_URL");
   return await composeVouchImage(await downloadImage(proof.url),brand);
  }catch(error){
   console.warn("[VOUCH IMAGE] Using original proof without divider:",error.message);
@@ -233,20 +277,13 @@ function buildSellerDmPayload(data,messageUrl,brandedImage){
  };
 }
 
-function buildTicketReceipt(interaction,seller,data,messageUrl){
- const typeName=getVouchTypeName(data.vouchType,data.transaction);
- const where=interaction.channel?.isThread?.() ? `thread ${interaction.channel.name}` : `ticket ${interaction.channel?.name||"unknown"}`;
- return `-# ${interaction.user.username} vouched ${seller.plainName} for ${where} • ${typeName} • [view vouch](${messageUrl})`;
-}
-
-async function sendTicketReceipt(interaction,seller,data,messageUrl){
+async function sendTicketReceipt(interaction,seller,data,messageUrl,record){
  const channel=interaction.channel;
- if(!channel||!channel.isTextBased?.()||typeof channel.send!=="function"||Object.values(CHANNELS).includes(channel.id))return;
+ if(!channel||!record||channel.id!==record.ticketId)return null;
  try{
-  await channel.send({content:buildTicketReceipt(interaction,seller,data,messageUrl),allowedMentions:{parse:[]}});
- }catch(error){
-  console.warn("[VOUCH TICKET NOTE] Failed:",error?.message||error);
- }
+  const note=await channel.send({content:`-# <@${record.buyerId}> vouched for <@${record.sellerId}> for this transaction. • Bill ${record.billId} • [view vouch](${messageUrl})`,allowedMentions:{parse:[]}});
+  return note.id;
+ }catch(error){console.warn("[VOUCH TICKET NOTE] Failed:",error?.message||error);return null;}
 }
 
 async function getDestinationChannel(interaction,sellerId,type){
@@ -259,8 +296,9 @@ async function getDestinationChannel(interaction,sellerId,type){
 }
 
 async function submitVouch(interaction){
+ let record=null, posted=null;
  try{
-  if(!interaction.inGuild())return replyPrivate(interaction,"You can only submit vouches inside the server.");
+  if(!interaction.inGuild()||!correctGuild(interaction))return replyPrivate(interaction,"You can only submit vouches inside the configured main server.");
   await interaction.deferReply({flags:EPHEMERAL});
   const member=await interaction.guild.members.fetch({user:interaction.user.id,force:true});
   if(!member)throw new Error("I couldn't verify your server membership.");
@@ -274,12 +312,35 @@ async function submitVouch(interaction){
   if(vouchType==="middleman"){data.trade=o.getString("trade",true).trim();data.feedback=o.getString("feedback")?.trim()||null;}
   const seller=validateVouch(data),channel=await getDestinationChannel(interaction,sellerId,vouchType);
 
+  let ticket=null,bill=null;
+  if(vouchType==='market'){
+   ticket=await marketTicket(interaction);
+   bill=ledger.select(interaction.guildId,ticket.channelId,ticket.ownerId,sellerId,data.transaction,o.getString('bill'));
+   if(ticket.type!==data.transaction)throw Error("The selected transaction type does not match this ticket.");
+   data.items=String(bill.items || data.items);
+  }
   const brandedImage=await buildBrandedImage(data.proof);
-  const message=await channel.send(buildVouchMessagePayload(data,sellerId,brandedImage));
+  if(ticket){
+   ticket=await marketTicket(interaction);
+   record=ledger.reserve(interaction.guildId,ticket,bill,interaction.id,channel.id,data.rating);
+  }
+  const message=await channel.send({...buildVouchMessagePayload(data,sellerId,brandedImage),nonce:interaction.id,enforceNonce:true});
+  posted=message;
+  if(record)record=ledger.update(record,{status:'posted',messageId:message.id,messageUrl:message.url,postedAt:new Date().toISOString()});
   const typeName=getVouchTypeName(vouchType,data.transaction);
   console.log(`[VOUCH] ${typeName} posted: ${message.id} | Channel: ${channel.id} | Submitted by: ${interaction.user.id} | Recipient: ${sellerId}`);
 
-  await sendTicketReceipt(interaction,seller,data,message.url);
+  if(record){
+   const receiptId=await sendTicketReceipt(interaction,seller,data,message.url,record);
+   if(receiptId)try{record=ledger.update(record,{receiptId});}catch(e){console.warn('[VOUCH RECEIPT SAVE]',e.message);}
+   // Do not block DM delivery on Discord channel rename rate limits.
+   void ticketAPI().refreshVouchTicketName(interaction.channel).catch(e=>console.warn('[VOUCH RENAME]',e.message));
+  }else if(vouchType==='giveaway'){
+   // Keep giveaway receipts separate; never mark a market bill as vouched.
+   try{const rewardTicket=await ticketAPI().getVouchTicket(interaction.channel);
+    if(rewardTicket?.type==='giveaway'&&rewardTicket.status==='open'&&rewardTicket.ownerId===interaction.user.id)await interaction.channel.send({content:`-# <@${interaction.user.id}> vouched for <@${sellerId}> for this giveaway. • [view vouch](${message.url})`,allowedMentions:{parse:[]}});
+   }catch(e){console.warn('[GIVEAWAY VOUCH NOTE]',e.message);}
+  }
 
   await replyPrivate(interaction,`Your **${typeName}** vouch for ${seller.name} was submitted successfully! ♡\n\n**Sent to:** <#${channel.id}>`).catch(error=>console.warn("[VOUCH] Confirmation failed:",error));
 
@@ -293,6 +354,7 @@ async function submitVouch(interaction){
   return;
  }catch(error){
   console.error("[VOUCH] Submission failed:",error);
+  if(posted||record)return replyPrivate(interaction,posted?`Your vouch was posted (${posted.url}), but follow-up processing failed. Do not submit again; contact staff.`:"Submission reserved but delivery could not be confirmed. Do not submit again; contact staff.").catch(console.error);
   return replyPrivate(interaction,`Your vouch could not be submitted.\n\n${safeText(error instanceof Error?error.message:"An unknown error occurred.",700)}`).catch(console.error);
  }
 }
@@ -301,7 +363,12 @@ function setupVouch(client){
  if(client.__chuppysVouchLoaded)return;
  client.__chuppysVouchLoaded=true;
  if(client.isReady())void registerVouch(client);else client.once(Events.ClientReady,()=>registerVouch(client));
- client.on(Events.InteractionCreate,async interaction=>{if(interaction.isChatInputCommand()&&interaction.commandName==="vouch")await submitVouch(interaction);});
+ client.on(Events.InteractionCreate,async interaction=>{
+  if(interaction.isAutocomplete()&&interaction.commandName==='vouch')return autocompleteBill(interaction);
+  if(!interaction.isChatInputCommand())return;
+  if(interaction.commandName==='vouch')return submitVouch(interaction);
+  if(interaction.commandName==='vouchcheck')return checkVouches(interaction);
+ });
  console.log("[VOUCH] Chuppys Vouch System loaded. Market, Giveaway, Invite, Converter and Middleman enabled. Counters handled by index.js.");
 }
 
