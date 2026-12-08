@@ -129,7 +129,7 @@ function customerTicketPayload(payload) {
   return {...payload, embeds: [...embeds.slice(0,-1), imageEmbed], ...(files.length ? {files} : {})};
 }
 
-const WHITE = 0xffffff;
+const WHITE = 0xF8E8D8;
 const PREFIX = ",";
 const EPHEMERAL = MessageFlags.Ephemeral;
 const NONE = { parse: [] };
@@ -2487,14 +2487,14 @@ function controls(state) {
           state.claimedBy
            ? "Claimed"
            : "Claim",
-          ButtonStyle.Primary,
+          ButtonStyle.Secondary,
           Boolean(state.claimedBy)
        ),
 
              ticketButton(
                "close",
                "Close",
-               ButtonStyle.Danger
+               ButtonStyle.Secondary
              )
          )
     ];
@@ -2506,13 +2506,13 @@ function closedControls() {
     ticketButton(
       "reopen",
       "Reopen",
-                  ButtonStyle.Success
+                  ButtonStyle.Secondary
              ),
 
              ticketButton(
                "delete",
                "Delete",
-               ButtonStyle.Danger
+               ButtonStyle.Secondary
              )
          )
     ];
@@ -2528,7 +2528,7 @@ function refreshedControlPayload(message, components) {
   const payload = { components };
   if (!message.embeds.length) return payload;
   const embeds = message.embeds.map(old => {
-    const embed = EmbedBuilder.from(old);
+    const embed = EmbedBuilder.from(old).setColor(WHITE);
     if (old.thumbnail) embed.setThumbnail(null);
     const title = (old.title || "").replace(/^<a?:chuppyhi:\d+>\s*/i, "");
     if (title && title !== old.title) embed.setTitle(title);
@@ -8239,4 +8239,28 @@ module.exports.refreshVouchTicketName = async function(channel) {
   if (!entry || entry.state.deleted) return;
   scheduleRename(channel);
   await renameJobs.get(channel.id);
+};
+
+// Styling-only refresh of open ticket control messages. No state writes, pings,
+// replacement messages, archives, or vouch ledger modifications.
+module.exports.refreshStyling = async function(guild) {
+  if (!guild || !correctGuild(guild.id)) throw new Error("Wrong guild");
+  await init(guild);
+  const summary = {updated:0,skipped:0,failed:0};
+  for (const [id, initial] of [...tickets.entries()]) {
+    if (initial.state.deleted || initial.state.status !== "open") continue;
+    try {
+      await queuedTicket(id, async () => {
+        const state = tickets.get(id)?.state;
+        if (!state || state.deleted || state.status !== "open" || !state.controlMessageId || deletingTickets.has(id)) {summary.skipped++;return;}
+        const channel = await guild.channels.fetch(id).catch(() => null);
+        if (!channel?.messages || channel.guild.id !== guild.id) {summary.skipped++;return;}
+        const message = await channel.messages.fetch({message:state.controlMessageId,force:true,cache:false});
+        if (message.author.id !== guild.client.user.id) {summary.skipped++;return;}
+        await message.edit({...refreshedControlPayload(message, controls(state)),allowedMentions:NONE});
+        summary.updated++;
+      });
+    } catch(error) {summary.failed++;console.warn("[TICKET THEME]",id,error.message);}
+  }
+  return summary;
 };
