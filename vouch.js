@@ -89,6 +89,166 @@ const vouchCommand=new SlashCommandBuilder().setName("vouch").setDescription("Su
   return textOption(sub,"feedback","Optional feedback about your experience.",500,false);
  });
 
+// Staff-only migration. Edits existing bot posts instead of reposting them.
+const refreshCommand=new SlashCommandBuilder().setName('refreshvouches')
+ .setDescription('Refresh vouch colors, seller mentions and remove old bunny banners')
+ .setDefaultMemberPermissions(PermissionsBitField.Flags.ManageGuild)
+ .addChannelOption(o=>o.setName('channel').setDescription('Optional: refresh just one vouch channel'))
+ .addStringOption(o=>o.setName('before').setDescription('Optional: resume before a message ID (requires channel)'));
+let refreshing=false;
+const legacyFooterNames=new Set(['chuppys-footer.png','chuppys-vouch-brand.png','chuppys-vouch-brand-trimmed.png','portfolio-footer.png']);
+const imageName=url=>{try{return decodeURIComponent(new URL(url).pathname.split('/').pop());}catch{return String(url||'').replace('attachment://','');}};
+async function fetchOldImage(url){
+ const u=new URL(url);
+ if(u.protocol!=='https:'||!['cdn.discordapp.com','media.discordapp.net'].includes(u.hostname))throw Error('Unexpected proof URL');
+ const r=await fetch(u,{signal:AbortSignal.timeout(15000)});
+ if(!r.ok||!r.body)throw Error('Proof download failed');
+ let size=0;const chunks=[];const reader=r.body.getReader();
+ try{while(true){const {done,value}=await reader.read();if(done)break;size+=value.length;if(size>20*1024*1024)throw Error('Image exceeds size limit');chunks.push(Buffer.from(value));}}
+ finally{await reader.cancel().catch(()=>{});}
+ return Buffer.concat(chunks);
+}
+async function cropOldProof(buffer,footerPath){
+ const sharp=require('sharp');
+ const {data:brand,info:b}=await sharp(footerPath,{limitInputPixels:40000000}).trim().resize({width:1200}).ensureAlpha().raw().toBuffer({resolveWithObject:true});
+ const {data:raw,info:r}=await sharp(buffer,{limitInputPixels:40000000}).ensureAlpha().raw().toBuffer({resolveWithObject:true});
+ const top=r.height-b.height-14;
+ if(r.width!==1200||b.width!==1200||top<1||top>1500||r.channels!==4||b.channels!==4)throw Error('Unexpected combined proof dimensions');
+ // The old composer inserted a 14px fully transparent gap before the bunny image.
+ for(let y=top+2;y<top+12;y++)for(let x=0;x<1200;x++)if(raw[(y*1200+x)*4+3]>8)throw Error('No matching divider gap');
+ // Verify the actual graphic against the shared file, allowing WebP compression.
+ let diff=0,n=0,alphaDiff=0;
+ for(let y=0;y<b.height;y+=3)for(let x=0;x<1200;x+=3){
+  const i=(y*1200+x)*4,j=((top+14+y)*1200+x)*4;
+  alphaDiff+=Math.abs(brand[i+3]-raw[j+3]);n++;
+  if(brand[i+3]>220&&raw[j+3]>220)diff+=Math.abs(brand[i]-raw[j])+Math.abs(brand[i+1]-raw[j+1])+Math.abs(brand[i+2]-raw[j+2]);
+ }
+ if(!n||alphaDiff/n>9||diff/n>24)throw Error('Banner does not match the supplied graphic');
+ // Remove only the confirmed bottom banner and gap. Preserve proof area exactly.
+ return sharp(buffer).extract({left:0,top:0,width:1200,height:top}).png().toBuffer();
+}
+// Read the recipient from the labelled seller/host/converter/middleman field,
+// never from the buyer, proof, feedback, or a random mention in the message.
+function findVouchRecipient(embed){
+ const ids=new Set();
+ const labels=/^(?:seller|host|converter|middle\s*man|giveaway host|vouched for|sold by)$/i;
+ for(const line of String(embed.description||'').split(/\r?\n/)){
+  const plain=line.replace(/\*\*/g,'').replace(/^\s*[-•]\s*/,'').trim();
+  const match=plain.match(/^([^:]+):\s*<@!?(\d{17,20})>\s*$/);
+  if(match&&labels.test(match[1].trim()))ids.add(match[2]);
+ }
+ for(const field of embed.fields||[]){
+  const match=String(field.value||'').trim().match(/^<@!?(\d{17,20})>$/);
+  if(match&&labels.test(String(field.name||'').replace(/\*/g,'').replace(/:\s*$/,'').trim()))ids.add(match[1]);
+ }
+ return ids.size===1?[...ids][0]:null;
+}
+function isVouchTitle(title){
+ return /^(?:new vouch|(?:market|purchase|cash[ -]?out|giveaway|invite(?: challenge)?|converter|middle\s*man) vouch)$/i.test(String(title||'').trim());
+}
+async function refreshOneVouch(message,footerPath){
+ if(message.author?.id!==message.client.user.id)return {changed:false,issues:[]};
+ const original=message.embeds.find(e=>isVouchTitle(e.title));
+ if(!original)return {changed:false,issues:[]};
+ const issues=[];
+ const sellerId=findVouchRecipient(original);
+ const mention=sellerId?`<@${sellerId}>`:null;
+ const content=message.content||'';
+ // Preserve existing text. Never replace an ambiguous or conflicting mention.
+ let newContent=content;
+ if(!mention)issues.push('Seller could not be identified safely');
+ else if(!new RegExp(`<@!?${sellerId}>`).test(content)){
+  if(/<@!?\d{17,20}>/.test(content))issues.push('Existing mention conflicts with labelled seller; left unchanged');
+  else if((mention+(content?'\n'+content:'')).length<=2000)newContent=mention+(content?'\n'+content:'');
+  else issues.push('Message text too long to add mention');
+ }
+ const name=imageName(original.image?.url);
+ const keep=[...message.attachments.values()];
+ const combined=keep.find(a=>a.name==='vouch-branded.webp'&&name===a.name);
+ const oldDivider=message.embeds.filter(e=>e!==original&&!e.title&&!e.description&&!e.fields?.length&&legacyFooterNames.has(imageName(e.image?.url)));
+ const remove=new Set(),files=[];
+ let replaceImage=null;
+ if(combined||name==='vouch-branded.webp'){
+  try{
+   if(!footerPath)throw Error('Missing shared footer PNG');
+   const proof=await cropOldProof(await fetchOldImage(combined?.url||original.image.url),footerPath);
+   if(proof.length>8*1024*1024)throw Error('Cropped proof exceeds safe upload size');
+   files.push({attachment:proof,name:'vouch-proof-clean.png'});
+   if(combined)remove.add(combined.id);
+   replaceImage='attachment://vouch-proof-clean.png';
+  }catch(e){issues.push('Merged footer retained: '+e.message);}
+ }else if(legacyFooterNames.has(name)){
+  const candidates=keep.filter(a=>!legacyFooterNames.has(a.name)&&(/^image\//i.test(a.contentType||'')||/\.(png|jpe?g|gif|webp)$/i.test(a.name||'')));
+  if(candidates.length===1)replaceImage='attachment://'+candidates[0].name;
+  else issues.push('Footer image retained: original proof could not be identified');
+ }
+ const remaining=message.embeds.filter(e=>!oldDivider.includes(e));
+ // Only discard known branding files if no remaining embed still needs them.
+ for(const a of keep){
+  if(!legacyFooterNames.has(a.name))continue;
+  const inUse=remaining.some(e=>[e===original&&replaceImage?replaceImage:e.image?.url,e.thumbnail?.url,e.footer?.iconURL,e.author?.iconURL].some(url=>imageName(url)===a.name));
+  if(!inUse)remove.add(a.id);
+ }
+ let changed=newContent!==content||oldDivider.length>0||remove.size>0||!!replaceImage||original.color!==VOUCH_BEIGE;
+ const embeds=remaining.map(e=>{
+  const json=e.toJSON();
+  if(e===original){
+   json.color=VOUCH_BEIGE;
+   if(replaceImage)json.image={url:replaceImage};
+   // Remove the plain brand footer, but keep routing/deduplication markers.
+   if(json.footer&&String(json.footer.text||'').trim()===BRAND){delete json.footer;changed=true;}
+  }
+  return new EmbedBuilder(json);
+ });
+ if(changed){
+  const payload={embeds,allowedMentions:{parse:[],users:sellerId?[sellerId]:[],repliedUser:false}};
+  if(newContent!==content)payload.content=newContent;
+  if(remove.size||files.length){payload.attachments=keep.filter(a=>!remove.has(a.id)).map(a=>({id:a.id}));payload.files=files;}
+  await message.edit(payload);
+ }
+ return {changed,issues};
+}
+async function refreshVouches(i){
+ if(!i.inGuild()||!i.memberPermissions?.has(PermissionsBitField.Flags.ManageGuild))return replyPrivate(i,'Only staff with Manage Server can refresh vouches.');
+ if(refreshing)return replyPrivate(i,'A vouch refresh is already running.');
+ const chosen=i.options.getChannel('channel'),resume=i.options.getString('before');
+ if(chosen&&!Object.values(CHANNELS).includes(chosen.id))return replyPrivate(i,'Select one of the configured vouch channels.');
+ if(resume&&(!chosen||!/^\d{17,20}$/.test(resume)))return replyPrivate(i,'To resume, select a vouch channel and enter a valid message ID.');
+ const fs=require('node:fs'),path=require('node:path');
+ const footerPath=['chuppys-footer.png','chuppys-vouch-brand.png','portfolio-footer.png'].map(n=>path.join(__dirname,n)).find(p=>fs.existsSync(p));
+ refreshing=true;
+ let updated=0,skipped=0,failed=0,review=0;const errors=[];
+ const deadline=Date.now()+9*60*1000;
+ try{
+  await i.deferReply({flags:EPHEMERAL});
+  for(const id of chosen?[chosen.id]:Object.values(CHANNELS)){
+   let before=resume||undefined;
+   try{
+    const channel=await i.guild.channels.fetch(id);
+    if(!channel?.messages)throw Error('Channel unavailable');
+    while(true){
+     const page=await channel.messages.fetch({limit:100,...(before?{before}:{})});
+     if(!page.size)break;
+     const ordered=[...page.values()].sort((a,b)=>BigInt(a.id)>BigInt(b.id)?-1:1);
+     for(const message of ordered){
+      if(Date.now()>deadline){return await i.editReply(`Updated ${updated} | unchanged ${skipped} | needs review ${review} | failed ${failed}. Time limit reached in <#${id}>. Resume using /refreshvouches with channel and before: ${before||"(leave blank)"}. Other channels may still need refreshing.`);}
+      try{
+       const result=await refreshOneVouch(message,footerPath);
+       if(result.changed)updated++;else skipped++;
+       if(result.issues.length){review++;console.warn('[VOUCH REFRESH REVIEW]',message.id,result.issues.join('; '));if(errors.length<3)errors.push(`${message.url} — ${safeText(result.issues.join('; '),200)}`);}
+      }
+      catch(e){failed++;console.warn('[VOUCH REFRESH]',message.id,e.message);if(errors.length<3)errors.push(`${message.url} — ${safeText(e.message,120)}`);}
+      before=message.id;
+     }
+     if(page.size<100)break;
+    }
+   }catch(e){failed++;console.warn('[VOUCH REFRESH CHANNEL]',id,e.message);if(errors.length<3)errors.push(`<#${id}> — ${safeText(e.message,120)}`);}
+  }
+  return await i.editReply({content:`Vouch refresh finished.\n**Updated:** ${updated}\n**Unchanged:** ${skipped}\n**Needs review (proof or seller):** ${review}\n**Failed:** ${failed}${errors.length?'\n'+errors.join('\n'):''}`,allowedMentions:{parse:[]}});
+ }catch(e){console.error('[VOUCH REFRESH]',e);return replyPrivate(i,`Refresh stopped. Updated ${updated} messages. Check Render logs.`).catch(()=>{});}
+ finally{refreshing=false;}
+}
+
 async function registerVouch(client){
  try{
   const guildId=process.env.DISCORD_GUILD_ID||process.env.GUILD_ID;
@@ -97,7 +257,10 @@ async function registerVouch(client){
   const existing=commands.find(c=>c.name==="vouch");
   if(existing)await guild.commands.edit(existing.id,vouchCommand.toJSON());
   else await guild.commands.create(vouchCommand.toJSON());
-  console.log("[VOUCH] All five categories registered.");
+  const refresh=commands.find(c=>c.name==="refreshvouches");
+  if(refresh)await guild.commands.edit(refresh.id,refreshCommand.toJSON());
+  else await guild.commands.create(refreshCommand.toJSON());
+  console.log("[VOUCH] All five categories and refresh command registered.");
  }catch(error){console.error("[VOUCH] Registration failed:",error);}
 }
 
@@ -246,7 +409,7 @@ function setupVouch(client){
  if(client.__chuppysVouchLoaded)return;
  client.__chuppysVouchLoaded=true;
  if(client.isReady())void registerVouch(client);else client.once(Events.ClientReady,()=>registerVouch(client));
- client.on(Events.InteractionCreate,async interaction=>{if(interaction.isChatInputCommand()&&interaction.commandName==="vouch")await submitVouch(interaction);});
+ client.on(Events.InteractionCreate,async interaction=>{if(!interaction.isChatInputCommand())return; if(interaction.commandName==="refreshvouches")await refreshVouches(interaction); else if(interaction.commandName==="vouch")await submitVouch(interaction);});
  console.log("[VOUCH] Chuppys Vouch System loaded. Market, Giveaway, Invite, Converter and Middleman enabled. Counters handled by index.js.");
 }
 
