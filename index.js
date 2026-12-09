@@ -1154,12 +1154,21 @@ function ephemeral(content) {
 }
 
 function welcomeChannelLinks(description = "") {
-  const lines = [
-    [RULES_CHANNEL_ID, "**Rules:**"],
-    [ROLES_CHANNEL_ID, "**Choose your roles:**"],
-    [VERIFY_CHANNEL_ID, "**Get verified:**"]
-  ].filter(([id]) => !description.includes(`<#${id}>`));
-  return lines.length ? `${description.trim()}\n\n${lines.map(([id,label]) => `${label} <#${id}>`).join("\n")}`.trim() : description;
+  const links = [
+    [RULES_CHANNEL_ID, "help"],
+    [ROLES_CHANNEL_ID, "chuppy"],
+    [VERIFY_CHANNEL_ID, "verify"]
+  ];
+  const ids = new Set(links.map(([id]) => id));
+  // Remove the previous standalone labelled or emoji-prefixed link rows.
+  // Preserve the original greeting, member mention and any unrelated text.
+  const oldRow = /^\s*(?:(?:<a?:\w+:\d+>|\*\*(?:rules|choose your roles|get verified):\*\*|(?:rules|choose your roles|get verified):)\s*)*<#(\d+)>\s*$/i;
+  const body = String(description).split(/\r?\n/).filter(line => {
+    const match = line.match(oldRow);
+    return !match || !ids.has(match[1]);
+  }).join("\n").trim();
+  const channelRows = links.map(([id, key]) => `${bunny.tag(key)} <#${id}>`).join("\n\n");
+  return [body, channelRows].filter(Boolean).join("\n\n");
 }
 function makeMemberWelcomeEmbed(memberId, guildName) {
   return whiteEmbed("Welcome to .gg/chuppys", welcomeChannelLinks(
@@ -4942,6 +4951,131 @@ function buildRefreshPanelEdit(message) {
   if (kind.startsWith("tutorial:") && /^\s*```(?:\w+)?\s*\/vouch\s+\w+\s*```\s*$/i.test(message.content || "")) payload.content = "";
   return {kind,payload};
 }
+// Refresh question cards only; the question footer contains the DM recipient ID.
+// Never change that metadata, the original question, images or existing custom IDs.
+function buildQuestionRefreshEdit(post) {
+  if (post.author?.id !== client.user.id || post.channelId !== QUESTION_CHANNEL_ID) return null;
+  const embeds = post.embeds || [];
+  const first = embeds[0];
+  if (!first || !/^question from\s+\S/i.test(String(first.title || '').trim())) return null;
+  const rows = (post.components || []).map(row => row.toJSON());
+  const ids = rows.flatMap(row => (row.components || []).map(c => c.custom_id || ''));
+  const hasQuestionControl = ids.some(id => id === 'question_ticket' || /^question_reply(?::\d{17,20})?$/.test(id));
+  const hasRecipient = /Question User ID:\s*\d{17,20}\b/.test(first.footer?.text || '');
+  if (!hasRecipient && !hasQuestionControl) return null;
+  const thumbnail = bunny.url('question');
+  const oldId = String(first.thumbnail?.url || '').match(/\/emojis\/(\d+)\./)?.[1];
+  const data = first.toJSON();
+  let changed = data.color !== WHITE || oldId !== bunny.id('question');
+  data.color = WHITE;
+  if (oldId !== bunny.id('question')) data.thumbnail = {url: thumbnail};
+  for (const row of rows) {
+    for (const component of row.components || []) {
+      if (component.type !== 2 || !(component.custom_id === 'question_ticket' || /^question_reply(?::\d{17,20})?$/.test(component.custom_id || ''))) continue;
+      if (component.style !== ButtonStyle.Secondary) { component.style = ButtonStyle.Secondary; changed = true; }
+      if (component.emoji && component.label) { delete component.emoji; changed = true; }
+    }
+  }
+  if (!changed) return {changed:false};
+  return {changed:true,payload:{embeds:[new EmbedBuilder(data),...embeds.slice(1).map(e => EmbedBuilder.from(e))],components:rows,allowedMentions:NONE}};
+}
+
+async function refreshQuestionHistory(guild) {
+  const key = `questions-refresh:${guild.id}`;
+  if (!lock(locks.role,key)) throw Error('A question refresh is already running.');
+  const result = {updated:0,skipped:0,failed:0,scanned:0,errors:[]};
+  try {
+    const channel = await guild.channels.fetch(QUESTION_CHANNEL_ID);
+    if (!channel?.messages?.fetch) throw Error('Questions channel unavailable.');
+    const bot = guild.members.me || await guild.members.fetchMe();
+    if (!channel.permissionsFor(bot)?.has([PermissionFlagsBits.ViewChannel,PermissionFlagsBits.ReadMessageHistory])) throw Error('Missing View Channel or Read Message History in questions.');
+    let before;
+    while (true) {
+      const page = await channel.messages.fetch({limit:100,cache:false,...(before?{before}:{})});
+      if (!page.size) break;
+      const ordered = [...page.values()].sort((a,b) => BigInt(a.id)>BigInt(b.id)?-1:1);
+      for (const post of ordered) {
+        result.scanned++;
+        try {
+          const edit = buildQuestionRefreshEdit(post);
+          if (!edit) continue;
+          if (!edit.changed) { result.skipped++; continue; }
+          await post.edit(edit.payload);
+          result.updated++;
+        } catch (error) {
+          result.failed++;
+          console.warn('[QUESTION REFRESH]',post.id,error.message);
+          if (result.errors.length<5) result.errors.push(`${post.url}: ${safeText(error.message,120)}`);
+        }
+      }
+      const next = ordered[ordered.length-1].id;
+      if (before && BigInt(next)>=BigInt(before)) throw Error('Question history pagination did not advance.');
+      before = next;
+      if (page.size<100) break;
+    }
+    return result;
+  } finally { locks.role.delete(key); }
+}
+
+async function handleRefreshQuestions(message) {
+  if (GUILD_ID && message.guild.id !== GUILD_ID) return;
+  if (!canBlacklist(message.member)) return message.reply({content:'Only Owner, Admin and Mod can refresh questions.',allowedMentions:NONE});
+  const report = await message.channel.send({content:'Refreshing existing questions…',allowedMentions:NONE});
+  try {
+    const r = await refreshQuestionHistory(message.guild);
+    return await report.edit({content:`**Question refresh complete**\nUpdated: ${r.updated} • Already current: ${r.skipped} • Failed: ${r.failed}\nScanned ${r.scanned} messages in <#${QUESTION_CHANNEL_ID}>.${r.errors.length?'\n'+r.errors.join('\n'):''}`.slice(0,2000),allowedMentions:NONE});
+  } catch (error) {
+    console.error('[QUESTION REFRESH]',error);
+    return report.edit({content:`Question refresh stopped: ${safeText(error.message,300)}. Run the command again to retry.`,allowedMentions:NONE}).catch(()=>{});
+  }
+}
+
+// Refresh only welcome text; retain original images, footer, dates and mentions.
+async function handleRefreshWelcome(message) {
+  if (GUILD_ID && message.guild.id !== GUILD_ID) return;
+  if (!canBlacklist(message.member)) return message.reply({content:"Only Owner, Admin and Mod can refresh welcomes.",allowedMentions:NONE});
+  const key = `welcome-refresh:${message.guild.id}`;
+  if (!lock(locks.role,key)) return message.reply({content:"A welcome refresh is already running.",allowedMentions:NONE});
+  let report, updated = 0, unchanged = 0, failed = 0;
+  try {
+    report = await message.channel.send({content:"Refreshing existing welcome messages…",allowedMentions:NONE});
+    const channel = await message.guild.channels.fetch(WELCOME_CHANNEL_ID);
+    if (!channel?.messages?.fetch) throw Error("Welcome channel unavailable.");
+    const bot = message.guild.members.me || await message.guild.members.fetchMe();
+    if (!channel.permissionsFor(bot)?.has([PermissionFlagsBits.ViewChannel,PermissionFlagsBits.ReadMessageHistory])) throw Error("Missing View Channel or Read Message History in welcome.");
+    await queuePanelUpdate(channel.id, async () => {
+      let before;
+      while (true) {
+        const batch = await channel.messages.fetch({limit:100,cache:false,...(before?{before}:{})});
+        if (!batch.size) break;
+        const ordered = [...batch.values()].sort((a,b) => BigInt(a.id)>BigInt(b.id)?-1:1);
+        for (const post of ordered) {
+          if (post.author?.id !== client.user.id) continue;
+          const matches = post.embeds.map((e,i) => ({e,i})).filter(({e}) => refreshPanelKind(post,e) === "welcome");
+          if (matches.length !== 1) continue;
+          const {e,i} = matches[0];
+          const description = welcomeChannelLinks(e.description || "Welcome to Chuppys!");
+          if (description === e.description) { unchanged++; continue; }
+          try {
+            await post.edit({embeds:post.embeds.map((old,j) => j === i ? EmbedBuilder.from(old).setDescription(description) : EmbedBuilder.from(old)),allowedMentions:NONE});
+            updated++;
+          } catch(error) { failed++; console.warn("[WELCOME REFRESH]",post.id,error.message); }
+        }
+        const next = ordered[ordered.length-1].id;
+        if (before && BigInt(next)>=BigInt(before)) throw Error("Welcome history pagination did not advance.");
+        before = next;
+        if (batch.size < 100) break;
+      }
+    });
+    await report.edit({content:`**Welcome refresh complete**\nUpdated: ${updated} • Already current: ${unchanged} • Failed: ${failed}`,allowedMentions:NONE});
+  } catch(error) {
+    console.error("[WELCOME REFRESH]",error);
+    const content = `Welcome refresh stopped: ${safeText(error.message,300)}. Updated: ${updated}.`;
+    if (report) await report.edit({content,allowedMentions:NONE}).catch(()=>{});
+    else await message.reply({content,allowedMentions:NONE}).catch(()=>{});
+  } finally { locks.role.delete(key); }
+}
+
 async function handleRefreshAll(message) {
   if (!canBlacklist(message.member)) return message.reply({content:"Only Owner, Admin and Mod can refresh all panels.",allowedMentions:NONE});
   if (GUILD_ID && message.guild.id !== GUILD_ID) return;
@@ -5002,6 +5136,7 @@ async function handleRefreshAll(message) {
     // Use the modules' own locks and saved state for active controls. Never replay a command or reset state.
     const moduleResults = [];
     for (const [label, run] of [
+      ["Questions", () => refreshQuestionHistory(message.guild)],
       ["Loyal Chuppy tutorial", async () => { const r=await upsertLoyalTutorial(message.guild); return {updated:1,skipped:0,failed:0}; }],
       ["Active giveaways", typeof giveawayRuntime.refreshStyling === "function" ? () => giveawayRuntime.refreshStyling(message.guild.id) : null],
       ["Open ticket controls", typeof ticketModule.refreshStyling === "function" ? () => ticketModule.refreshStyling(message.guild) : null]
@@ -5303,7 +5438,7 @@ function makeHelpEmbeds(registered = []) {
     ["Giveaways", [",winner @user", "/giveaway start", "/giveaway end", "/giveaway reroll", "/giveaway cancel", "/giveaway list", "/giveaway refresh"]],
     ["Utilities", ["/timer create", "/timer list", "/timer cancel", "/calculator"]],
     ["Vouch Tutorial Commands", Object.keys(VOUCH_TUTORIAL_COMMANDS)],
-    ["Panel & Vouch Maintenance", [",refreshall", ",fixemojis", "/refreshvouches", ",clearvouchhearts", ",loyaltut"]],
+    ["Panel & Vouch Maintenance", [",refreshall", ",fixemojis", ",refreshquestions", ",refreshwelcome", "/refreshvouches", ",clearvouchhearts", ",loyaltut"]],
     ["Vouch Reminder Commands", [",r @user r", ",r @user rmarket", ",r @user rinv", ",r @user rgive", ",r @user rconv", ",r @user rmm", ",r @user rall"]],
     ["Moderation & verification", [",r @user b reason", ",r @user ub", ",r @user c", ",appealpanel", ",unblacklistpanel", ",vclose", ",vcancel"]],
     ["Self Role Commands", [...Object.keys(ROLE_COMMANDS), ",refreshroles", ",fixroles", "!ranked"]],
@@ -5328,8 +5463,8 @@ function makeHelpEmbeds(registered = []) {
   const extra = [...slash].filter(x => !listed.has(x)).sort();
   if (extra.length) groups.push(["Vouch & other registered slash commands", extra]);
   const descriptions = {
-    ",refreshall": "Refresh panels, tutorials, announcements, vouches, bunny reactions, open tickets and active giveaways",
-    ",fixemojis": "Same as refreshall", ",loyaltut": "Post or refresh Loyal Chuppy server tag tutorial",
+    ",refreshall": "Refresh panels, questions, tutorials, announcements, vouches, bunny reactions, open tickets and active giveaways",
+    ",fixemojis": "Same as refreshall", ",refreshwelcome": "Refresh welcome channel links and bunny emojis", ",refreshquestions": "Restyle existing questions without changing reply or ticket buttons", ",loyaltut": "Post or refresh Loyal Chuppy server tag tutorial",
     ",rules": "Refresh the original server rules embed in place",
     "/seller": "Add a seller or update their limit on the seller list", ",r @user seller": "Assign seller role and announce; add test to preview",
     ",sellerrules": "Post seller rules and strike policy", ",r @user ub": "Remove blacklist and grant verified Chuppy role",
@@ -7283,6 +7418,8 @@ client.on(
       }
       if (/^,(?:ticketremind|remind)(?:\s|$)/i.test(raw)) return await handleTicketReminder(message, raw);
       if ([",loyaltut", ",loyaltutorial"].includes(cmd)) return await handleLoyalTutorial(message);
+      if ([",refreshquestions", ",fixquestions"].includes(cmd)) return await handleRefreshQuestions(message);
+      if ([",refreshwelcome", ",fixwelcome"].includes(cmd)) return await handleRefreshWelcome(message);
       if ([",refreshall", ",refresheverything", ",fixall", ",fixemojis"].includes(cmd)) return await handleRefreshAll(message);
       if (/^,(?:rules|refreshrules)(?:\s|$)/i.test(raw)) return await handleMainRulesRefresh(message, raw);
       if (cmd === ",sellerrules") return await handleSellerRules(message);
