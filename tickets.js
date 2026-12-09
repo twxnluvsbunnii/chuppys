@@ -1,4 +1,6 @@
 "use strict";
+const bunny = require("./chuppy-emojis");
+
 
 // ============================================================
 // CHUPPYS TICKET SYSTEM
@@ -115,6 +117,7 @@ function customerTicketPayload(payload) {
   const embeds = payload.embeds || [];
   if (!embeds.length) return payload;
   const imageEmbed = EmbedBuilder.from(embeds[embeds.length - 1]).setColor(0xF8E8D8);
+  if (!imageEmbed.data.thumbnail || /\/emojis\//i.test(imageEmbed.data.thumbnail.url || "")) imageEmbed.setThumbnail(bunny.url("ticket"));
   let files = [...(payload.files || [])].filter(file => file.name !== TICKET_BRAND_NAME);
   if (fs.existsSync(TICKET_BRAND_FILE)) {
     imageEmbed.setImage(`attachment://${TICKET_BRAND_NAME}`);
@@ -2529,7 +2532,7 @@ function refreshedControlPayload(message, components) {
   if (!message.embeds.length) return payload;
   const embeds = message.embeds.map(old => {
     const embed = EmbedBuilder.from(old).setColor(WHITE);
-    if (old.thumbnail) embed.setThumbnail(null);
+    if (!old.thumbnail || /\/emojis\//i.test(old.thumbnail.url || "")) embed.setThumbnail(bunny.url("ticket"));
     const title = (old.title || "").replace(/^<a?:chuppyhi:\d+>\s*/i, "");
     if (title && title !== old.title) embed.setTitle(title);
     return embed;
