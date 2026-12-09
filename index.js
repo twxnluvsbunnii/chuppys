@@ -183,6 +183,20 @@ function announcementFooterPayload(payload) {
   return result;
 }
 
+// Welcome posts must be one ping followed by one embed, never a standalone footer.
+function welcomeFooterPayload(payload) {
+  const embed = EmbedBuilder.from(payload.embeds[0]).setFooter(null);
+  const result = { ...payload, embeds: [embed] };
+  // A configured hosted image requires no Discord attachment at all.
+  if (/^https:\/\//i.test(PANEL_FOOTER_URL)) {
+    embed.setImage(PANEL_FOOTER_URL);
+  } else if (fs.existsSync(PANEL_FOOTER_PATH)) {
+    embed.setImage(`attachment://${PANEL_FOOTER_NAME}`);
+    result.files = [{attachment:PANEL_FOOTER_PATH,name:PANEL_FOOTER_NAME}];
+  }
+  return result;
+}
+
 function restyleLegacyEmbed(original) {
   const json = typeof original.toJSON === "function" ? original.toJSON() : { ...original };
   const clean = value => typeof value === "string" ? value.replace(/<a?:zvpocong:\d+>|:zvpocong:/gi, bunny.tag("chuppy")).replace(/<a?:[^:>]*(?:mocha|bear)[^:>]*:\d+>/gi, "").trim() : value;
@@ -4901,6 +4915,61 @@ function refreshPanelComponents(rows) {
     return data;
   }));
 }
+// Match existing Discord CDN and media URLs even when their signed queries differ.
+function sameWelcomeImage(a, b) {
+  if (!a || !b) return false;
+  if (a === b) return true;
+  try {
+    const x = new URL(a), y = new URL(b);
+    const discord = host => /^(?:cdn|media)\.discordapp\.(?:com|net)$/i.test(host);
+    return x.pathname === y.pathname && (x.hostname === y.hostname || (discord(x.hostname) && discord(y.hostname)));
+  } catch { return false; }
+}
+function buildWelcomeRefreshEdit(post, index, restyle = false) {
+  const old = post.embeds[index];
+  const embed = restyle ? restyleLegacyEmbed(old) : EmbedBuilder.from(old);
+  const description = welcomeChannelLinks(old.description || "Welcome to Chuppys!");
+  embed.setDescription(description).setFooter(null);
+  const oldImage = old.image?.url;
+  const attachments = [...post.attachments.values()];
+  const matchesImage = (a, url) => sameWelcomeImage(a.url, url) || url === `attachment://${a.name}`;
+  const isFooter = url => isRulesFooterImage(url) || sameWelcomeImage(url, oldImage);
+  // Only discard image-only duplicates of the welcome graphic; keep other embeds.
+  const otherEmbeds = post.embeds.filter((e, i) => i !== index && !(
+    e.image?.url && isFooter(e.image.url) && !e.title && !e.description &&
+    !e.author && !e.footer && !e.thumbnail && !e.fields?.length
+  ));
+  const footerAttachments = attachments.filter(a => isChuppysFooterName(a.name) || matchesImage(a, oldImage) || sameWelcomeImage(a.url,PANEL_FOOTER_URL));
+  const keep = attachments.filter(a => !footerAttachments.includes(a) || otherEmbeds.some(e => matchesImage(a,e.image?.url) || matchesImage(a,e.thumbnail?.url)));
+  const hosted = /^https:\/\//i.test(PANEL_FOOTER_URL) && !attachments.some(a => matchesImage(a,PANEL_FOOTER_URL));
+  const local = fs.existsSync(PANEL_FOOTER_PATH);
+  let files;
+  if (hosted) {
+    embed.setImage(PANEL_FOOTER_URL);
+  } else if (local && (footerAttachments.length || !oldImage)) {
+    // Replace legacy loose/duplicate footer attachments with one freshly bound file.
+    let name = PANEL_FOOTER_NAME;
+    if (keep.some(a => a.name === name)) name = `chuppys-footer-${post.id}.png`;
+    embed.setImage(`attachment://${name}`);
+    files = [{attachment:PANEL_FOOTER_PATH,name}];
+  } else if (footerAttachments.length) {
+    const existing = footerAttachments.find(a => matchesImage(a,oldImage)) || footerAttachments[0];
+    if (!keep.includes(existing)) keep.push(existing);
+    embed.setImage(`attachment://${existing.name}`);
+  } else if (oldImage) {
+    embed.setImage(oldImage);
+  } else if (local) {
+    embed.setImage(`attachment://${PANEL_FOOTER_NAME}`);
+    files = [{attachment:PANEL_FOOTER_PATH,name:PANEL_FOOTER_NAME}];
+  }
+  const mention = String(post.content || "").match(/<@!?(\d{17,20})>/) || description.match(/<@!?(\d{17,20})>/);
+  const content = mention ? `<@${mention[1]}>` : post.content || "";
+  const embeds = [embed,...otherEmbeds.map(e => EmbedBuilder.from(e))];
+  const changed = restyle || !!files || content !== post.content || description !== old.description || !!old.footer || embed.data.image?.url !== oldImage || keep.length !== attachments.length || embeds.length !== post.embeds.length || index !== 0;
+  if (!changed) return null;
+  return {content,embeds,attachments:keep.map(a => ({id:a.id})),...(files ? {files} : {}),allowedMentions:NONE};
+}
+
 function buildRefreshPanelEdit(message) {
   if (message.author?.id !== client.user.id || !message.embeds?.length) return null;
   // Current supported panels use one main embed. Keep auxiliary media embeds unchanged.
@@ -4909,11 +4978,14 @@ function buildRefreshPanelEdit(message) {
   // In ambiguous old multi-panel messages, leave the message alone rather than overwrite the wrong panel.
   if (matches.length !== 1) throw new Error("Multiple recognized panels share one message; refresh those individually.");
   const {index, kind} = matches[0];
+  if (kind === "welcome") {
+    const payload = buildWelcomeRefreshEdit(message,index,true);
+    return payload ? {kind,payload} : null;
+  }
   const isAnnouncement = ["welcome", "leave", "boost"].includes(kind);
   const old = message.embeds[index];
   let embed = restyleLegacyEmbed(old);
   let components = refreshPanelComponents(message.components || []);
-  if (kind === "welcome") embed.setDescription(welcomeChannelLinks(embed.data.description || "Welcome to Chuppys!"));
   if (kind === "verify") { embed = makeVerificationEmbed(); components = [makeVerificationButton()]; }
   else if (kind.startsWith("role:")) { const type = kind.slice(5); embed = makeRoleEmbed(type); components = [makeRoleDropdown(type)]; }
   else if (kind.startsWith("tutorial:")) { embed = makeVouchTutorialEmbed(kind.slice(9)); }
@@ -5030,7 +5102,7 @@ async function handleRefreshQuestions(message) {
   }
 }
 
-// Refresh only welcome text; retain original images, footer, dates and mentions.
+// Refresh welcome layout in place; remove duplicate branding without repinging.
 async function handleRefreshWelcome(message) {
   if (GUILD_ID && message.guild.id !== GUILD_ID) return;
   if (!canBlacklist(message.member)) return message.reply({content:"Only Owner, Admin and Mod can refresh welcomes.",allowedMentions:NONE});
@@ -5053,11 +5125,11 @@ async function handleRefreshWelcome(message) {
           if (post.author?.id !== client.user.id) continue;
           const matches = post.embeds.map((e,i) => ({e,i})).filter(({e}) => refreshPanelKind(post,e) === "welcome");
           if (matches.length !== 1) continue;
-          const {e,i} = matches[0];
-          const description = welcomeChannelLinks(e.description || "Welcome to Chuppys!");
-          if (description === e.description) { unchanged++; continue; }
+          const {i} = matches[0];
           try {
-            await post.edit({embeds:post.embeds.map((old,j) => j === i ? EmbedBuilder.from(old).setDescription(description) : EmbedBuilder.from(old)),allowedMentions:NONE});
+            const payload = buildWelcomeRefreshEdit(post,i);
+            if (!payload) { unchanged++; continue; }
+            await post.edit(payload);
             updated++;
           } catch(error) { failed++; console.warn("[WELCOME REFRESH]",post.id,error.message); }
         }
@@ -5464,7 +5536,7 @@ function makeHelpEmbeds(registered = []) {
   if (extra.length) groups.push(["Vouch & other registered slash commands", extra]);
   const descriptions = {
     ",refreshall": "Refresh panels, questions, tutorials, announcements, vouches, bunny reactions, open tickets and active giveaways",
-    ",fixemojis": "Same as refreshall", ",refreshwelcome": "Refresh welcome channel links and bunny emojis", ",refreshquestions": "Restyle existing questions without changing reply or ticket buttons", ",loyaltut": "Post or refresh Loyal Chuppy server tag tutorial",
+    ",fixemojis": "Same as refreshall", ",refreshwelcome": "Fix welcome layout, remove duplicate footers and refresh channel links", ",refreshquestions": "Restyle existing questions without changing reply or ticket buttons", ",loyaltut": "Post or refresh Loyal Chuppy server tag tutorial",
     ",rules": "Refresh the original server rules embed in place",
     "/seller": "Add a seller or update their limit on the seller list", ",r @user seller": "Assign seller role and announce; add test to preview",
     ",sellerrules": "Post seller rules and strike policy", ",r @user ub": "Remove blacklist and grant verified Chuppy role",
@@ -8109,7 +8181,7 @@ client.on(
 
         const embed = makeMemberWelcomeEmbed(message.author.id, message.guild.name);
 
-        await channel.send(announcementFooterPayload({
+        await channel.send(welcomeFooterPayload({
           content: `<@${message.author.id}>`,
           embeds: [embed],
 
@@ -8403,7 +8475,7 @@ client.on(
 
       const embed = makeMemberWelcomeEmbed(member.id, member.guild.name);
 
-      await channel.send(announcementFooterPayload({
+      await channel.send(welcomeFooterPayload({
         content: `${member}`,
         embeds: [embed],
 
