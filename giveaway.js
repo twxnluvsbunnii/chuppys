@@ -25,6 +25,7 @@ function payload(g,existing=null){
  const row=new ActionRowBuilder().addComponents(new ButtonBuilder().setCustomId(prefix+'entry').setLabel('Join').setStyle(ButtonStyle.Secondary).setDisabled(!active));
  if(g.allowExtra) row.addComponents(new ButtonBuilder().setCustomId(prefix+'extra').setLabel('Extra Entry').setStyle(ButtonStyle.Secondary).setDisabled(!active));
  const embed=new EmbedBuilder().setColor(BEIGE).setTitle(active?'giveaway':g.status==='cancelled'?'Giveaway cancelled':'Giveaway ended').setDescription(`**Prize:** ${clean(g.prize)}\n\n**Hosted by:** <@${g.host}>\n**Scheduled end:** <t:${Math.floor(g.end/1000)}:R>\n**Entries:** ${g.entries.length+extra.length}\n**Winners:** ${active?g.count:(g.winners||[]).map(id=>`<@${id}>`).join(', ')||'None'}${g.role?`\n**Required role:** <@&${g.role}>`:''}${g.allowExtra?`\n**Extra entry:** <@&${LOYAL_ROYAL}>` : ''}${active?'\n\nClick Join to enter!':''}`);
+ embed.setThumbnail('https://cdn.discordapp.com/emojis/1579969883146424542.png?size=128&quality=lossless');
  const result={embeds:[embed],components:[row],allowedMentions:none};
  const previous=existing?.attachments ? [...existing.attachments.values()] : [];
  const oldFooter=previous.find(a=>a.name===FOOTER_NAME);
