@@ -7697,6 +7697,12 @@ async function handlePrefix(message) {
 // INSTALL TICKET MODULE
 // ============================================================
 
+// Shared by the ticket event handlers and exported refreshStyling.
+function correctGuild(guildId) {
+  const configured = process.env.DISCORD_GUILD_ID || process.env.GUILD_ID;
+  return Boolean(guildId && (!configured || guildId === configured));
+}
+
 function setupTickets(client) {
  const INSTALL_KEY = Symbol.for(
     "chuppys.tickets.singleHandler"
@@ -7749,13 +7755,7 @@ function setupTickets(client) {
     return true;
 }
 
-function correctGuild(guildId) {
-  return (
-     !process.env.DISCORD_GUILD_ID ||
-     guildId ===
-       process.env.DISCORD_GUILD_ID
-  );
-}
+
 
 // ==========================================================
 // READY
