@@ -189,6 +189,8 @@ const DECOR_CHANNEL_ID = "1555769588229345280";
 const BOOSTIES_CHANNEL_ID = "1555769708928831489";
 
 const SELLERS_CHANNEL_ID = "1551713598181605496";
+const SELLER_ROLE_ID = "1550322075208646766";
+const SELLER_ANNOUNCEMENT_CHANNEL_ID = "1580242418685710336";
 const STAFF_CHANNEL_ID = "1561013244905132122";
 
 const ROBUX_CASHOUT_CHANNEL_ID = "1552385740405473513";
@@ -3149,6 +3151,7 @@ async function registerQuestionCommand() {
 
     const commands = [
       QUESTION_COMMAND,
+      SELLER_COMMAND,
       REQUEST_COMMAND,
       HELP_COMMAND,
       CHUPPY_COMMAND,
@@ -4840,6 +4843,7 @@ function buildRefreshPanelEdit(message) {
   // Do not replace meaningful images. A decorative emoji image may be removed.
   applyConfirmedThumbnail(embed);
   if (kind === "ticket") embed.setThumbnail(bunny.url("ticket"));
+  if (message.channel.id === SELLERS_CHANNEL_ID && /^# \.gg\/chuppys sellers\s*$/i.test(String(old.description || "").split("\n")[0].trim())) embed.setThumbnail(bunny.url("seller"));
   const oldImage = old.image?.url;
   const emojiImage = /discord(?:app)?\.(?:com|net)\/emojis\//i.test(oldImage || "");
   const usefulImage = oldImage && !isRulesFooterImage(oldImage) && !emojiImage;
@@ -5231,7 +5235,7 @@ function makeHelpEmbeds(registered = []) {
     ["Ticket Reminders", [",ticketremind @user [message]", ",remind @user [message]"]],
     ["Tickets (handled by tickets.js)", ["/ticketpanel", ",claim", ",forceclaim", ",close", ",reopen", ",delete", ",recoverlogs", ",savelog"]],
     ["Transactions", [",add @user amount", ",add @user amount purchase", ",add @user amount cashout", ",history @user", ",removep @user amount", ",removec @user amount"]],
-    ["Support & applications", [",partner", ",mod", ",seller", ",sellerrules", ",rules", ",promoter"]],
+    ["Support & applications", [",partner", ",mod", ",seller", ",sellerrules", ",rules", ",promoter", "/seller", ",r @user seller"]],
     ["Services", [",nitro", "!nitro", ",decor", "!decor", ",boosties", "!boosties", ",sellers", "!sellers", ",staff", "!staff", "!robuxcashout"]],
     ["Testing", ["!testwelcome", "!testgoodbye"]]
   ];
@@ -5250,6 +5254,7 @@ function makeHelpEmbeds(registered = []) {
   const descriptions = {
     ",refreshall": "Refresh recognized panels, tutorials, recent announcements, open tickets and active giveaways",
     ",rules": "Refresh the original server rules embed in place",
+    "/seller": "Add a seller or update their limit on the seller list", ",r @user seller": "Assign seller role and post a welcome announcement",
     ",sellerrules": "Post seller rules and strike policy", ",r @user ub": "Remove blacklist and grant verified Chuppy role",
     "/schedule": "Post commission working hours", "/fastpass": "Post fast pass options", "/prices": "Post commission prices", "/portfolio": "Showcase commission features and pictures",
     "/queue add": "Add a commission order", "/queue list": "View active orders", "/queue panel": "Post queue information",
@@ -5702,18 +5707,141 @@ async function sendBoostiesServices(channel) {
 // SELLERS EMBED
 // ============================================================
 
-function makeSellersEmbed() {
-  const sellers = [
+const DEFAULT_SELLER_ROWS = [
     ["1490962480963260466", "seller", "no limit"],
     ["1530733554869473320", "seller", "no limit"],
     ["1079241163455873074", "seller", "no limit"],
     ["1398772218359451668", "seller", "no limit"],
     ["1473335012769267807", "seller", "$350"],
     ["607007033891225601", "seller", "$350"],
-    ["780184708059234335", "seller", "$350"],
-    ["1457452077918847199", "seller", "$35"]
-  ];
+    ["1328450205774909441", "seller", "$100"]
+];
 
+const SELLER_COMMAND = new SlashCommandBuilder()
+  .setName("seller")
+  .setDescription("Add a seller or update their limit on the seller list")
+  .addUserOption(o => o.setName("user").setDescription("Seller to list").setRequired(true))
+  .addStringOption(o => o.setName("limit").setDescription("Selling limit, for example $350 or no limit").setRequired(true).setMaxLength(40));
+const sellerRosterLocks = new Set();
+const sellerOnboardingLocks = new Set();
+// A failed announcement can be retried without granting the role again.
+const sellerAnnouncementPending = new Set();
+function canManageSellers(member) {
+  return Boolean(member?.guild && (member.id === member.guild.ownerId ||
+    [OWNER_ROLE_ID, ADMIN_ROLE_ID].some(id => member.roles.cache.has(id))));
+}
+function sellerRosterFile(guildId) {
+  return path.join(process.env.SELLER_DATA_DIR || process.env.DATA_DIR || process.env.BLACKLIST_DATA_DIR || __dirname,
+    "seller-roster-" + guildId + ".json");
+}
+function normalizeSellerLimit(value) {
+  const v = String(value || "").trim();
+  if (/^no limit$/i.test(v)) return "no limit";
+  if (!/^\$?\d{1,12}(?:\.\d{1,2})?$/.test(v) || Number(v.replace("$", "")) <= 0) {
+    throw Error("Enter a positive dollar limit, such as $350, or no limit.");
+  }
+  return "$" + v.replace(/^\$/, "");
+}
+function validateSellerRows(rows) {
+  if (!Array.isArray(rows) || rows.some(row => !Array.isArray(row) || row.length !== 3 ||
+    !/^\d{17,20}$/.test(row[0]) || row[1] !== "seller" || typeof row[2] !== "string") ||
+    new Set(rows.map(row => row[0])).size !== rows.length) throw Error("Invalid seller roster data; restore the saved roster.");
+  for (const row of rows) normalizeSellerLimit(row[2]);
+  return rows;
+}
+function loadSellerRows(guildId) {
+  const file = sellerRosterFile(guildId);
+  return fs.existsSync(file) ? validateSellerRows(JSON.parse(fs.readFileSync(file, "utf8"))) : DEFAULT_SELLER_ROWS.map(row => [...row]);
+}
+function saveSellerRows(guildId, rows) {
+  validateSellerRows(rows);
+  const file = sellerRosterFile(guildId), temp = file + ".tmp";
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const fd = fs.openSync(temp, "w");
+  try { fs.writeFileSync(fd, JSON.stringify(rows, null, 2)); fs.fsyncSync(fd); }
+  finally { fs.closeSync(fd); }
+  fs.renameSync(temp, file);
+}
+async function handleSellerListCommand(interaction) {
+  if (!interaction.inGuild() || interaction.guildId !== GUILD_ID || !canManageSellers(interaction.member)) {
+    return interaction.reply(ephemeral("Only the owner and admins can manage the seller list."));
+  }
+  const guild = interaction.guild, key = guild.id;
+  if (sellerRosterLocks.has(key)) return interaction.reply(ephemeral("A seller update is already processing."));
+  sellerRosterLocks.add(key);
+  try {
+    await interaction.deferReply({ flags: EPHEMERAL });
+    const actor = await guild.members.fetch({user:interaction.user.id,force:true});
+    if (!canManageSellers(actor)) return interaction.editReply("You no longer have permission.");
+    const user = interaction.options.getUser("user", true);
+    const target = await guild.members.fetch({user:user.id,force:true}).catch(() => null);
+    if (!target || user.bot || await isBlacklisted(target)) return interaction.editReply("Choose a current member who is not blacklisted or a bot.");
+    const limit = normalizeSellerLimit(interaction.options.getString("limit", true));
+    const rows = loadSellerRows(guild.id);
+    const existing = rows.find(row => row[0] === user.id);
+    if (existing) existing[2] = limit;
+    else rows.push([user.id, "seller", limit]);
+    const embed = makeSellersEmbed(rows);
+    if (embed.data.description.length > 4096) throw Error("The seller list is full. No change was saved.");
+    saveSellerRows(guild.id, rows);
+    try {
+      await sendEmbedToChannel(guild, SELLERS_CHANNEL_ID, embed, "Sellers");
+    } catch (error) {
+      console.error("[SELLER LIST PANEL]", error);
+      return interaction.editReply("Seller saved, but the panel could not be updated. Check channel permissions and run ,sellers to retry.");
+    }
+    return interaction.editReply({content:`${existing ? "Updated" : "Added"} <@${user.id}> on the seller list with limit **${limit}**.\n<#${SELLERS_CHANNEL_ID}>`,allowedMentions:NONE});
+  } catch (error) {
+    console.error("[SELLER LIST]",error);
+    const response = {content:safeText(error.message || "Seller update failed."),allowedMentions:NONE};
+    if (interaction.deferred) return interaction.editReply(response);
+    return interaction.reply({...response,flags:EPHEMERAL});
+  } finally { sellerRosterLocks.delete(key); }
+}
+async function handleSellerRoleCommand(message, targetId) {
+  const reply = content => message.reply({content,allowedMentions:NONE});
+  const guild = message.guild;
+  if (guild.id !== GUILD_ID || !canManageSellers(message.member)) return reply("Only the owner and admins can assign the seller role.");
+  const key = guild.id + ":" + targetId;
+  if (sellerOnboardingLocks.has(key)) return reply("This seller is already being processed.");
+  sellerOnboardingLocks.add(key);
+  try {
+    const actor = await guild.members.fetch({user:message.author.id,force:true});
+    const target = await guild.members.fetch({user:targetId,force:true}).catch(() => null);
+    if (!target || target.user.bot || !canManageSellers(actor) || !canModerateTarget(actor,target) || await isBlacklisted(target)) {
+      return reply("Cannot assign the seller role to that member. Check staff permissions, blacklist status and role hierarchy.");
+    }
+    const role = await guild.roles.fetch(SELLER_ROLE_ID).catch(() => null);
+    const bot = await guild.members.fetchMe();
+    if (!role || role.managed || !role.editable || !target.manageable || !bot.permissions.has(PermissionFlagsBits.ManageRoles)) {
+      return reply("I need Manage Roles and my bot role must be above the seller role and member.");
+    }
+    if (actor.id !== guild.ownerId && actor.roles.highest.comparePositionTo(role) <= 0) return reply("Your role must be above the seller role.");
+    if (target.roles.cache.has(role.id) && !sellerAnnouncementPending.has(key)) return reply("That member already has the seller role. No duplicate announcement was sent.");
+    const channel = await guild.channels.fetch(SELLER_ANNOUNCEMENT_CHANNEL_ID).catch(() => null);
+    if (!channel || channel.guildId !== guild.id || ![ChannelType.GuildText,ChannelType.GuildAnnouncement].includes(channel.type) ||
+       !channel.permissionsFor(bot)?.has([PermissionFlagsBits.ViewChannel,PermissionFlagsBits.SendMessages,PermissionFlagsBits.EmbedLinks])) {
+      return reply("I cannot post in the seller announcement channel. Check my channel permissions before assigning the role.");
+    }
+    if (!target.roles.cache.has(role.id)) {
+      await target.roles.add(role, `Seller role assigned by ${actor.user.tag}`);
+      sellerAnnouncementPending.add(key);
+    }
+    try {
+      const embed = new EmbedBuilder().setColor(WHITE).setTitle("New Chuppy Seller")
+        .setDescription(`Thank you <@${target.id}> for choosing to sell at **${BRAND}**!`)
+        .setThumbnail(bunny.url("seller")).setTimestamp();
+      await channel.send(announcementFooterPayload({content:`<@${target.id}>`,embeds:[embed],allowedMentions:{parse:[],users:[target.id],repliedUser:false}}));
+      sellerAnnouncementPending.delete(key);
+    } catch (error) {
+      console.error("[SELLER ANNOUNCEMENT]", error);
+      return reply("Seller role assigned, but the announcement failed. Fix channel permissions and retry this command before restarting the bot.");
+    }
+    return reply(`Seller role assigned and announcement sent to <#${channel.id}>. Use /seller to add their limit to the seller list.`);
+  } finally { sellerOnboardingLocks.delete(key); }
+}
+
+function makeSellersEmbed(sellers = loadSellerRows(GUILD_ID)) {
   const lines = [
     "# .gg/chuppys sellers",
     ""
@@ -5736,6 +5864,7 @@ function makeSellersEmbed() {
 
   return new EmbedBuilder()
     .setColor(WHITE)
+    .setThumbnail(bunny.url("seller"))
     .setDescription(lines.join("\n"));
 }
 
@@ -6407,6 +6536,9 @@ client.on(
 
     try {
 
+      if (interaction.isChatInputCommand() && interaction.commandName === "seller") {
+        return await handleSellerListCommand(interaction);
+      }
       if ((interaction.isChatInputCommand() && commissionModule.names.has(interaction.commandName)) || (interaction.isButton() && interaction.customId.startsWith(commissionModule.PREFIX))) {
         return await commissionRuntime.handle(interaction);
       }
@@ -7395,12 +7527,13 @@ client.on(
       if (/^,r(?:\s|$)/i.test(raw)) {
         const match =
           raw.match(
-            /^,r\s+<@!?(\d{17,20})>\s+(ub|b|r|rmarket|rinv|rgive|rconv|rmm|rall)(?:\s+([\s\S]*))?$/i
+            /^,r\s+<@!?(\d{17,20})>\s+(ub|b|r|rmarket|rinv|rgive|rconv|rmm|rall|seller)(?:\s+([\s\S]*))?$/i
           );
 
         if (!match) {
           return reply(
             "**Chuppys Staff Commands**\n\n" +
+            "`,r @user seller` — Assign seller role and announce\n" +
             "`,r @user b reason` — Blacklist\n" +
             "`,r @user ub` — Unblacklist and grant verified Chuppy role\n" +
 
@@ -7424,6 +7557,10 @@ client.on(
         const action =
           actionRaw.toLowerCase();
 
+        if (action === "seller") {
+          if (reason.trim()) return reply("Usage: `,r @user seller`");
+          return await handleSellerRoleCommand(message, targetId);
+        }
         if (action === "ub") return await handleUnblacklistCommand(message, targetId);
 
         if (action === "b") {
@@ -7707,16 +7844,14 @@ client.on(
         if (
           ["!sellers", ",sellers"].includes(cmd)
         ) {
-          await sendEmbedToChannel(
-            message.guild,
-            SELLERS_CHANNEL_ID,
-            makeSellersEmbed(),
-            "Sellers"
-          );
-
-          return reply(
-            "The sellers message was updated!"
-          );
+          const key = message.guild.id;
+          if (key !== GUILD_ID) return;
+          if (sellerRosterLocks.has(key)) return reply("A seller update is already processing.");
+          sellerRosterLocks.add(key);
+          try {
+            await sendEmbedToChannel(message.guild, SELLERS_CHANNEL_ID, makeSellersEmbed(loadSellerRows(key)), "Sellers");
+            return reply("The sellers message was updated!");
+          } finally { sellerRosterLocks.delete(key); }
         }
 
         if (
