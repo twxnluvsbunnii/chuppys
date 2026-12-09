@@ -1,4 +1,6 @@
 "use strict";
+const bunny = require("./chuppy-emojis");
+
 const fs = require('node:fs');
 const path = require('node:path');
 const { ActionRowBuilder, ButtonBuilder, ButtonStyle, Events } = require('discord.js');
@@ -11,7 +13,7 @@ module.exports = ({client, isVerificationStaff, ephemeral, whiteEmbed, NONE, GUI
   let busy = false;
   function save(){fs.writeFileSync(file+'.tmp',JSON.stringify(bills,null,2));fs.renameSync(file+'.tmp',file);}
   function row(id,stage){return new ActionRowBuilder().addComponents(...['yes','no'].map(a=>new ButtonBuilder().setCustomId(`chuppys_checkout:${id}:${stage}:${a}`).setLabel(a==='yes'?'Yes':'No').setStyle(a==='yes'?ButtonStyle.Success:ButtonStyle.Danger)));}
-  function embed(title,description,b){return whiteEmbed(title,description).addFields({name:'Customer',value:`<@${b.customerId}>`},{name:'Items',value:b.items.replace(/@/g,'＠').slice(0,1000)},{name:'Total',value:`$${b.total.toFixed(2)}`}).setTimestamp();}
+  function embed(title,description,b){return whiteEmbed(title,description).setThumbnail(bunny.url("bill")).addFields({name:'Customer',value:`<@${b.customerId}>`},{name:'Items',value:b.items.replace(/@/g,'＠').slice(0,1000)},{name:'Total',value:`$${b.total.toFixed(2)}`}).setTimestamp();}
   async function register(message,b){bills[message.id]={...b,channelId:message.channel.id,state:'customer',id:message.id};save();}
   async function accept(message){const b=bills[message.id];if(!b) throw Error('Reissue this bill using the updated command.');if(b.state==='customer'){b.state=b.transaction==='purchase'?'pay_send':'payment_wait';b.due=Date.now()+(b.transaction==='purchase'?0:60000);save();}}
   async function tick(){if(busy)return;busy=true;try{for(const b of Object.values(bills)){if(!['payment_wait','trade_wait','history_wait','payment_processing','pay_send','client_send'].includes(b.state)||b.due>Date.now()||locks.has(b.id))continue;locks.add(b.id);try{if(b.state==='pay_send'){
