@@ -1,13 +1,13 @@
 "use strict";
+const bunny = require("./chuppy-emojis");
+
 // CHUPPYS VOUCH SYSTEM — Discord.js v14 / Render
 const { SlashCommandBuilder, EmbedBuilder, MessageFlags, PermissionsBitField, Events } = require("discord.js");
 
 const BRAND = ".gg/chuppys";
-const WHITE = 0xffffff;
+const WHITE = 0xF8E8D8;
 const VOUCH_BEIGE = 0xF8E8D8; // matched from the uploaded Chuppys art
 const EPHEMERAL = MessageFlags.Ephemeral;
-const CATEGORY_EMOJI = "<:zymochadance:1565501941675462719>";
-const BEAR_THUMBNAIL_URL = "https://cdn.discordapp.com/emojis/1561197586554036318.png?size=128&quality=lossless";
 const CLIENT_ROLE_ID = "1550373434301878282";
 
 const CHANNELS = Object.freeze({personal:"1562227276051910676",market:"1530811494168657980",giveaway:"1572974320781885450",invite:"1572972324930724041",converter:"1573189115162402857",middleman:"1579294838396813363"});
@@ -58,31 +58,31 @@ function ratingProof(sub,ratingDescription,proofDescription){return sub.addInteg
 
 const vouchCommand=new SlashCommandBuilder().setName("vouch").setDescription("Submit a Chuppys Market, Giveaway, Invite, Converter, or Middleman vouch.")
  .addSubcommand(sub=>{
-  sub.setName("market").setDescription(`${CATEGORY_EMOJI} Market Purchase or Cash Out vouch.`);
+  sub.setName("market").setDescription("Market Purchase or Cash Out vouch.");
   person(sub,"seller","Choose the seller you purchased from or cashed out with.",SELLERS);
   sub.addStringOption(o=>o.setName("transaction").setDescription("Choose Purchase or Cash Out.").setRequired(true).addChoices({name:"Purchase",value:"purchase"},{name:"Cash Out",value:"cashout"}));
   textOption(sub,"items","Type what you purchased or cashed out.");
   return ratingProof(sub,"Rate your experience from 1 to 5.","Upload a screenshot of your purchase or cash out.");
  })
  .addSubcommand(sub=>{
-  sub.setName("giveaway").setDescription(`${CATEGORY_EMOJI} Vouch for a Giveaway reward.`);
+  sub.setName("giveaway").setDescription(`Vouch for a Giveaway reward.`);
   person(sub,"host","Choose your giveaway host.",SELLERS);
   return ratingProof(sub,"Rate your giveaway experience from 1 to 5.","Upload proof that you received your giveaway.");
  })
  .addSubcommand(sub=>{
-  sub.setName("invite").setDescription(`${CATEGORY_EMOJI} Vouch for an Invite Challenge reward.`);
+  sub.setName("invite").setDescription(`Vouch for an Invite Challenge reward.`);
   person(sub,"host","Choose minitwxn or twxn.",SPECIAL_HOSTS);
   return ratingProof(sub,"Rate your Invite Challenge experience from 1 to 5.","Upload proof of your Invite Challenge reward.");
  })
  .addSubcommand(sub=>{
-  sub.setName("converter").setDescription(`${CATEGORY_EMOJI} Vouch for Converter Fees.`);
+  sub.setName("converter").setDescription(`Vouch for Converter Fees.`);
   person(sub,"converter","Choose minitwxn or twxn as your converter.",SPECIAL_HOSTS);
   textOption(sub,"conversion","What money or payment method did you convert?");
   textOption(sub,"fee","How much was the converter fee? Example: $2",100);
   return ratingProof(sub,"Rate your conversion experience from 1 to 5.","Upload a screenshot proving the conversion.");
  })
  .addSubcommand(sub=>{
-  sub.setName("middleman").setDescription(`${CATEGORY_EMOJI} Vouch for a completed Middleman trade.`);
+  sub.setName("middleman").setDescription(`Vouch for a completed Middleman trade.`);
   person(sub,"middleman","Choose minitwxn or twxn as your middleman.",SPECIAL_HOSTS);
   textOption(sub,"trade","What was traded?");
   ratingProof(sub,"Rate your middleman experience from 1 to 5.","Upload a screenshot of your completed trade.");
@@ -189,11 +189,13 @@ async function refreshOneVouch(message,footerPath){
   const inUse=remaining.some(e=>[e===original&&replaceImage?replaceImage:e.image?.url,e.thumbnail?.url,e.footer?.iconURL,e.author?.iconURL].some(url=>imageName(url)===a.name));
   if(!inUse)remove.add(a.id);
  }
- let changed=newContent!==content||oldDivider.length>0||remove.size>0||!!replaceImage||original.color!==VOUCH_BEIGE;
+ let changed=newContent!==content||oldDivider.length>0||remove.size>0||!!replaceImage||original.color!==VOUCH_BEIGE||original.thumbnail?.url!==bunny.url("vouch");
  const embeds=remaining.map(e=>{
   const json=e.toJSON();
   if(e===original){
    json.color=VOUCH_BEIGE;
+    json.thumbnail={url:bunny.url("vouch")};
+    for(const part of [json.author,json.footer])if(part?.icon_url&&/\/emojis\//i.test(part.icon_url))delete part.icon_url;
    if(replaceImage)json.image={url:replaceImage};
    // Remove the plain brand footer, but keep routing/deduplication markers.
    if(json.footer&&String(json.footer.text||'').trim()===BRAND){delete json.footer;changed=true;}
@@ -265,7 +267,7 @@ async function registerVouch(client){
 }
 
 function makeClientRequiredEmbed(){
- return new EmbedBuilder().setColor(WHITE).setDescription("You need the **client** role to submit a vouch!\n\nThank you for shopping at **.gg/chuppys**.\n\nPlease visit the client verification message and click the **client** button to receive your role.\n\nOnce you have the role, you can use `/vouch` successfully.").setFooter({text:BRAND});
+ return new EmbedBuilder().setColor(WHITE).setThumbnail(bunny.url("verify")).setDescription("You need the **client** role to submit a vouch!\n\nThank you for shopping at **.gg/chuppys**.\n\nPlease visit the client verification message and click the **client** button to receive your role.\n\nOnce you have the role, you can use `/vouch` successfully.").setFooter({text:BRAND});
 }
 
 function validateVouch({sellerId,userId,rating,proof,vouchType,transaction,items,conversion,fee,trade,feedback}){
@@ -323,7 +325,7 @@ function makeVouchEmbed({sellerId,userId,rating,proof,vouchType,transaction,item
 **proof:** 📎 ${safeText(proof.name||"Vouch proof",200)}
 
 *thank you for vouching! shop again ♡*`;
- const embed=new EmbedBuilder().setColor(VOUCH_BEIGE).setTitle("NEW VOUCH").setDescription(description).setThumbnail(BEAR_THUMBNAIL_URL).setTimestamp();
+ const embed=new EmbedBuilder().setColor(VOUCH_BEIGE).setTitle("NEW VOUCH").setDescription(description).setThumbnail(bunny.url("vouch")).setTimestamp();
  return embed.setImage(proof.url);
 }
 
