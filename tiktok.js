@@ -1,4 +1,6 @@
 "use strict";
+const bunny = require("./chuppy-emojis");
+
 
 // ============================================================
 // CHUPPYS TIKTOK LIVE NOTIFICATIONS
@@ -51,13 +53,9 @@ const {
 const LIVE_CHANNEL_ID =
   "1574946167274348544";
 
-const THUMBNAIL_EMOJI_ID =
-  "1575025948993003590";
 
-const THUMBNAIL_URL =
-  `https://cdn.discordapp.com/emojis/${THUMBNAIL_EMOJI_ID}.png?size=128&quality=lossless`;
 
-const EMBED_COLOR = 0xffffff;
+const EMBED_COLOR = 0xF8E8D8;
 
 const FOOTER_TEXT = ".gg/chuppys";
 
@@ -746,7 +744,7 @@ function createLiveEmbed(account, test = false) {
     )
 
     .setThumbnail(
-      THUMBNAIL_URL
+      bunny.url("live")
     )
 
     .setFooter({
@@ -1519,7 +1517,7 @@ async function showTikTokStatus(
     )
 
     .setThumbnail(
-      THUMBNAIL_URL
+      bunny.url("live")
     )
 
     .setFooter({
