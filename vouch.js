@@ -91,7 +91,7 @@ const vouchCommand=new SlashCommandBuilder().setName("vouch").setDescription("Su
 
 // Staff-only migration. Edits existing bot posts instead of reposting them.
 const refreshCommand=new SlashCommandBuilder().setName('refreshvouches')
- .setDescription('Refresh vouch colors, seller mentions and remove old bunny banners')
+ .setDescription('Refresh vouch colors, seller mentions, bunny reactions and old banners')
  .setDefaultMemberPermissions(PermissionsBitField.Flags.ManageGuild)
  .addChannelOption(o=>o.setName('channel').setDescription('Optional: refresh just one vouch channel'))
  .addStringOption(o=>o.setName('before').setDescription('Optional: resume before a message ID (requires channel)'));
@@ -133,18 +133,34 @@ function findVouchRecipient(embed){
  const ids=new Set();
  const labels=/^(?:seller|host|converter|middle\s*man|giveaway host|vouched for|sold by)$/i;
  for(const line of String(embed.description||'').split(/\r?\n/)){
-  const plain=line.replace(/\*\*/g,'').replace(/^\s*[-•]\s*/,'').trim();
+  const plain=line.replace(/<a?:[A-Za-z0-9_]+:\d+>/g,'').replace(/\*\*/g,'').replace(/^\s*[-•]\s*/,'').trim();
   const match=plain.match(/^([^:]+):\s*<@!?(\d{17,20})>\s*$/);
   if(match&&labels.test(match[1].trim()))ids.add(match[2]);
  }
  for(const field of embed.fields||[]){
   const match=String(field.value||'').trim().match(/^<@!?(\d{17,20})>$/);
-  if(match&&labels.test(String(field.name||'').replace(/\*/g,'').replace(/:\s*$/,'').trim()))ids.add(match[1]);
+  if(match&&labels.test(String(field.name||'').replace(/<a?:[A-Za-z0-9_]+:\d+>/g,'').replace(/\*/g,'').replace(/:\s*$/,'').trim()))ids.add(match[1]);
  }
  return ids.size===1?[...ids][0]:null;
 }
+const OLD_VOUCH_REACTION_IDS = new Set(["1561094713153429746","1561197586554036318","1565501941675462719","1579970442259730473","1579949406843838495","1579995614047903795"]);
+function cleanVouchEmojiText(value){
+ return typeof value === "string" ? value.replace(/<a?:[A-Za-z0-9_]+:(\d{17,20})>/g,(tag,id)=>OLD_VOUCH_REACTION_IDS.has(id)||/mocha|bear/i.test(tag)?bunny.tag("vouch"):tag) : value;
+}
+async function refreshVouchReaction(message){
+ const target=bunny.id("vouch");
+ let added=0,removed=0;
+ if(!message.reactions.cache.some(r=>r.me&&r.emoji.id===target)){await message.react(target);added++;}
+ for(const r of [...message.reactions.cache.values()]){
+  if(!r.me||r.emoji.id===target)continue;
+  if(OLD_VOUCH_REACTION_IDS.has(r.emoji.id)||/mocha|bear/i.test(r.emoji.name||"")||(!r.emoji.id&&r.emoji.name==="🤍")){
+   await r.users.remove(message.client.user.id);removed++;
+  }
+ }
+ return {added,removed};
+}
 function isVouchTitle(title){
- return /^(?:new vouch|(?:market|purchase|cash[ -]?out|giveaway|invite(?: challenge)?|converter|middle\s*man) vouch)$/i.test(String(title||'').trim());
+ return /^(?:new vouch|(?:market|purchase|cash[ -]?out|giveaway|invite(?: challenge)?|converter|middle\s*man) vouch)$/i.test(String(title||'').replace(/<a?:[A-Za-z0-9_]+:\d+>/g,'').trim());
 }
 async function refreshOneVouch(message,footerPath){
  if(message.author?.id!==message.client.user.id)return {changed:false,issues:[]};
@@ -155,11 +171,11 @@ async function refreshOneVouch(message,footerPath){
  const mention=sellerId?`<@${sellerId}>`:null;
  const content=message.content||'';
  // Preserve existing text. Never replace an ambiguous or conflicting mention.
- let newContent=content;
+ let newContent=cleanVouchEmojiText(content);
  if(!mention)issues.push('Seller could not be identified safely');
  else if(!new RegExp(`<@!?${sellerId}>`).test(content)){
   if(/<@!?\d{17,20}>/.test(content))issues.push('Existing mention conflicts with labelled seller; left unchanged');
-  else if((mention+(content?'\n'+content:'')).length<=2000)newContent=mention+(content?'\n'+content:'');
+  else if((mention+(newContent?'\n'+newContent:'')).length<=2000)newContent=mention+(newContent?'\n'+newContent:'');
   else issues.push('Message text too long to add mention');
  }
  const name=imageName(original.image?.url);
@@ -195,7 +211,9 @@ async function refreshOneVouch(message,footerPath){
   if(e===original){
    json.color=VOUCH_BEIGE;
     json.thumbnail={url:bunny.url("vouch")};
-    for(const part of [json.author,json.footer])if(part?.icon_url&&/\/emojis\//i.test(part.icon_url))delete part.icon_url;
+    for(const part of [json.author,json.footer])if(part?.icon_url&&/\/emojis\//i.test(part.icon_url)){delete part.icon_url;changed=true;}
+    for(const key of ["title","description"]){const cleaned=cleanVouchEmojiText(json[key]);if(cleaned!==json[key]){json[key]=cleaned;changed=true;}}
+    for(const f of json.fields||[])for(const key of ["name","value"]){const cleaned=cleanVouchEmojiText(f[key]);if(cleaned!==f[key]){f[key]=cleaned;changed=true;}}
    if(replaceImage)json.image={url:replaceImage};
    // Remove the plain brand footer, but keep routing/deduplication markers.
    if(json.footer&&String(json.footer.text||'').trim()===BRAND){delete json.footer;changed=true;}
@@ -203,52 +221,59 @@ async function refreshOneVouch(message,footerPath){
   return new EmbedBuilder(json);
  });
  if(changed){
-  const payload={embeds,allowedMentions:{parse:[],users:sellerId?[sellerId]:[],repliedUser:false}};
+  const payload={embeds,allowedMentions:{parse:[],repliedUser:false}};
   if(newContent!==content)payload.content=newContent;
   if(remove.size||files.length){payload.attachments=keep.filter(a=>!remove.has(a.id)).map(a=>({id:a.id}));payload.files=files;}
   await message.edit(payload);
  }
- return {changed,issues};
+ let reaction={added:0,removed:0};
+ try{reaction=await refreshVouchReaction(message);}catch(e){issues.push('Bunny reaction: '+e.message);}
+ return {changed,issues,...reaction};
 }
 async function refreshVouches(i){
  if(!i.inGuild()||!i.memberPermissions?.has(PermissionsBitField.Flags.ManageGuild))return replyPrivate(i,'Only staff with Manage Server can refresh vouches.');
- if(refreshing)return replyPrivate(i,'A vouch refresh is already running.');
  const chosen=i.options.getChannel('channel'),resume=i.options.getString('before');
  if(chosen&&!Object.values(CHANNELS).includes(chosen.id))return replyPrivate(i,'Select one of the configured vouch channels.');
  if(resume&&(!chosen||!/^\d{17,20}$/.test(resume)))return replyPrivate(i,'To resume, select a vouch channel and enter a valid message ID.');
+ await i.deferReply({flags:EPHEMERAL});
+ try {const result=await refreshGuildVouches(i.guild,chosen?.id,resume);return i.editReply({content:result.text,allowedMentions:{parse:[]}});}
+ catch(e){return replyPrivate(i,'Vouch refresh stopped: '+safeText(e.message,250));}
+}
+async function refreshGuildVouches(guild,chosenId,resume){
+ if(refreshing)throw Error('A vouch refresh is already running.');
+ if(chosenId&&!Object.values(CHANNELS).includes(chosenId))throw Error('Invalid vouch channel');
  const fs=require('node:fs'),path=require('node:path');
  const footerPath=['chuppys-footer.png','chuppys-vouch-brand.png','portfolio-footer.png'].map(n=>path.join(__dirname,n)).find(p=>fs.existsSync(p));
  refreshing=true;
- let updated=0,skipped=0,failed=0,review=0;const errors=[];
+ let updated=0,skipped=0,failed=0,review=0,added=0,removed=0;const errors=[];
  const deadline=Date.now()+9*60*1000;
+ const result=(extra='')=>({updated,failed,text:`Vouches: ${updated} updated, ${skipped} unchanged, ${review} need review, ${failed} failed. Bunny reactions added: ${added}; old bot reactions removed: ${removed}.${extra}${errors.length?'\n'+errors.join('\n'):''}`});
  try{
-  await i.deferReply({flags:EPHEMERAL});
-  for(const id of chosen?[chosen.id]:Object.values(CHANNELS)){
+  for(const id of chosenId?[chosenId]:Object.values(CHANNELS)){
    let before=resume||undefined;
    try{
-    const channel=await i.guild.channels.fetch(id);
+    const channel=await guild.channels.fetch(id);
     if(!channel?.messages)throw Error('Channel unavailable');
     while(true){
-     const page=await channel.messages.fetch({limit:100,...(before?{before}:{})});
+     const page=await channel.messages.fetch({limit:100,cache:false,...(before?{before}:{})});
      if(!page.size)break;
      const ordered=[...page.values()].sort((a,b)=>BigInt(a.id)>BigInt(b.id)?-1:1);
      for(const message of ordered){
-      if(Date.now()>deadline){return await i.editReply(`Updated ${updated} | unchanged ${skipped} | needs review ${review} | failed ${failed}. Time limit reached in <#${id}>. Resume using /refreshvouches with channel and before: ${before||"(leave blank)"}. Other channels may still need refreshing.`);}
+      if(Date.now()>deadline)return result(` Time limit in <#${id}>; resume /refreshvouches channel:<#${id}> before:${before||'(omit)'}. Other channels may remain.`);
       try{
-       const result=await refreshOneVouch(message,footerPath);
-       if(result.changed)updated++;else skipped++;
-       if(result.issues.length){review++;console.warn('[VOUCH REFRESH REVIEW]',message.id,result.issues.join('; '));if(errors.length<3)errors.push(`${message.url} — ${safeText(result.issues.join('; '),200)}`);}
-      }
-      catch(e){failed++;console.warn('[VOUCH REFRESH]',message.id,e.message);if(errors.length<3)errors.push(`${message.url} — ${safeText(e.message,120)}`);}
+       const r=await refreshOneVouch(message,footerPath);
+       if(r.changed)updated++;else skipped++;
+       added+=r.added||0;removed+=r.removed||0;
+       if(r.issues.length){review++;console.warn('[VOUCH REFRESH REVIEW]',message.id,r.issues.join('; '));if(errors.length<3)errors.push(`${message.url} — ${safeText(r.issues.join('; '),150)}`);}
+      }catch(e){failed++;console.warn('[VOUCH REFRESH]',message.id,e.message);if(errors.length<3)errors.push(`${message.url} — ${safeText(e.message,120)}`);}
       before=message.id;
      }
      if(page.size<100)break;
     }
    }catch(e){failed++;console.warn('[VOUCH REFRESH CHANNEL]',id,e.message);if(errors.length<3)errors.push(`<#${id}> — ${safeText(e.message,120)}`);}
   }
-  return await i.editReply({content:`Vouch refresh finished.\n**Updated:** ${updated}\n**Unchanged:** ${skipped}\n**Needs review (proof or seller):** ${review}\n**Failed:** ${failed}${errors.length?'\n'+errors.join('\n'):''}`,allowedMentions:{parse:[]}});
- }catch(e){console.error('[VOUCH REFRESH]',e);return replyPrivate(i,`Refresh stopped. Updated ${updated} messages. Check Render logs.`).catch(()=>{});}
- finally{refreshing=false;}
+  return result();
+ }finally{refreshing=false;}
 }
 
 async function registerVouch(client){
@@ -416,4 +441,4 @@ function setupVouch(client){
 }
 
 module.exports=setupVouch;
-Object.assign(module.exports,{VOUCH_CHANNEL_IDS:CHANNELS,SELLERS,SPECIAL_HOSTS,VOUCH_TYPES,MARKET_TRANSACTIONS,getSeller,getVouchChannelId});
+Object.assign(module.exports,{VOUCH_CHANNEL_IDS:CHANNELS,SELLERS,SPECIAL_HOSTS,VOUCH_TYPES,MARKET_TRANSACTIONS,getSeller,getVouchChannelId,refreshGuildVouches});
