@@ -34,22 +34,51 @@ async function composePortfolioImage(picture,footer){
  const divider=await sharp(footer,{limitInputPixels:40000000}).resize({width}).ensureAlpha().png().toBuffer({resolveWithObject:true});
  return sharp({create:{width,height:example.info.height+gap+divider.info.height,channels:4,background:{r:0,g:0,b:0,alpha:0}}}).composite([{input:example.data,left:Math.floor((width-example.info.width)/2),top:0},{input:divider.data,left:0,top:example.info.height+gap}]).webp({quality:94,alphaQuality:100}).toBuffer();
 }
-// Reuse a previously composed attachment on refresh; never stack the divider twice.
+// Prefer a single combined image. If processing fails, preserve the example
+// and show the divider in a second image-only embed in the same message.
 async function buildPortfolioMedia(starter,picture,footer){
  const previous=starter?.embeds.map(old=>old.image).find(img=>img?.url&&!isPortfolioFooter(img.url));
  const attachments=starter?[...starter.attachments.values()]:[];
- const existing=previous&&attachments.find(a=>imageNameMatches(previous.url,a.name)||a.url.split('?')[0]===previous.url.split('?')[0]);
- if(!picture&&existing?.name===PORTFOLIO_COMPOSITE_NAME){
-  return {image:'attachment://'+existing.name,files:[],attachments:[{id:existing.id}]};
+ const isFooterAttachment=a=>[PORTFOLIO_FOOTER_NAME,PORTFOLIO_LEGACY_FOOTER_NAME].includes(a.name);
+ const attachmentPath=url=>{try{const u=new URL(url);return ['cdn.discordapp.com','media.discordapp.net'].includes(u.hostname)&&u.pathname.startsWith('/attachments/')?u.pathname:null;}catch{return null;}};
+ const existing=previous&&attachments.find(a=>a.url.split('?')[0]===previous.url.split('?')[0]||previous.url==='attachment://'+a.name||(attachmentPath(a.url)&&attachmentPath(a.url)===attachmentPath(previous.url)));
+ const fallback=attachments.find(a=>!isFooterAttachment(a)&&(a.contentType?.startsWith('image/')||/\.(png|jpe?g|webp|gif)$/i.test(a.name||'')));
+ const original=existing||(!previous?fallback:null);
+ const branded=!picture&&(original?.name===PORTFOLIO_COMPOSITE_NAME||imageNameMatches(previous?.url,PORTFOLIO_COMPOSITE_NAME));
+ if(branded&&original?.name===PORTFOLIO_COMPOSITE_NAME)return {image:'attachment://'+original.name,files:[],attachments:[{id:original.id}]};
+ const source=picture?.url||original?.url||previous?.url||previous?.proxyURL;
+ const divider={attachment:footer,name:PORTFOLIO_FOOTER_NAME};
+ if(!source)return {image:PORTFOLIO_FOOTER_URL,files:[divider],attachments:[]};
+ let bytes;
+ try{
+  // Prefer the original attachment; retry the Discord media proxy if needed.
+  try{bytes=await downloadPortfolioImage(source);}
+  catch(error){if(picture||!previous?.proxyURL||previous.proxyURL===source)throw error;bytes=await downloadPortfolioImage(previous.proxyURL);}
+  const combined=branded?bytes:await composePortfolioImage(bytes,footer);
+  return {image:'attachment://'+PORTFOLIO_COMPOSITE_NAME,files:[{attachment:combined,name:PORTFOLIO_COMPOSITE_NAME}],attachments:[]};
+ }catch(error){
+  console.warn('[PORTFOLIO MEDIA FALLBACK]',error.message);
+  if(branded)return {image:source,files:[],attachments:[],warning:'Existing combined image retained by URL.'};
+  if(!picture&&original)return {image:'attachment://'+original.name,files:[divider],attachments:[{id:original.id}],separate:true,warning:'Used separate divider to retain the existing image.'};
+  if(picture){
+   if(!bytes)throw Error('Could not read the new picture. Reattach it and retry.');
+   const ext=(picture.name?.match(/\.([a-z0-9]{1,8})$/i)?.[1]||'png').toLowerCase();
+   const filename='portfolio-image.'+ext;
+   return {image:'attachment://'+filename,files:[{attachment:bytes,name:filename},divider],attachments:[],separate:true,warning:'Used separate divider because image processing failed.'};
+  }
+  // A remote existing embed may not be downloadable but can still be referenced.
+  return {image:source,files:[divider],attachments:[],separate:true,warning:'Kept the old image URL; reattach the original if it no longer displays.'};
  }
- const fallback=attachments.find(a=>![PORTFOLIO_FOOTER_NAME,PORTFOLIO_LEGACY_FOOTER_NAME].includes(a.name)&&(a.contentType?.startsWith('image/')||/\.(png|jpe?g|webp|gif)$/i.test(a.name||'')));
- const source=picture?.url||existing?.url||previous?.proxyURL||previous?.url||fallback?.url;
- if(!source)return {image:PORTFOLIO_FOOTER_URL,files:[{attachment:footer,name:PORTFOLIO_FOOTER_NAME}],attachments:[]};
- // Older branded posts without a retained attachment are copied as-is rather than recomposed.
- const alreadyBranded=!picture&&(imageNameMatches(previous?.url,PORTFOLIO_COMPOSITE_NAME)||(!previous&&fallback?.name===PORTFOLIO_COMPOSITE_NAME));
- const bytes=await downloadPortfolioImage(source);
- const combined=alreadyBranded?bytes:await composePortfolioImage(bytes,footer);
- return {image:'attachment://'+PORTFOLIO_COMPOSITE_NAME,files:[{attachment:combined,name:PORTFOLIO_COMPOSITE_NAME}],attachments:[]};
+}
+
+function safePortfolioError(error){
+ const code=String(error?.code||'');
+ const known={'50001':'Missing Access','50013':'Missing Permissions','50035':'Invalid Form Body (check forum tags or image)','10008':'Unknown Message','10003':'Unknown Channel','40058':'Forum tags are required','50083':'Thread is archived','40005':'Attachment too large'};
+ if(known[code])return known[code]+' ('+code+')';
+ const msg=String(error?.message||'');
+ if(/Cannot find module ['"]sharp['"]/.test(msg))return 'Sharp is not installed';
+ if(/Could not read the new picture|Could not finish scanning archived portfolio posts|Cannot edit the original portfolio message|Matching forum post is not owned|Forum requires a tag/.test(msg))return msg.slice(0,150);
+ return 'Unexpected error'+(/^[A-Z0-9_]{1,40}$/.test(code)?' ('+code+')':'')+'; check Render logs';
 }
 
 const QUEUE_CHANNEL = '1578530841741762681';
@@ -196,18 +225,22 @@ function init({client,isVerificationStaff,brand,guildId}) {
    if(picture&&!(picture.contentType||'').startsWith('image/'))return i.editReply('Please attach an image.');
    const rows=customRequested?[['custom',clean(customName),Math.round(customPrice*100),clean(customDesc)]]:feature?ITEMS.filter(r=>r[0]===feature):ITEMS;
    if(!rows.length)return i.editReply('Unknown portfolio feature.');
-   if(!fs.existsSync(PORTFOLIO_FOOTER_PATH))return i.editReply('Missing chuppys-footer.png. Upload it beside commissions.js and redeploy.');
+   const footerPath=[PORTFOLIO_FOOTER_PATH,path.join(__dirname,PORTFOLIO_LEGACY_FOOTER_NAME)].find(p=>fs.existsSync(p));
+   if(!footerPath)return i.editReply('Missing chuppys-footer.png (or portfolio-footer.png). Upload it beside commissions.js and redeploy.');
    if(portfolioBusy.has(i.guildId))return i.editReply('A portfolio update is already running. Try again shortly.');
    portfolioBusy.add(i.guildId);
-   const results=[];
+   const results=[],failures=[];
+   let stage='loading portfolio forum';
    try {
-    const footer=await fs.promises.readFile(PORTFOLIO_FOOTER_PATH);
+    const footer=await fs.promises.readFile(footerPath);
     const forum=await i.guild.channels.fetch(PORTFOLIO_CHANNEL);
     if(!forum||forum.type!==ChannelType.GuildForum)return i.editReply('The configured portfolio channel must be a Forum channel.');
     // Discover both active and archived posts, including after a restart.
     const found=new Map();
+    stage='scanning active posts';
     const active=await forum.threads.fetchActive();
     for(const t of active.threads.values())if(t.parentId===forum.id)found.set(t.id,t);
+    stage='scanning archived posts';
     let before;
     while(true){
      const page=await forum.threads.fetchArchived({type:'public',limit:100,...(before?{before}:{})});
@@ -220,10 +253,20 @@ function init({client,isVerificationStaff,brand,guildId}) {
     for(const row of rows){
      const [key,label,cents]=row;
      const title=`${label} — ${money(cents)}`;
+     stage=label;
+     try{
      // Rename the existing Leave post to Basic leave instead of creating a duplicate.
-     const matchesLabel=(t,value)=>t.name.toLowerCase()===value.toLowerCase()||t.name.toLowerCase().startsWith(value.toLowerCase()+' — ');
-     const matches=[...found.values()].filter(t=>t.ownerId===client.user.id&&(matchesLabel(t,label)||(key==='basic-leave'&&matchesLabel(t,'Leave')))).sort((a,b)=>Number(matchesLabel(b,label))-Number(matchesLabel(a,label))||a.createdTimestamp-b.createdTimestamp);
-     let thread=matches[0];
+     const normalize=value=>String(value).trim().toLowerCase().replace(/\s+/g,' ');
+     const aliases={
+      'basic-welcome':['Basic welc'], 'advanced-welcome':['Adv welcome','Adv welc','Advanced welc'],
+      'basic-leave':['Leave','Basic leave'], 'advanced-leave':['Adv leave']
+     };
+     const matchesLabel=(t,value)=>{const n=normalize(t.name),v=normalize(value);return n===v||n.startsWith(v+' — ')||n.startsWith(v+' - $')||n.startsWith(v+' – ');};
+     const matching=[...found.values()].filter(t=>[label,...(aliases[key]||[])].some(value=>matchesLabel(t,value)));
+     const matches=matching.filter(t=>t.ownerId===client.user.id).sort((a,b)=>Number(matchesLabel(b,label))-Number(matchesLabel(a,label))||a.createdTimestamp-b.createdTimestamp);
+     // Never silently create a duplicate when the matching post belongs to someone else.
+     if(!matches.length&&matching.length)throw Error('Matching forum post is not owned by this bot; Discord cannot edit another author’s starter message.');
+     let thread=matches.find(t=>t.id===i.channelId)||matches[0];
      const e=new EmbedBuilder().setColor(PORTFOLIO_COLOR).setTitle('portfolio').setDescription(priceText([row])).setThumbnail(thumb('portfolio'));
      let starter=null;
      if(thread){
@@ -236,21 +279,32 @@ function init({client,isVerificationStaff,brand,guildId}) {
      const media=await buildPortfolioMedia(starter,picture,footer);
      e.setImage(media.image);
      const message={embeds:[e],allowedMentions:none,files:media.files};
+     if(media.separate)message.embeds.push(new EmbedBuilder().setColor(PORTFOLIO_COLOR).setImage(PORTFOLIO_FOOTER_URL));
      if(starter)message.attachments=media.attachments;
      if(thread){
       await starter.edit(message);
       if(thread.name!==title)await thread.setName(title);
       results.push('Updated: '+thread.url);
      }else{
-      thread=await forum.threads.create({name:title,message,reason:'Commission portfolio'});
+      const tags=forum.availableTags||[];
+      const required=forum.flags?.has?.(16)===true; // Discord RequireTag channel flag
+      const eligible=tags.filter(t=>!t.moderated);
+      if(required&&eligible.length!==1)throw Error('Forum requires a tag. Configure a single unmoderated tag or disable the required-tag setting.');
+      thread=await forum.threads.create({name:title,message,reason:'Commission portfolio',...(required?{appliedTags:[eligible[0].id]}:{})});
       found.set(thread.id,thread);
       results.push('Created: '+thread.url);
      }
+     if(media.warning)results[results.length-1]+=' — '+media.warning;
+     }catch(error){
+      console.error('[PORTFOLIO POST]',label,error);
+      failures.push(label+': '+safePortfolioError(error));
+     }
     }
-    return i.editReply(results.join('\n'));
+    const summary=[...results,...failures.map(f=>'Failed: '+f)].join('\n');
+    return i.editReply(summary.length<=1900?summary:`Updated or created: ${results.length}. Failed: ${failures.length}.\n`+failures.join('\n').slice(0,1700));
    }catch(error){
     console.error('[PORTFOLIO]',error);
-    return i.editReply((results.length?results.join('\n')+'\n\n':'')+'Portfolio update stopped. Check Render logs, bot permissions, forum tags, and the sharp dependency. If an old image cannot be downloaded, reattach its original picture and retry.');
+    return i.editReply('Portfolio failed while '+stage+': '+safePortfolioError(error)+'. Check Render logs for [PORTFOLIO].');
    }finally{portfolioBusy.delete(i.guildId);}
   }
   if(!payload)return i.editReply('Unknown commission command.');
