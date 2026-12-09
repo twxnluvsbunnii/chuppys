@@ -30,7 +30,7 @@ const bunny = require("./chuppy-emojis");
 // ============================================================
 
 const http = require("http");
-const { createHash } = require("node:crypto");
+const { createHash, timingSafeEqual } = require("node:crypto");
 const path = require("node:path");
 const fs = require("node:fs");
 
@@ -63,7 +63,38 @@ const {
 
 const PORT = Number(process.env.PORT) || 3000;
 
+// Read-only commission queue feedfor the separate private development bot.
+// Reads the same atomic JSON snapshot that commissions.js writes; no order mutations.
+async function serveDevCommissionQueue(req, res) {
+  const respond = (status, body) => {
+    res.writeHead(status, {"Content-Type":"application/json; charset=utf-8", "Cache-Control":"no-store"});
+    res.end(JSON.stringify(body));
+  };
+  const secret = process.env.COMMISSION_SYNC_SECRET || "";
+  const guildId = process.env.DISCORD_GUILD_ID;
+  if (secret.length < 32 || !/^\d{17,20}$/.test(guildId || "")) return respond(503, {error:"Commission feed not configured"});
+  const digest = value => createHash("sha256").update(value).digest();
+  if (!timingSafeEqual(digest(req.headers.authorization || ""), digest("Bearer " + secret))) return respond(401, {error:"Unauthorized"});
+  if (req.method !== "GET") return respond(405, {error:"Method not allowed"});
+  if (!client.isReady()) return respond(503, {error:"Main bot not ready"});
+  try {
+    const dir = process.env.COMMISSION_DATA_DIR || process.env.SPENDING_DATA_DIR || process.env.BILL_DATA_DIR || process.env.DATA_DIR || __dirname;
+    const file = path.join(dir, "commissions.json");
+    let raw;
+    try { raw = await fs.promises.readFile(file, "utf8"); }
+    catch (error) { if (error.code === "ENOENT") return respond(200, {guild:guildId, storageExists:false, orders:[]}); throw error; }
+    const data = JSON.parse(raw);
+    if (!data || typeof data !== "object" || Array.isArray(data)) throw Error("Invalid commission data");
+    const orders = Object.values(data).filter(g => g && g.guild === guildId && /^\d{17,20}$/.test(g.id || "") && ["Noted","Processing","Completed"].includes(g.status)).map(g => ({id:g.id,guild:g.guild,customer:g.customer,order:g.order,total:g.total,pass:g.pass,status:g.status,created:g.created,updated:g.updated||g.created}));
+    return respond(200, {guild:guildId, storageExists:true, orders});
+  } catch (error) {
+    console.error("[DEV QUEUE FEED]", error.message);
+    return respond(500, {error:"Could not read commission queue"});
+  }
+}
+
 http.createServer((req, res) => {
+  if (req.url === "/internal/commissions/sync") return void serveDevCommissionQueue(req, res);
   if (["/internal/stock/poll", "/internal/stock/result"].includes(req.url)) {
     return require("./bill-integrations").handle(req,res);
   }
