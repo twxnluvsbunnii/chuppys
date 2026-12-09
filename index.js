@@ -818,6 +818,14 @@ const CHUPPY_COMMAND = new SlashCommandBuilder()
           .setRequired(false)
           .addChoices({ name: "Purchase", value: "purchase" }, { name: "Cash-out", value: "cashout" })
       )
+  )
+  .addSubcommand(subcommand =>
+    subcommand
+      .setName("request")
+      .setDescription("Request a custom payment without using stock inventory.")
+      .addUserOption(option => option.setName("customer").setDescription("Who should receive the payment request?").setRequired(true))
+      .addNumberOption(option => option.setName("amount").setDescription("Amount in USD, for example 12.50.").setMinValue(0.01).setMaxValue(1000000).setRequired(true))
+      .addStringOption(option => option.setName("reason").setDescription("What is this payment for? (optional)").setMaxLength(1000).setRequired(false))
   );
 
 const HELP_COMMAND = new SlashCommandBuilder()
@@ -5505,7 +5513,7 @@ function canUseHelp(interaction) {
 
 function makeHelpEmbeds(registered = []) {
   const groups = [
-    ["General Commands", ["/help", "/question", "/request", "/vouch", "/chuppy bill", ",pay", ",dman", ",vynx", ",boom", ",afk [reason]", ",client", ",verify"]],
+    ["General Commands", ["/help", "/question", "/request", "/vouch", "/chuppy bill", "/chuppy request", ",pay", ",dman", ",vynx", ",boom", ",afk [reason]", ",client", ",verify"]],
     ["Commissions", ["/schedule", "/fastpass", "/prices", "/portfolio", "/queue add", "/queue list", "/queue panel"]],
     ["Giveaways", [",winner @user", "/giveaway start", "/giveaway end", "/giveaway reroll", "/giveaway cancel", "/giveaway list", "/giveaway refresh"]],
     ["Utilities", ["/timer create", "/timer list", "/timer cancel", "/calculator"]],
@@ -5523,7 +5531,7 @@ function makeHelpEmbeds(registered = []) {
     ["Testing", ["!testwelcome", "!testgoodbye"]]
   ];
   // Discover slash commands, including module subcommands, from this bot only.
-  const slash = new Set(["/vouch", "/help", "/question", "/request", "/chuppy bill", "/ticketpanel"]);
+  const slash = new Set(["/vouch", "/help", "/question", "/request", "/chuppy bill", "/chuppy request", "/ticketpanel"]);
   const registeredDescriptions = {};
   function walk(prefix, options, description) {
     const children = (options || []).filter(o => o.type === 1 || o.type === 2);
@@ -5545,7 +5553,7 @@ function makeHelpEmbeds(registered = []) {
     "/giveaway start": "Start a giveaway", "/giveaway end": "End a giveaway early", "/giveaway reroll": "Replace one selected winner or reroll all", "/giveaway cancel": "Cancel a giveaway", "/giveaway list": "View active giveaways",
     "!ranked": "Post ranked roles", "!robuxcashout": "Post Robux cash-out information",
     "/help": "Command menu", "/question": "Ask a question", "/request": "Request stock",
-    "/vouch": "Submit a vouch", "/chuppy bill": "Create a customer bill",
+    "/vouch": "Submit a vouch", "/chuppy bill": "Create a customer bill", "/chuppy request": "Request a custom payment without stock",
     ",pay": "Payment methods", ",dman": "Dman payment methods", ",vynx": "Vynx payment methods", ",boom": "Boom message",
     ",afk [reason]": "Set AFK", ",client": "Client role panel", ",verify": "Verification welcome embed",
     "/timer create": "Create a reminder", "/timer list": "View your timers",
@@ -6616,6 +6624,101 @@ function makeBillButtons(customerId, disabled = false) {
   );
 }
 
+// Request payment buttons reveal only the selected method in a private response.
+// Encode the customer and stable method key in each button so they survive restarts.
+const REQUEST_PAYMENT_PREFIX = "chuppys_requestpay:";
+
+function requestPaymentKey(method) {
+  return createHash("sha256").update(String(method.name)).digest("hex").slice(0, 24);
+}
+
+function makeRequestPaymentButtons(customerId) {
+  const methods = paymentMethods();
+  const rows = [];
+  for (let offset = 0; offset < methods.length; offset += 3) {
+    rows.push(new ActionRowBuilder().addComponents(
+      methods.slice(offset, offset + 3).map(method => new ButtonBuilder()
+        .setCustomId(`${REQUEST_PAYMENT_PREFIX}${customerId}:${requestPaymentKey(method)}`)
+        .setLabel(method.name.slice(0, 80))
+        .setStyle(ButtonStyle.Secondary))
+    ));
+  }
+  return rows;
+}
+
+async function handleRequestPaymentButton(interaction) {
+  const match = interaction.customId.match(/^chuppys_requestpay:(\d{17,20}):([a-f0-9]{24})$/);
+  if (!match || !interaction.inGuild() || interaction.guildId !== GUILD_ID ||
+      interaction.message?.author?.id !== client.user.id) {
+    return interaction.reply(ephemeral("This payment request is unavailable."));
+  }
+  const [, customerId, methodKey] = match;
+  if (interaction.user.id !== customerId) {
+    return interaction.reply(ephemeral("Only the customer this request was sent to can view the payment details."));
+  }
+  const method = paymentMethods().find(item => requestPaymentKey(item) === methodKey);
+  if (!method) return interaction.reply(ephemeral("This payment method is no longer available. Please ask staff for a new request."));
+  const details = String(method.details || "Ask staff").replace(/[`\r\n]/g, " ").slice(0, 1000);
+  const embed = whiteEmbed(method.name.slice(0, 256),
+    "**Payment details**\n" + `\`${details}\`\n\n` +
+    "Send the amount shown in your payment request. Please confirm the recipient before sending and share a screenshot of your receipt in your ticket for staff to verify."
+  ).setThumbnail(bunny.url("bill")).setFooter(null);
+  const components = validPaymentUrl(method.url) ? [new ActionRowBuilder().addComponents(
+    new ButtonBuilder().setLabel("Open " + method.name.slice(0, 75)).setStyle(ButtonStyle.Link).setURL(method.url)
+  )] : [];
+  return interaction.reply({embeds: [embed], components, flags: EPHEMERAL, allowedMentions: NONE});
+}
+
+// A custom payment request is informational only: no inventory, checkout,
+// spending history or payment verification is modified by this command.
+async function handleChuppyRequest(interaction) {
+  if (!interaction.inGuild() || interaction.guildId !== GUILD_ID) {
+    return interaction.reply(ephemeral("This command only works in Chuppys."));
+  }
+  if (!isVerificationStaff(interaction.member) &&
+      !interaction.memberPermissions?.has(PermissionFlagsBits.ManageGuild)) {
+    return interaction.reply(ephemeral("Only authorized staff can request payments."));
+  }
+
+  const customer = interaction.options.getUser("customer", true);
+  const amount = interaction.options.getNumber("amount", true);
+  const reason = (interaction.options.getString("reason") || "").trim();
+  if (customer.bot || customer.id === interaction.user.id) {
+    return interaction.reply(ephemeral("Select a real customer other than yourself."));
+  }
+  if (!Number.isFinite(amount) || amount < 0.01 || amount > 1000000 ||
+      Math.abs(amount * 100 - Math.round(amount * 100)) > 0.000001) {
+    return interaction.reply(ephemeral("Enter a positive USD amount with no more than two decimal places."));
+  }
+
+  await interaction.deferReply({ flags: EPHEMERAL });
+  const member = await interaction.guild.members.fetch(customer.id).catch(() => null);
+  const channel = interaction.channel;
+  if (!member || !channel?.send || !channel.permissionsFor?.(member)?.has(PermissionFlagsBits.ViewChannel)) {
+    return interaction.editReply("The selected customer must be able to see this channel.");
+  }
+
+  const price = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" }).format(amount);
+  const embed = whiteEmbed(
+    "ᆞ› chuppy request ꒰ ꒱",
+    `Payment requested from <@${customer.id}>.\n\n` +
+    `**Amount due:** ${price} USD\n` +
+    (reason ? `**For:** ${safeText(reason, 1000)}\n` : "") +
+    "\nSelect a payment method below to privately view its payment details. " +
+    "Please send a screenshot of your receipt after paying so staff can verify it."
+  ).setThumbnail(bunny.url("bill")).setFooter(null);
+
+  // Use a hosted footer if configured; no standalone attachment above the embed.
+  if (/^https:\/\//i.test(PANEL_FOOTER_URL)) embed.setImage(PANEL_FOOTER_URL);
+  const sent = await channel.send({
+    content: `<@${customer.id}>`,
+    embeds: [embed],
+    components: makeRequestPaymentButtons(customer.id),
+    allowedMentions: { parse: [], users: [customer.id], repliedUser: false }
+  });
+  return interaction.editReply(`Payment request sent: ${sent.url}`);
+}
+
 async function handleChuppyBill(interaction) {
   if (!interaction.inGuild() || interaction.guildId !== GUILD_ID) {
     return interaction.reply(ephemeral("This command only works in Chuppys."));
@@ -6853,6 +6956,13 @@ client.on(
         if (interaction.options.getSubcommand() === "bill") {
           return await handleChuppyBill(interaction);
         }
+        if (interaction.options.getSubcommand() === "request") {
+          return await handleChuppyRequest(interaction);
+        }
+      }
+
+      if (interaction.isButton() && interaction.customId.startsWith(REQUEST_PAYMENT_PREFIX)) {
+        return await handleRequestPaymentButton(interaction);
       }
 
       if (interaction.isButton() && interaction.customId.startsWith("chuppys_checkout:")) {
