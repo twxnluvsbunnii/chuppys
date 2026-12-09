@@ -862,6 +862,98 @@ function installGrayButtonTheme() {
 installGrayButtonTheme();
 bunny.bind(client);
 
+// ============================================================
+// LOYAL CHUPPYS — SERVER TAG ANNOUNCEMENTS
+// Detect the actual Discord server identity, not nickname or text.
+// Existing tag wearers are silently baselined when the bot starts.
+// ============================================================
+const loyalTagStates = new Map();
+const LOYAL_TAG_CHANNEL_ID = "1580210950462640198";
+function loyalTagState(user) {
+  if (!user || !Object.hasOwn(user, "primary_guild")) return undefined;
+  const identity = user.primary_guild;
+  if (identity === null) return false;
+  if (!identity || !Object.hasOwn(identity, "identity_enabled")) return undefined;
+  return identity.identity_enabled === true && identity.identity_guild_id === GUILD_ID;
+}
+function cachedLoyalState(user) {
+  if (!user || user.primaryGuild === undefined) return undefined;
+  return user.primaryGuild?.identityEnabled === true && user.primaryGuild?.identityGuildId === GUILD_ID;
+}
+async function getLoyalTagChannel(guild) {
+  const channel = await guild.channels.fetch(LOYAL_TAG_CHANNEL_ID);
+  if (!channel || channel.guildId !== guild.id || ![ChannelType.GuildText, ChannelType.GuildAnnouncement].includes(channel.type)) {
+    throw Error("Loyal Chuppys channel 1580210950462640198 is not a valid text channel in this server");
+  }
+  return channel;
+}
+function makeLoyalTagEmbed(user) {
+  return new EmbedBuilder().setColor(WHITE)
+    .setAuthor({name:user.username, iconURL:user.displayAvatarURL({size:128})})
+    .setTitle("New Loyal Chuppy")
+    .setDescription(`Thank you <@${user.id}> for repping **${BRAND}** tag!`)
+    .setTimestamp();
+}
+async function sendLoyalTagAnnouncement(userId) {
+  const guild = await client.guilds.fetch(GUILD_ID);
+  const channel = await getLoyalTagChannel(guild);
+  const user = await client.users.fetch(userId);
+  await channel.send(announcementFooterPayload({embeds:[makeLoyalTagEmbed(user)],allowedMentions:{parse:[],repliedUser:false}}));
+}
+async function baselineLoyalTags() {
+  if (!GUILD_ID) return;
+  let after = "0";
+  // Paginated REST list: avoids polling each user individually.
+  while (true) {
+    const page = await client.rest.get(Routes.guildMembers(GUILD_ID), {query:new URLSearchParams({limit:"1000",after})});
+    if (!Array.isArray(page) || !page.length) break;
+    let highest = BigInt(after);
+    for (const member of page) {
+      const user=member.user;
+      if (!user?.id) continue;
+      const n=BigInt(user.id);if(n>highest)highest=n;
+      if (user.bot || loyalTagStates.has(user.id)) continue;
+      const state=loyalTagState(user);
+      if (state !== undefined) loyalTagStates.set(user.id,state);
+      // On a full REST user object, absent/null primary guild is no displayed tag.
+      else if (!Object.hasOwn(user,"primary_guild")) loyalTagStates.set(user.id,false);
+    }
+    if (page.length<1000 || highest===BigInt(after)) break;
+    after=highest.toString();
+  }
+  console.log(`[LOYAL TAG] Baselined ${loyalTagStates.size} members.`);
+  try{await getLoyalTagChannel(await client.guilds.fetch(GUILD_ID));}catch(e){console.warn("[LOYAL TAG]",e.message);}
+}
+client.once(Events.ClientReady, () => {
+  void baselineLoyalTags().catch(e=>console.error("[LOYAL TAG BASELINE]",e.message));
+});
+// Read the raw member update as well, so explicit null/removal and older v14
+// user structures are handled. Never treat a partial update as a removal.
+client.on("raw", packet => {
+  if (!["GUILD_MEMBER_UPDATE","GUILD_MEMBER_ADD","GUILD_MEMBER_REMOVE"].includes(packet.t) || packet.d?.guild_id !== GUILD_ID) return;
+  const user=packet.d.user;
+  if (!user?.id || user.bot) return;
+  if (packet.t === "GUILD_MEMBER_REMOVE") {loyalTagStates.delete(user.id);return;}
+  const next=loyalTagState(user);
+  if (next === undefined) return;
+  const old=loyalTagStates.has(user.id)?loyalTagStates.get(user.id):cachedLoyalState(client.users.cache.get(user.id));
+  loyalTagStates.set(user.id,next);
+  if (packet.t !== "GUILD_MEMBER_UPDATE" || old !== false || next !== true) return;
+  void sendLoyalTagAnnouncement(user.id).catch(e=>{
+    console.error("[LOYAL TAG ANNOUNCEMENT]",e.message);
+    if(loyalTagStates.get(user.id)===true)loyalTagStates.set(user.id,false);
+  });
+});
+// Staff preview. Does not change roles, tag states or ping a member.
+client.on(Events.MessageCreate, message => {
+  if(message.guild?.id!==GUILD_ID || message.author.bot || message.content.trim().toLowerCase()!==",testloyal" || !isVerificationStaff(message.member))return;
+  void sendLoyalTagAnnouncement(message.author.id).catch(e=>{
+    console.error("[LOYAL TAG TEST]",e.message);
+    void message.channel.send({content:"Could not send Loyal Chuppy preview. Check the destination channel and bot permissions.",allowedMentions:{parse:[]}}).catch(()=>{});
+  });
+});
+
+
 // Hide comma-prefixed command messages globally, including module commands.
 // Replies become ordinary channel messages so deleted command references cannot fail.
 client.prependListener(Events.MessageCreate, message => {
@@ -5124,7 +5216,7 @@ function makeHelpEmbeds(registered = []) {
     ",sellerrules": "Post seller rules and strike policy", ",r @user ub": "Remove blacklist and grant verified Chuppy role",
     "/schedule": "Post commission working hours", "/fastpass": "Post fast pass options", "/prices": "Post commission prices", "/portfolio": "Showcase commission features and pictures",
     "/queue add": "Add a commission order", "/queue list": "View active orders", "/queue panel": "Post queue information",
-    "/giveaway start": "Start a giveaway", "/giveaway end": "End a giveaway early", "/giveaway reroll": "Choose new winners", "/giveaway cancel": "Cancel a giveaway", "/giveaway list": "View active giveaways",
+    "/giveaway start": "Start a giveaway", "/giveaway end": "End a giveaway early", "/giveaway reroll": "Replace one selected winner or reroll all", "/giveaway cancel": "Cancel a giveaway", "/giveaway list": "View active giveaways",
     "!ranked": "Post ranked roles", "!robuxcashout": "Post Robux cash-out information",
     "/help": "Command menu", "/question": "Ask a question", "/request": "Request stock",
     "/vouch": "Submit a vouch", "/chuppy bill": "Create a customer bill",
