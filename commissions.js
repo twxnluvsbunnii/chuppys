@@ -1,4 +1,6 @@
 'use strict';
+const bunny = require("./chuppy-emojis");
+
 const fs = require('node:fs');
 const { timingSafeEqual, createHash } = require('node:crypto');
 const path = require('node:path');
@@ -51,8 +53,8 @@ async function buildPortfolioMedia(starter,picture,footer){
 }
 
 const QUEUE_CHANNEL = '1578530841741762681';
-const CLOCK = '1578529554845147262';
-const READ = '1578530164206215359';
+const CLOCK = 'queue';
+const READ = 'tutorial';
 const PREFIX = 'chuppys_commission:';
 const ITEMS = [
  ['basic-welcome','Basic welcome',150,'Sends a welcome message when someone joins.'],
@@ -96,7 +98,7 @@ commands.push(panel('commissionform','Send a private customer requirements form'
 const names = new Set(commands.map(c=>c.name));
 const none = {parse:[],repliedUser:false};
 const clean = s=>String(s).replace(/@/g,'＠');
-const thumb = id=>`https://cdn.discordapp.com/emojis/${id}.png?size=128&quality=lossless`;
+const thumb = key=>bunny.url(key);
 function init({client,isVerificationStaff,brand,guildId}) {
  const dir=process.env.COMMISSION_DATA_DIR||process.env.SPENDING_DATA_DIR||process.env.BILL_DATA_DIR||process.env.DATA_DIR||__dirname;
  fs.mkdirSync(dir,{recursive:true});
@@ -116,7 +118,7 @@ function init({client,isVerificationStaff,brand,guildId}) {
  const busy=new Set();
  const portfolioBusy=new Set();
  function save(){fs.writeFileSync(file+'.tmp',JSON.stringify(data,null,2));fs.renameSync(file+'.tmp',file);}
- const embed=(title,desc,id=CLOCK)=>new EmbedBuilder().setColor(0xffffff).setTitle(title).setDescription(desc).setThumbnail(thumb(id)).setFooter({text:brand});
+ const embed=(title,desc,id=CLOCK)=>new EmbedBuilder().setColor(PORTFOLIO_COLOR).setTitle(title).setDescription(desc).setThumbnail(thumb(title==='schedule'?'schedule':id)).setFooter({text:brand});
  const priceText = rows=>rows.map(([,name,cents,desc])=>`**${name} — ${money(cents)}**\n-# ${desc}`).join('\n\n');
  function orderPayload(g){
   const fee=Math.round(g.total*fast[g.pass]/100);
@@ -164,7 +166,7 @@ function init({client,isVerificationStaff,brand,guildId}) {
    if(!member||!i.channel.permissionsFor(member)?.has(PermissionFlagsBits.ViewChannel))return i.editReply('The customer must have access to this ticket.');
    if(orderId&&(!data[orderId]||data[orderId].guild!==i.guildId||data[orderId].customer!==customer.id||data[orderId].status==='Completed'))return i.editReply('Choose an active order belonging to this customer.');
    const id=i.id;intake[id]={guild:i.guildId,channel:i.channelId,customer:customer.id,orderId:orderId||null};saveIntake();
-   await i.channel.send({content:`<@${customer.id}>`,embeds:[embed('custom bot requirements','Please click below to tell us everything we need to build your bot.\n\n**Bot identity** — name and profile picture\n**Server setup** — server, channel and role IDs\n**Features** — requested systems, fast pass and hosting\n**Design** — colors, emojis and custom wording\n**Extras** — special requests and examples\n\n-# Attach screenshots or your bot profile picture in this ticket. Never send bot tokens, passwords or payment credentials.',READ)],components:[new ActionRowBuilder().addComponents(new ButtonBuilder().setCustomId(PREFIX+'intake:'+id).setLabel('Fill Out Form').setStyle(ButtonStyle.Secondary).setEmoji(READ))],allowedMentions:{parse:[],users:[customer.id]}});
+   await i.channel.send({content:`<@${customer.id}>`,embeds:[embed('custom bot requirements','Please click below to tell us everything we need to build your bot.\n\n**Bot identity** — name and profile picture\n**Server setup** — server, channel and role IDs\n**Features** — requested systems, fast pass and hosting\n**Design** — colors, emojis and custom wording\n**Extras** — special requests and examples\n\n-# Attach screenshots or your bot profile picture in this ticket. Never send bot tokens, passwords or payment credentials.',READ)],components:[new ActionRowBuilder().addComponents(new ButtonBuilder().setCustomId(PREFIX+'intake:'+id).setLabel('Fill Out Form').setStyle(ButtonStyle.Secondary).setEmoji(bunny.id(READ)))],allowedMentions:{parse:[],users:[customer.id]}});
    return i.editReply('Customer requirements form sent.');
   }
   if(name==='queue'){
@@ -222,7 +224,7 @@ function init({client,isVerificationStaff,brand,guildId}) {
      const matchesLabel=(t,value)=>t.name.toLowerCase()===value.toLowerCase()||t.name.toLowerCase().startsWith(value.toLowerCase()+' — ');
      const matches=[...found.values()].filter(t=>t.ownerId===client.user.id&&(matchesLabel(t,label)||(key==='basic-leave'&&matchesLabel(t,'Leave')))).sort((a,b)=>Number(matchesLabel(b,label))-Number(matchesLabel(a,label))||a.createdTimestamp-b.createdTimestamp);
      let thread=matches[0];
-     const e=new EmbedBuilder().setColor(PORTFOLIO_COLOR).setTitle('portfolio').setDescription(priceText([row])).setThumbnail(thumb(READ));
+     const e=new EmbedBuilder().setColor(PORTFOLIO_COLOR).setTitle('portfolio').setDescription(priceText([row])).setThumbnail(thumb('portfolio'));
      let starter=null;
      if(thread){
       if(thread.locked)await thread.setLocked(false,'Update commission portfolio');
