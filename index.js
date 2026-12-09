@@ -1,4 +1,6 @@
 "use strict";
+const bunny = require("./chuppy-emojis");
+
 
 // ============================================================
 // CHUPPYS MAIN BOT — DISCORD.JS V14 / RENDER
@@ -88,6 +90,34 @@ const GUILD_ID = process.env.DISCORD_GUILD_ID;
 const BRAND = ".gg/chuppys";
 const WHITE = 0xF8E8D8; // Chuppys beige, including shared whiteEmbed helper
 const EPHEMERAL = MessageFlags.Ephemeral;
+// Confirmed Chuppys thumbnail assignments; preserve customer media and log avatars.
+const CHUPPY_THUMBNAILS = Object.freeze({
+  "seller": "https://cdn.discordapp.com/emojis/1579973833233010809.png?size=128&quality=lossless",
+  "question": "https://cdn.discordapp.com/emojis/1579970532353253406.png?size=128&quality=lossless",
+  "welcome": "https://cdn.discordapp.com/emojis/1579969481789407332.png?size=128&quality=lossless",
+  "leave": "https://cdn.discordapp.com/emojis/1579970106262560779.png?size=128&quality=lossless",
+  "giveaway": "https://cdn.discordapp.com/emojis/1579969883146424542.png?size=128&quality=lossless",
+  "schedule": "https://cdn.discordapp.com/emojis/1579949545637286018.png?size=128&quality=lossless",
+  "portfolio": "https://cdn.discordapp.com/emojis/1579970442259730473.png?size=128&quality=lossless",
+  "stock": "https://cdn.discordapp.com/emojis/1579970337821434066.png?size=128&quality=lossless"
+});
+function applyConfirmedThumbnail(embed) {
+  const title = String(embed.data.title || "").trim().toLowerCase();
+  const key = title === "seller rules" || /(?:^|\s)payment methods$/.test(title) ? "seller" :
+    title.startsWith("question from ") || title === "response to your question" ? "question" :
+    title === "welcome to .gg/chuppys" ? "welcome" : title === "goodbye" ? "leave" :
+    title === "schedule" ? "schedule" : title === "portfolio" ? "portfolio" :
+    /^(?:cashing out robux|robux cash out|robux cashout)$/.test(title) ? "stock" : null;
+  const extra = title.startsWith("reminder to vouch") ? "vouchreminder" :
+    title === "ticket reminder" ? "ticketreminder" : /thank you for boosting|booster perks/.test(title) ? "boost" :
+    title.includes("bot commands") ? "help" : title === "welcome to chuppy's" || title === "verify to access .gg/chuppys" ? "verify" :
+    title === "new vouch" ? "vouch" : title.includes("bill") || /payment (?:verified|confirmation)|trade confirmation|transaction completed|stock processing paused/.test(title) ? "bill" :
+    title === "queue" ? "queue" : title.includes("afk") ? "afk" : null;
+  if (key) embed.setThumbnail(CHUPPY_THUMBNAILS[key]);
+  else if (extra) embed.setThumbnail(bunny.url(extra));
+  return embed;
+}
+
 
 // Shared artwork for informational panels. Ordinary confirmations, bills and logs stay compact.
 const PANEL_FOOTER_PATH = path.join(__dirname, "chuppys-footer.png");
@@ -102,7 +132,7 @@ function panelFooterPayload(payload, editing = false) {
   if (json.image?.url) return payload;
   const local = fs.existsSync(PANEL_FOOTER_PATH);
   if (!local && !/^https:\/\//i.test(PANEL_FOOTER_URL)) return payload;
-  const embed = EmbedBuilder.from(original).setColor(WHITE);
+  const embed = applyConfirmedThumbnail(EmbedBuilder.from(original).setColor(WHITE));
   // Do not duplicate plain branding underneath the decorative image.
   if (json.footer?.text === BRAND || json.footer?.text === `${BRAND} • Verification`) embed.setFooter(null);
   embed.setImage(local ? `attachment://${PANEL_FOOTER_NAME}` : PANEL_FOOTER_URL);
@@ -124,7 +154,7 @@ function announcementFooterPayload(payload) {
 
 function restyleLegacyEmbed(original) {
   const json = typeof original.toJSON === "function" ? original.toJSON() : { ...original };
-  const clean = value => typeof value === "string" ? value.replace(/<a?:[A-Za-z0-9_]+:\d+>/g, "").trim() : value;
+  const clean = value => typeof value === "string" ? value.replace(/<a?:zvpocong:\d+>|:zvpocong:/gi, bunny.tag("chuppy")).replace(/<a?:[^:>]*(?:mocha|bear)[^:>]*:\d+>/gi, "").trim() : value;
   const emojiUrl = value => typeof value === "string" && /discord(?:app)?\.(?:com|net)\/emojis\//i.test(value);
   const data = { ...json, color: WHITE };
   if (emojiUrl(data.thumbnail?.url)) delete data.thumbnail;
@@ -266,7 +296,7 @@ const COUNT_NAMES = Object.freeze({
 // VOUCH SETTINGS
 // ============================================================
 
-const CHUPPY_TY_EMOJI = "<:uppyty:1561094713153429746>";
+const OLD_VOUCH_REACTION_IDS = new Set(["1561094713153429746", "1561197586554036318", "1565501941675462719", "1579970442259730473", "1579949406843838495"]);
 
 const AUTO_ROUTE_VOUCHES =
   process.env.AUTO_ROUTE_VOUCHES !== "false";
@@ -374,11 +404,8 @@ const VERIFICATION_WELCOME_TITLE =
 // ============================================================
 
 
-const MOCHAA_EMOJI_ID =
-  "1569091548468219985";
-
-const MOCHAA_THUMBNAIL_URL =
-  "https://cdn.discordapp.com/emojis/1569091548468219985.png?size=128&quality=lossless";
+const GIVEAWAY_EMOJI_ID = "1579969883146424542";
+const GIVEAWAY_THUMBNAIL_URL = "https://cdn.discordapp.com/emojis/1579969883146424542.png?size=128&quality=lossless";
 
 // ============================================================
 // PING ROLES
@@ -795,6 +822,7 @@ let tiktokModuleLoaded = false;
 const client = new Client({
   intents: [
     GatewayIntentBits.Guilds,
+    GatewayIntentBits.GuildEmojisAndStickers,
     GatewayIntentBits.GuildMembers,
     GatewayIntentBits.GuildMessages,
     GatewayIntentBits.MessageContent
@@ -832,6 +860,7 @@ function installGrayButtonTheme() {
   Object.defineProperty(prototype, key, { value: true });
 }
 installGrayButtonTheme();
+bunny.bind(client);
 
 // Hide comma-prefixed command messages globally, including module commands.
 // Replies become ordinary channel messages so deleted command references cannot fail.
@@ -858,7 +887,7 @@ const timerRuntime = timerModule.init(client);
 const commissionModule = require("./commissions");
 const commissionRuntime = commissionModule.init({client, isVerificationStaff, brand: BRAND, guildId: GUILD_ID});
 const giveawayModule = require("./giveaway");
-const giveawayRuntime = giveawayModule.init({client, isVerificationStaff, roleId: PING_ROLES.giveaway, emojiId: MOCHAA_EMOJI_ID, thumbnail: MOCHAA_THUMBNAIL_URL, brand: BRAND, guildId: GUILD_ID});
+const giveawayRuntime = giveawayModule.init({client, isVerificationStaff, roleId: PING_ROLES.giveaway, emojiId: GIVEAWAY_EMOJI_ID, thumbnail: GIVEAWAY_THUMBNAIL_URL, brand: BRAND, guildId: GUILD_ID});
 
 require("./vouch")(client);
 // Keep the existing transaction module and its storage unchanged.
@@ -940,13 +969,11 @@ function ephemeral(content) {
 }
 
 function whiteEmbed(title, description) {
-  return new EmbedBuilder()
+  return applyConfirmedThumbnail(new EmbedBuilder()
     .setColor(WHITE)
     .setTitle(title)
     .setDescription(description)
-    .setFooter({
-      text: BRAND
-    });
+    .setFooter({ text: BRAND }));
 }
 
 function canManageServer(member) {
@@ -1305,7 +1332,7 @@ function makeVerificationWelcomeEmbed() {
     `**3.** Select your roles in <#${ROLES_CHANNEL_ID}>.\n` +
     `**4.** When finished, ping <@&${TICKET_SUPPORT_ROLE_ID}>.\n\n` +
     "-# Complete all steps before pinging staff."
-  );
+  ).setFooter(null);
 }
 
 async function handleWelcomeCommand(message) {
@@ -1325,7 +1352,7 @@ async function handleWelcomeCommand(message) {
       allowedMentions: NONE
     };
 
-    const sent = await message.channel.send(panelFooterPayload(payload));
+    const sent = await message.channel.send(payload);
     welcomeMessageIds.set(channelId, sent.id);
     console.log(`[VERIFY] Sent welcome embed in ${channelId}`);
 
@@ -3483,6 +3510,7 @@ function buildMovedVouch(message) {
         (json.footer?.text || "").replace(/<a?:[A-Za-z0-9_]+:\d+>/g, "").trim();
 
       return restyleLegacyEmbed(json)
+        .setThumbnail(bunny.url("vouch"))
         .setFooter({
           text:
             `${previousFooter ? previousFooter + " • " : ""}` +
@@ -3495,6 +3523,7 @@ function buildMovedVouch(message) {
       new EmbedBuilder()
         .setColor(WHITE)
         .setTitle("NEW VOUCH")
+        .setThumbnail(bunny.url("vouch"))
         .setDescription(
           safeText(
             data.content || "Vouch",
@@ -3526,17 +3555,17 @@ function buildMovedVouch(message) {
 // VOUCH REACTION CLEANUP
 // ============================================================
 
-// Restore the original bear on vouches only. Keep panel styling unchanged.
+// Use the Chuppys bunny reaction on vouches.
 async function reactToVouch(message) {
   if (!looksLikeVouch(message)) return;
   try {
-    await message.react(CHUPPY_TY_EMOJI);
+    await message.react(bunny.id("vouchreaction"));
   } catch (error) {
     console.error(`[VOUCH REACTION] ${message.id}:`, error.message);
   }
 }
 
-// Staff can replace the bot's old white hearts with the original bear.
+// Staff can replace the bot's legacy reactions with the Chuppys bunny.
 const heartCleanupLocks = new Set();
 async function clearBotWhiteHearts(message) {
   const guild = message.guild;
@@ -3547,7 +3576,7 @@ async function clearBotWhiteHearts(message) {
   heartCleanupLocks.add(guild.id);
   let removed = 0, restored = 0, scanned = 0, failed = 0;
   try {
-    await reply("Replacing this bot's old white-heart reactions on vouches with the original bear.");
+    await reply("Replacing this bot's legacy vouch reactions with the Chuppys bunny.");
     for (const id of new Set(VOUCH_SOURCE_CHANNEL_IDS)) {
       try {
         const channel = await guild.channels.fetch(id);
@@ -3558,13 +3587,14 @@ async function clearBotWhiteHearts(message) {
           if (!batch.size) break;
           for (const post of batch.values()) {
             scanned++;
+            if (!looksLikeVouch(post)) continue;
+            if (!post.reactions.cache.some(r => r.me && r.emoji.id === bunny.id("vouchreaction"))) {
+              try { await post.react(bunny.id("vouchreaction")); restored++; }
+              catch (error) { failed++; console.warn("[VOUCH REACTION REFRESH]", post.id, error.message); continue; }
+            }
             for (const reaction of post.reactions.cache.values()) {
-              if (reaction.emoji.id || reaction.emoji.name !== String.fromCodePoint(0x1f90d) || !reaction.me) continue;
+              if (!reaction.me || !looksLikeVouch(post) || reaction.emoji.id === bunny.id("vouchreaction") || !(OLD_VOUCH_REACTION_IDS.has(reaction.emoji.id) || /mocha|bear/i.test(reaction.emoji.name || "") || (!reaction.emoji.id && reaction.emoji.name === String.fromCodePoint(0x1f90d)))) continue;
               try {
-                if (looksLikeVouch(post)) {
-                  await post.react(CHUPPY_TY_EMOJI);
-                  restored++;
-                }
                 await reaction.users.remove(client.user.id);
                 removed++;
               }
@@ -3577,7 +3607,7 @@ async function clearBotWhiteHearts(message) {
         }
       } catch (error) { failed++; console.warn("[HEART CLEANUP]", id, error.message); }
     }
-    await reply(`White-heart cleanup finished. Bear reactions restored: ${restored}. White hearts removed: ${removed}. Messages checked: ${scanned}. Errors: ${failed}. Member reactions were left untouched.`);
+    await reply(`Vouch reaction refresh finished. Bunny reactions added: ${restored}. Old bot reactions removed: ${removed}. Messages checked: ${scanned}. Errors: ${failed}. Member reactions were left untouched.`);
   } finally { heartCleanupLocks.delete(guild.id); }
 }
 
@@ -4470,6 +4500,7 @@ function makeVouchTutorialEmbed(type) {
   return new EmbedBuilder()
     .setColor(WHITE)
     .setTitle(tutorial.title)
+    .setThumbnail(bunny.url("tutorial"))
     .setDescription("```\n" + tutorial.command + "\n```\n" + tutorial.description)
     .setFooter({
       text: BRAND
@@ -4678,6 +4709,8 @@ function buildRefreshPanelEdit(message) {
   else if (kind.startsWith("tutorial:")) { embed = makeVouchTutorialEmbed(kind.slice(9)); }
   else if (kind === "client") { embed = makeClientEmbed(); components = [makeClientButton()]; }
   // Do not replace meaningful images. A decorative emoji image may be removed.
+  applyConfirmedThumbnail(embed);
+  if (kind === "ticket") embed.setThumbnail(bunny.url("ticket"));
   const oldImage = old.image?.url;
   const emojiImage = /discord(?:app)?\.(?:com|net)\/emojis\//i.test(oldImage || "");
   const usefulImage = oldImage && !isRulesFooterImage(oldImage) && !emojiImage;
@@ -4740,6 +4773,30 @@ async function handleRefreshAll(message) {
         summary.scanned++;
       } catch(error) { summary.failed++; if(summary.errors.length<8) summary.errors.push(`${channel.name}: ${safeText(error.message,120)}`); }
     }
+    // Refresh recent bot-authored reminders and staff auto-replies without resending or pinging.
+    for (const channel of channels.values()) {
+      if (![ChannelType.GuildText, ChannelType.GuildAnnouncement].includes(channel?.type) || !channel.messages?.fetch || REFRESH_SKIP_CHANNELS.has(channel.id) || /(?:archive|transcript|ticket.logs|private.data)/i.test(`${channel.name} ${channel.parent?.name || ""}`) || /^closed-/i.test(channel.name || "")) continue;
+      try {
+        const bot=message.guild.members.me;
+        if (bot && !channel.permissionsFor(bot)?.has([PermissionFlagsBits.ViewChannel,PermissionFlagsBits.ReadMessageHistory])) continue;
+        const posts=await channel.messages.fetch({limit:100,cache:false});
+        for (const post of posts.values()) {
+          if (post.author?.id!==client.user.id) continue;
+          let changed=false;
+          const embeds=post.embeds.map(old=>{
+            const title=String(old.title||"").toLowerCase();
+            const autoReply=!old.title && /will be right with you/i.test(old.description||"");
+            const key=title.startsWith("reminder to vouch")?"vouchreminder":title==="ticket reminder"?"ticketreminder":null;
+            if(!key&&!autoReply)return EmbedBuilder.from(old);
+            const data=old.toJSON();
+            if(key){data.color=WHITE;data.thumbnail={url:bunny.url(key)};changed=true;}
+            if(autoReply){const description=String(data.description||"").replace(/<a?:zvpocong:\d+>|:zvpocong:/gi,bunny.tag("chuppy"));if(description!==data.description){data.description=description;data.color=WHITE;changed=true;}}
+            return new EmbedBuilder(data);
+          });
+          if(changed){try{await post.edit({embeds,allowedMentions:NONE});summary.updated++;}catch(error){summary.failed++;if(summary.errors.length<8)summary.errors.push(`${channel.name}: ${safeText(error.message,120)}`);}}
+        }
+      }catch(error){summary.failed++;if(summary.errors.length<8)summary.errors.push(`${channel.name}: ${safeText(error.message,120)}`);}
+    }
     // Use the modules' own locks and saved state for active controls. Never replay a command or reset state.
     const moduleResults = [];
     for (const [label, run] of [
@@ -4754,7 +4811,7 @@ async function handleRefreshAll(message) {
       } catch(error) { summary.failed++; moduleResults.push(`${label}: failed (${safeText(error.message,100)})`); }
     }
     const missing = ["rules","verify","ticket",...Object.keys(ROLE_MENU_CONFIG).map(t=>`role:${t}`),...Object.keys(VOUCH_TUTORIALS).map(t=>`tutorial:${t}`)].filter(t=>!summary.kinds.has(t));
-    await report.edit({content:`**Chuppys refresh complete**\nUpdated: ${summary.updated} existing messages • Channels scanned: ${summary.scanned} • Errors: ${summary.failed}\n${missing.length?`Not updated: ${missing.join(", ")}\n`:""}${summary.errors.length?`\n${summary.errors.join("\n")}\n`:""}${moduleResults.join("\n")}\nNo new panels or duplicate posts created. Recent announcements (last 100 messages per channel) styled without repinging. Bills, commission orders, posted vouches and ticket archives were not changed. Use \`!vouchtut\` to post missing tutorials.`,allowedMentions:NONE});
+    await report.edit({content:`**Chuppys refresh complete**\nUpdated: ${summary.updated} existing messages • Channels scanned: ${summary.scanned} • Errors: ${summary.failed}\n${missing.length?`Not updated: ${missing.join(", ")}\n`:""}${summary.errors.length?`\n${summary.errors.join("\n")}\n`:""}${moduleResults.join("\n")}\nNo new panels or duplicate posts created. Recent announcements, reminders and staff auto-replies (last 100 messages per channel) styled without repinging. Bills, commission orders, posted vouches and ticket archives were not changed. Use \`!vouchtut\` to post missing tutorials.`,allowedMentions:NONE});
   } catch(error) { console.error("[REFRESH ALL]",error); const content=`Refresh stopped: ${safeText(error.message,350)}. ${summary.updated} existing messages updated.`; if(report) await report.edit({content,allowedMentions:NONE}).catch(()=>{}); else await message.reply({content,allowedMentions:NONE}).catch(()=>{}); }
   finally { locks.role.delete(key); }
 }
@@ -4842,160 +4899,27 @@ const VOUCH_REMINDER_TYPES = Object.freeze({
   rinv: "invite",
   rgive: "giveaway",
   rconv: "converter",
+  rmm: "middleman",
   rall: "all"
 });
 
-function makeMarketVouchReminder() {
-  return whiteEmbed(
-    "Reminder to Vouch — Market",
-
-    "Thank you for shopping at **.gg/chuppys**!\n\n" +
-
-    "If you completed a purchase or cash out, " +
-    "please submit your market vouch.\n\n" +
-
-    `**Tutorial:** <#${VOUCH_TUTORIAL_CHANNEL_ID}>\n\n` +
-
-    `**Quick Vouch:** <#${QUICK_VOUCH_CHANNEL_ID}>\n\n` +
-
-    "**HOW TO VOUCH**\n\n" +
-    "```\n/vouch market\n```" + "\n\n" +
-
-    "Select **Market**, choose your seller, " +
-    "complete the form and attach proof.\n\n" +
-
-    "Please submit genuine vouches within " +
-    "the server's 2-day grace period."
-  );
-}
-
-function makeInviteVouchReminder() {
-  return whiteEmbed(
-    "Reminder to Vouch — Invite Challenge",
-
-    "Thank you for completing an **Invite Challenge** " +
-    "at **.gg/chuppys**!\n\n" +
-
-    "After receiving your reward, submit your vouch.\n\n" +
-
-    `**Tutorial:** <#${INVITE_VOUCH_TUTORIAL_CHANNEL_ID}>\n\n` +
-
-    `**Invite Vouches:** <#${INVITE_VOUCH_CHANNEL_ID}>\n\n` +
-
-    "**HOW TO VOUCH**\n\n" +
-    "```\n/vouch invite\n```" + "\n\n" +
-
-    "Select **Invite Challenge**, complete the form, " +
-    "and include proof of your reward.\n\n" +
-
-    "Only submit after the challenge is complete."
-  );
-}
-
-function makeGiveawayVouchReminder() {
-  return whiteEmbed(
-    "Reminder to Vouch — Giveaway",
-
-    "Congratulations on your giveaway win " +
-    "at **.gg/chuppys**!\n\n" +
-
-    "After receiving your prize, please submit a vouch.\n\n" +
-
-    `**Tutorial:** <#${GIVEAWAY_VOUCH_TUTORIAL_CHANNEL_ID}>\n\n` +
-
-    `**Giveaway Vouches:** <#${GIVEAWAY_VOUCH_CHANNEL_ID}>\n\n` +
-
-    "**HOW TO VOUCH**\n\n" +
-    "```\n/vouch giveaway\n```" + "\n\n" +
-
-    "Select your giveaway host, complete the form " +
-    "and attach proof of your received reward.\n\n" +
-
-    "Only one genuine vouch per completed reward."
-  );
-}
-
-function makeConverterVouchReminder() {
-  return whiteEmbed(
-    "Reminder to Vouch — Converter Fees",
-
-    "Thank you for using the payment conversion services " +
-    "at **.gg/chuppys**!\n\n" +
-
-    "If your conversion is complete, submit your vouch.\n\n" +
-
-    `**Tutorial:** <#${CONVERTER_VOUCH_TUTORIAL_CHANNEL_ID}>\n\n` +
-
-    `**Converter Vouches:** <#${CONVERTER_VOUCH_CHANNEL_ID}>\n\n` +
-
-    "**HOW TO VOUCH**\n\n" +
-    "```\n/vouch converter\n```" + "\n\n" +
-
-    "Select **Converter Fees**, enter the details " +
-    "and fee, and attach proof.\n\n" +
-
-    "Only completed conversions qualify."
-  );
-}
-
-function makeAllVouchReminder() {
-  return whiteEmbed(
-    "Reminder to Vouch — .gg/chuppys",
-
-    "Thank you for supporting **.gg/chuppys**!\n\n" +
-
-    "Please use the correct category " +
-    "for your completed transaction or reward.\n\n" +
-
-    "**MARKET**\n" +
-    `<#${VOUCH_TUTORIAL_CHANNEL_ID}>\n\n` +
-
-    "**INVITE CHALLENGE**\n" +
-    `<#${INVITE_VOUCH_TUTORIAL_CHANNEL_ID}>\n\n` +
-
-    "**GIVEAWAY**\n" +
-    `<#${GIVEAWAY_VOUCH_TUTORIAL_CHANNEL_ID}>\n\n` +
-
-    "**CONVERTER FEES**\n" +
-    `<#${CONVERTER_VOUCH_TUTORIAL_CHANNEL_ID}>\n\n` +
-
-    "**MIDDLEMAN**\n" +
-    `<#${MIDDLEMAN_VOUCH_TUTORIAL_CHANNEL_ID}>\n\n` +
-    "**QUICK VOUCH**\n" +
-    `<#${QUICK_VOUCH_CHANNEL_ID}>\n\n` +
-
-    "**HOW TO VOUCH**\n\n" +
-    VOUCH_COMMAND_BOX + "\n\n" +
-
-    "Choose the matching category, complete the form, " +
-    "and attach proof.\n\n" +
-
-    "Please do not submit duplicate or fake vouches."
-  );
-}
-
 function makeVouchReminder(type) {
-  switch (type) {
-    case "market":
-      return makeMarketVouchReminder();
-
-    case "invite":
-      return makeInviteVouchReminder();
-
-    case "giveaway":
-      return makeGiveawayVouchReminder();
-
-    case "converter":
-      return makeConverterVouchReminder();
-
-    case "all":
-      return makeAllVouchReminder();
-
-    default:
-      throw new Error(
-        `Unknown reminder type: ${type}`
-      );
+  const details = {
+    market: ["Market", VOUCH_TUTORIAL_CHANNEL_ID, "Choose your seller and transaction type."],
+    invite: ["Invite Challenge", INVITE_VOUCH_TUTORIAL_CHANNEL_ID, "Select your host after receiving your reward."],
+    giveaway: ["Giveaway", GIVEAWAY_VOUCH_TUTORIAL_CHANNEL_ID, "Select your giveaway host after receiving your prize."],
+    converter: ["Converter Fees", CONVERTER_VOUCH_TUTORIAL_CHANNEL_ID, "Select your converter and enter the conversion details and fee."],
+    middleman: ["Middleman", MIDDLEMAN_VOUCH_TUTORIAL_CHANNEL_ID, "Choose minitwxn or twxn and enter what was traded."]
+  };
+  const box = category => "```\n/vouch " + category + "\n```";
+  if (type === "all") {
+    const list = Object.entries(details).map(([key, [title, channel]]) => `**${title}** — <#${channel}>\n${box(key)}`).join("\n\n");
+    return whiteEmbed("Reminder to Vouch — .gg/chuppys", "Please choose the correct command after your transaction or reward is complete.\n\n" + list + "\n\nRate 1–5, attach screenshot proof and submit. No duplicate or fake vouches.");
   }
+  const info = details[type];
+  if (!info) throw new Error(`Unknown reminder type: ${type}`);
+  const [title, tutorial, instruction] = info;
+  return whiteEmbed(`Reminder to Vouch — ${title}`, `${box(type)}\n${instruction}\n\nRate 1–5, attach screenshot proof and submit.\n\n**Tutorial:** <#${tutorial}>` + (type === "market" ? `\n**Quick Vouch:** <#${QUICK_VOUCH_CHANNEL_ID}>\n\nPlease vouch within the 2-day grace period.` : "\n\nOnly vouch once completed."));
 }
 
 // Staff-triggered ticket reminder; explicit recipient avoids guessing ticket ownership.
@@ -5137,7 +5061,7 @@ client.on(Events.ChannelUpdate, (oldChannel,newChannel) => {
 });
 
 async function sendVouchReminder(message, target, type) {
-  await message.channel.send({
+  await message.channel.send(panelFooterPayload({
     content: `<@${target.id}>`,
 
     embeds: [
@@ -5148,7 +5072,7 @@ async function sendVouchReminder(message, target, type) {
       parse: [],
       users: [target.id]
     }
-  });
+  }));
 }
 
 // ============================================================
@@ -5171,7 +5095,7 @@ function makeHelpEmbeds(registered = []) {
     ["Utilities", ["/timer create", "/timer list", "/timer cancel", "/calculator"]],
     ["Vouch Tutorial Commands", Object.keys(VOUCH_TUTORIAL_COMMANDS)],
     ["Panel & Vouch Maintenance", [",refreshall", ",clearvouchhearts"]],
-    ["Vouch Reminder Commands", [",r @user r", ",r @user rmarket", ",r @user rinv", ",r @user rgive", ",r @user rconv", ",r @user rall"]],
+    ["Vouch Reminder Commands", [",r @user r", ",r @user rmarket", ",r @user rinv", ",r @user rgive", ",r @user rconv", ",r @user rmm", ",r @user rall"]],
     ["Moderation & verification", [",r @user b reason", ",r @user ub", ",r @user c", ",appealpanel", ",unblacklistpanel", ",vclose", ",vcancel"]],
     ["Self Role Commands", [...Object.keys(ROLE_COMMANDS), ",refreshroles", ",fixroles", "!ranked"]],
     ["Booster perks", [...BOOSTER_PERKS_COMMANDS, ",testboost"]],
@@ -5215,7 +5139,7 @@ function makeHelpEmbeds(registered = []) {
     "!marketvouchtut": "Regular Market", "!invitevouchtut": "Invite Challenge",
     "!giveawayvouchtut": "Giveaway", "!convertervouchtut": "Converter Fees", "!middlemanvouchtut": "Middleman",
     ",r @user r": "Market", ",r @user rmarket": "Market", ",r @user rinv": "Invite",
-    ",r @user rgive": "Giveaway", ",r @user rconv": "Converter", ",r @user rall": "All categories",
+    ",r @user rgive": "Giveaway", ",r @user rconv": "Converter", ",r @user rmm": "Middleman", ",r @user rall": "All categories",
     ",r @user b reason": "Blacklist member", ",r @user c": "Give Chuppy and remove Non Chuppy role",
     ",appealpanel": "Appeal panel", ",unblacklistpanel": "Unblacklist request panel",
     ",vclose": "Close verification ticket", ",vcancel": "Cancel verification ticket",
@@ -5258,6 +5182,7 @@ function makeHelpEmbeds(registered = []) {
   return pages.map((description, i) => new EmbedBuilder()
     .setColor(WHITE)
     .setTitle(i === 0 ? ".gg/chuppys Bot Commands" : ".gg/chuppys Bot Commands (continued)")
+    .setThumbnail(bunny.url("help"))
     .setDescription(description)
     .setFooter({text: BRAND}));
 }
@@ -5841,6 +5766,7 @@ async function sendRobuxCashoutEmbed(channel) {
     new EmbedBuilder()
       .setColor(WHITE)
       .setTitle("Cashing Out Robux")
+      .setThumbnail(bunny.url("stock"))
       .setDescription(
         "RATES\n\n" +
 
@@ -5930,9 +5856,7 @@ async function handleAFK(message) {
     );
 
     await message.reply({
-      content:
-        `${message.author}, you're now AFK!\n` +
-        `**Reason:** ${reason}`,
+      embeds: [whiteEmbed("AFK", `${message.author}, you're now AFK!\n**Reason:** ${reason}`).setFooter(null)],
 
       allowedMentions: NONE
     });
@@ -5944,9 +5868,7 @@ async function handleAFK(message) {
     afkUsers.delete(key);
 
     await message.channel.send({
-      content:
-        `Welcome back, ${message.author}! ` +
-        "Your AFK status has been removed.",
+      embeds: [whiteEmbed("AFK Removed", `Welcome back, ${message.author}! Your AFK status has been removed.`).setFooter(null)],
 
       allowedMentions: NONE
     });
@@ -5967,9 +5889,7 @@ async function handleAFK(message) {
 
     if (info) {
       await message.channel.send({
-        content:
-          `**${user.username} is currently AFK.**\n` +
-          `**Reason:** ${info.reason}`,
+        embeds: [whiteEmbed("AFK Notice", `**${user.username} is currently AFK.**\n**Reason:** ${info.reason}`).setFooter(null)],
 
         allowedMentions: NONE
       });
@@ -6888,7 +6808,7 @@ client.on(
 // ============================================================
 
 const BOOM_GIF_PATH = path.join(__dirname, "boom.gif");
-const BOOM_EMOJI = "<:zvpocong:1575966918114803904>";
+const BOOM_EMOJI = "<:chuppy:1579949406843838495>";
 const BOOM_PING_NAMES = Object.freeze({
   "1530733554869473320": "minitwxn",
   "1490962480963260466": "twxn"
@@ -7345,7 +7265,7 @@ client.on(
       if (/^,r(?:\s|$)/i.test(raw)) {
         const match =
           raw.match(
-            /^,r\s+<@!?(\d{17,20})>\s+(ub|b|r|rmarket|rinv|rgive|rconv|rall)(?:\s+([\s\S]*))?$/i
+            /^,r\s+<@!?(\d{17,20})>\s+(ub|b|r|rmarket|rinv|rgive|rconv|rmm|rall)(?:\s+([\s\S]*))?$/i
           );
 
         if (!match) {
@@ -7359,6 +7279,7 @@ client.on(
             "`,r @user rinv` — Invite Challenge\n" +
             "`,r @user rgive` — Giveaway\n" +
             "`,r @user rconv` — Converter\n" +
+            "`,r @user rmm` — Middleman\n" +
             "`,r @user rall` — All categories"
           );
         }
@@ -7701,7 +7622,7 @@ client.on(
           "Read the rules and enjoy your time!"
         )
           .setThumbnail(
-            message.author.displayAvatarURL()
+            CHUPPY_THUMBNAILS.welcome
           )
           .setFooter({
             text: message.guild.name
@@ -7739,7 +7660,7 @@ client.on(
           "We hope to see you again!"
         )
           .setThumbnail(
-            message.author.displayAvatarURL()
+            CHUPPY_THUMBNAILS.leave
           )
           .setFooter({
             text: message.guild.name
@@ -8008,7 +7929,7 @@ client.on(
         "Make sure to read the rules and enjoy your time!"
       )
         .setThumbnail(
-          member.user.displayAvatarURL()
+          CHUPPY_THUMBNAILS.welcome
         )
         .setFooter({
           text: member.guild.name
@@ -8060,7 +7981,7 @@ client.on(
         "We hope to see you again!"
       )
         .setThumbnail(
-          member.user.displayAvatarURL()
+          CHUPPY_THUMBNAILS.leave
         )
         .setFooter({
           text: member.guild.name
