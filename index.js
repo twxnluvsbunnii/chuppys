@@ -329,7 +329,7 @@ const COUNT_NAMES = Object.freeze({
 // VOUCH SETTINGS
 // ============================================================
 
-const OLD_VOUCH_REACTION_IDS = new Set(["1561094713153429746", "1561197586554036318", "1565501941675462719", "1579970442259730473", "1579949406843838495"]);
+const OLD_VOUCH_REACTION_IDS = new Set(["1579995614047903795", "1561094713153429746", "1561197586554036318", "1565501941675462719", "1579970442259730473", "1579949406843838495"]);
 
 const AUTO_ROUTE_VOUCHES =
   process.env.AUTO_ROUTE_VOUCHES !== "false";
@@ -904,6 +904,29 @@ const loyalTagStates = new Map();
 const LOYAL_TAG_CHANNEL_ID = "1580210950462640198";
 const LOYAL_TAG_ROLE_ID = "1567054817149325464";
 const loyalRoleQueues = new Map();
+const LOYAL_TUTORIAL_CHANNEL_ID = "1567084939646730271";
+const LOYAL_TUTORIAL_TITLE = "How to become a Loyal Chuppy";
+const LOYAL_TUTORIAL_IMAGES = ["loyal-tag-settings.jpeg", "loyal-tag-profile.jpeg"];
+async function upsertLoyalTutorial(guild) {
+  if (GUILD_ID && guild.id !== GUILD_ID) throw Error("Wrong server");
+  const channel = await guild.channels.fetch(LOYAL_TUTORIAL_CHANNEL_ID);
+  const files = LOYAL_TUTORIAL_IMAGES.map(name => ({attachment:path.join(__dirname,name),name}));
+  if (files.some(file => !fs.existsSync(file.attachment))) throw Error("Upload loyal-tag-settings.jpeg and loyal-tag-profile.jpeg beside index.js first.");
+  const step1 = new EmbedBuilder().setColor(WHITE).setTitle(LOYAL_TUTORIAL_TITLE)
+    .setThumbnail(bunny.url("chuppy"))
+    .setDescription(`Want the <@&${LOYAL_TAG_ROLE_ID}> role? Rep our server tag!\n\n**1. Equip our tag**\nOpen your Discord profile settings, find **Server Tag**, select **.gg/chuppys**, then save your changes.\n-# Our tag is the bunny icon with uppy.`)
+    .setImage(`attachment://${LOYAL_TUTORIAL_IMAGES[0]}`);
+  const step2 = new EmbedBuilder().setColor(WHITE).setTitle("2. Check your profile")
+    .setDescription(`Make sure the bunny **uppy** tag appears next to your username.\n\nThe bot gives you <@&${LOYAL_TAG_ROLE_ID}> automatically when it detects the tag. Keep the tag equipped to keep the role.\n-# If it does not appear, check that you selected the Chuppys tag and contact staff if needed.`)
+    .setImage(`attachment://${LOYAL_TUTORIAL_IMAGES[1]}`);
+  return upsertBotMessage(channel, post => post.embeds.some(e=>e.title===LOYAL_TUTORIAL_TITLE), {embeds:[step1,step2],files,attachments:[],allowedMentions:NONE}, 10);
+}
+async function handleLoyalTutorial(message) {
+  if (!canBlacklist(message.member)) return message.reply({content:"Only Owner, Admin and Mod can post this tutorial.",allowedMentions:NONE});
+  try { await upsertLoyalTutorial(message.guild); return message.reply({content:`Loyal Chuppy tutorial updated in <#${LOYAL_TUTORIAL_CHANNEL_ID}>.`,allowedMentions:NONE}); }
+  catch (error) { console.error("[LOYAL TUTORIAL]",error);return message.reply({content:`Could not update tutorial: ${safeText(error.message,250)}`,allowedMentions:NONE}); }
+}
+
 // Serialize changes per member so rapid tag toggles cannot leave the wrong role.
 function syncLoyalTagRole(userId) {
   const previous = loyalRoleQueues.get(userId) || Promise.resolve();
@@ -1128,6 +1151,20 @@ function ephemeral(content) {
     flags: EPHEMERAL,
     allowedMentions: NONE
   };
+}
+
+function welcomeChannelLinks(description = "") {
+  const lines = [
+    [RULES_CHANNEL_ID, "**Rules:**"],
+    [ROLES_CHANNEL_ID, "**Choose your roles:**"],
+    [VERIFY_CHANNEL_ID, "**Get verified:**"]
+  ].filter(([id]) => !description.includes(`<#${id}>`));
+  return lines.length ? `${description.trim()}\n\n${lines.map(([id,label]) => `${label} <#${id}>`).join("\n")}`.trim() : description;
+}
+function makeMemberWelcomeEmbed(memberId, guildName) {
+  return whiteEmbed("Welcome to .gg/chuppys", welcomeChannelLinks(
+    `Welcome <@${memberId}>!\n\nWe're happy to have you here. Follow these steps to get started and enjoy your stay!`
+  )).setThumbnail(CHUPPY_THUMBNAILS.welcome).setFooter({text:guildName});
 }
 
 function whiteEmbed(title, description) {
@@ -3722,7 +3759,7 @@ function buildMovedVouch(message) {
 async function reactToVouch(message) {
   if (!looksLikeVouch(message)) return;
   try {
-    await message.react(bunny.id("vouchreaction"));
+    await message.react(bunny.id("vouch"));
   } catch (error) {
     console.error(`[VOUCH REACTION] ${message.id}:`, error.message);
   }
@@ -3751,12 +3788,12 @@ async function clearBotWhiteHearts(message) {
           for (const post of batch.values()) {
             scanned++;
             if (!looksLikeVouch(post)) continue;
-            if (!post.reactions.cache.some(r => r.me && r.emoji.id === bunny.id("vouchreaction"))) {
-              try { await post.react(bunny.id("vouchreaction")); restored++; }
+            if (!post.reactions.cache.some(r => r.me && r.emoji.id === bunny.id("vouch"))) {
+              try { await post.react(bunny.id("vouch")); restored++; }
               catch (error) { failed++; console.warn("[VOUCH REACTION REFRESH]", post.id, error.message); continue; }
             }
             for (const reaction of post.reactions.cache.values()) {
-              if (!reaction.me || !looksLikeVouch(post) || reaction.emoji.id === bunny.id("vouchreaction") || !(OLD_VOUCH_REACTION_IDS.has(reaction.emoji.id) || /mocha|bear/i.test(reaction.emoji.name || "") || (!reaction.emoji.id && reaction.emoji.name === String.fromCodePoint(0x1f90d)))) continue;
+              if (!reaction.me || !looksLikeVouch(post) || reaction.emoji.id === bunny.id("vouch") || !(OLD_VOUCH_REACTION_IDS.has(reaction.emoji.id) || /mocha|bear/i.test(reaction.emoji.name || "") || (!reaction.emoji.id && reaction.emoji.name === String.fromCodePoint(0x1f90d)))) continue;
               try {
                 await reaction.users.remove(client.user.id);
                 removed++;
@@ -4813,7 +4850,7 @@ const REFRESH_TICKET_PANEL_ID = "1530811385678790716";
 const REFRESH_TICKET_MENU_IDS = new Set(["chuppys_ticket_select", "chuppys_ticket_category", "chuppys_tickets", "ticket_select", "ticket_category", "ticket_open", "ticket_create"]);
 const REFRESH_ANNOUNCEMENT_CHANNELS = new Set([WELCOME_CHANNEL_ID, GOODBYE_CHANNEL_ID, BOOST_ANNOUNCEMENT_CHANNEL_ID]);
 const REFRESH_FIXED_CHANNELS = new Set([...REFRESH_ANNOUNCEMENT_CHANNELS, RULES_CHANNEL_ID, VERIFY_CHANNEL_ID, ROLES_CHANNEL_ID, RANKED_ROLES_CHANNEL_ID, BOOSTER_PERKS_CHANNEL_ID, NITRO_CHANNEL_ID, DECOR_CHANNEL_ID, BOOSTIES_CHANNEL_ID, SELLERS_CHANNEL_ID, STAFF_CHANNEL_ID, ROBUX_CASHOUT_CHANNEL_ID, REFRESH_TICKET_PANEL_ID, ...Object.values(VOUCH_TUTORIAL_CHANNELS)]);
-const REFRESH_SKIP_CHANNELS = new Set([BLACKLIST_LOG_CHANNEL_ID, QUESTION_CHANNEL_ID, REQUEST_CHANNEL_ID, "1570913954333728808", "1571112668037644388", ...VOUCH_SOURCE_CHANNEL_IDS]);
+const REFRESH_SKIP_CHANNELS = new Set([LOYAL_TUTORIAL_CHANNEL_ID, BLACKLIST_LOG_CHANNEL_ID, QUESTION_CHANNEL_ID, REQUEST_CHANNEL_ID, "1570913954333728808", "1571112668037644388", ...VOUCH_SOURCE_CHANNEL_IDS]);
 const REFRESH_TITLES = new Set(["seller rules", ".gg/chuppys ranked roles", ".gg/chuppys promoter information", ".gg/chuppys partnership", ".gg/chuppys moderator responsibilities", "cashing out robux", "robux cash out", "robux cashout", "request to be unblacklisted", "payment methods", "dman payment methods", "vynx payment methods", "schedule", "fast pass", "prices"]);
 function refreshComponentIds(message) {
   return (message.components || []).flatMap(row => (row.components || []).map(c => c.customId || c.custom_id));
@@ -4867,6 +4904,7 @@ function buildRefreshPanelEdit(message) {
   const old = message.embeds[index];
   let embed = restyleLegacyEmbed(old);
   let components = refreshPanelComponents(message.components || []);
+  if (kind === "welcome") embed.setDescription(welcomeChannelLinks(embed.data.description || "Welcome to Chuppys!"));
   if (kind === "verify") { embed = makeVerificationEmbed(); components = [makeVerificationButton()]; }
   else if (kind.startsWith("role:")) { const type = kind.slice(5); embed = makeRoleEmbed(type); components = [makeRoleDropdown(type)]; }
   else if (kind.startsWith("tutorial:")) { embed = makeVouchTutorialEmbed(kind.slice(9)); }
@@ -4964,6 +5002,7 @@ async function handleRefreshAll(message) {
     // Use the modules' own locks and saved state for active controls. Never replay a command or reset state.
     const moduleResults = [];
     for (const [label, run] of [
+      ["Loyal Chuppy tutorial", async () => { const r=await upsertLoyalTutorial(message.guild); return {updated:1,skipped:0,failed:0}; }],
       ["Active giveaways", typeof giveawayRuntime.refreshStyling === "function" ? () => giveawayRuntime.refreshStyling(message.guild.id) : null],
       ["Open ticket controls", typeof ticketModule.refreshStyling === "function" ? () => ticketModule.refreshStyling(message.guild) : null]
     ]) {
@@ -4974,8 +5013,14 @@ async function handleRefreshAll(message) {
         summary.updated += r.updated; summary.failed += r.failed;
       } catch(error) { summary.failed++; moduleResults.push(`${label}: failed (${safeText(error.message,100)})`); }
     }
+    try {
+      await report.edit({content:"Panels refreshed. Now refreshing vouch embeds and bunny reactions…",allowedMentions:NONE});
+      const result = await require("./vouch").refreshGuildVouches(message.guild);
+      moduleResults.push(result.text);
+      summary.updated += result.updated; summary.failed += result.failed;
+    } catch(error) { summary.failed++; moduleResults.push(`Vouches: ${safeText(error.message,150)}`); }
     const missing = ["rules","verify","ticket",...Object.keys(ROLE_MENU_CONFIG).map(t=>`role:${t}`),...Object.keys(VOUCH_TUTORIALS).map(t=>`tutorial:${t}`)].filter(t=>!summary.kinds.has(t));
-    await report.edit({content:`**Chuppys refresh complete**\nUpdated: ${summary.updated} existing messages • Channels scanned: ${summary.scanned} • Errors: ${summary.failed}\n${missing.length?`Not updated: ${missing.join(", ")}\n`:""}${summary.errors.length?`\n${summary.errors.join("\n")}\n`:""}${moduleResults.join("\n")}\nNo new panels or duplicate posts created. Recent announcements, reminders and staff auto-replies (last 100 messages per channel) styled without repinging. Bills, commission orders, posted vouches and ticket archives were not changed. Use \`!vouchtut\` to post missing tutorials.`,allowedMentions:NONE});
+    await report.edit({content:(`**Chuppys refresh complete**\nUpdated: ${summary.updated} existing messages • Channels scanned: ${summary.scanned} • Errors: ${summary.failed}\n${missing.length?`Not updated: ${missing.join(", ")}\n`:""}${moduleResults.join("\n")}${summary.errors.length?`\n${summary.errors.join("\n")}\n`:""}\nLoyal tutorial created if missing; other recognized panels and vouches edited in place. Recent announcements and reminders styled without repinging. Bills, commission orders and ticket archives were not changed. Use \`!vouchtut\` to post missing tutorials.`).slice(0,2000),allowedMentions:NONE});
   } catch(error) { console.error("[REFRESH ALL]",error); const content=`Refresh stopped: ${safeText(error.message,350)}. ${summary.updated} existing messages updated.`; if(report) await report.edit({content,allowedMentions:NONE}).catch(()=>{}); else await message.reply({content,allowedMentions:NONE}).catch(()=>{}); }
   finally { locks.role.delete(key); }
 }
@@ -5258,7 +5303,7 @@ function makeHelpEmbeds(registered = []) {
     ["Giveaways", [",winner @user", "/giveaway start", "/giveaway end", "/giveaway reroll", "/giveaway cancel", "/giveaway list", "/giveaway refresh"]],
     ["Utilities", ["/timer create", "/timer list", "/timer cancel", "/calculator"]],
     ["Vouch Tutorial Commands", Object.keys(VOUCH_TUTORIAL_COMMANDS)],
-    ["Panel & Vouch Maintenance", [",refreshall", ",clearvouchhearts"]],
+    ["Panel & Vouch Maintenance", [",refreshall", ",fixemojis", "/refreshvouches", ",clearvouchhearts", ",loyaltut"]],
     ["Vouch Reminder Commands", [",r @user r", ",r @user rmarket", ",r @user rinv", ",r @user rgive", ",r @user rconv", ",r @user rmm", ",r @user rall"]],
     ["Moderation & verification", [",r @user b reason", ",r @user ub", ",r @user c", ",appealpanel", ",unblacklistpanel", ",vclose", ",vcancel"]],
     ["Self Role Commands", [...Object.keys(ROLE_COMMANDS), ",refreshroles", ",fixroles", "!ranked"]],
@@ -5283,7 +5328,8 @@ function makeHelpEmbeds(registered = []) {
   const extra = [...slash].filter(x => !listed.has(x)).sort();
   if (extra.length) groups.push(["Vouch & other registered slash commands", extra]);
   const descriptions = {
-    ",refreshall": "Refresh recognized panels, tutorials, recent announcements, open tickets and active giveaways",
+    ",refreshall": "Refresh panels, tutorials, announcements, vouches, bunny reactions, open tickets and active giveaways",
+    ",fixemojis": "Same as refreshall", ",loyaltut": "Post or refresh Loyal Chuppy server tag tutorial",
     ",rules": "Refresh the original server rules embed in place",
     "/seller": "Add a seller or update their limit on the seller list", ",r @user seller": "Assign seller role and announce; add test to preview",
     ",sellerrules": "Post seller rules and strike policy", ",r @user ub": "Remove blacklist and grant verified Chuppy role",
@@ -7236,7 +7282,8 @@ client.on(
         }
       }
       if (/^,(?:ticketremind|remind)(?:\s|$)/i.test(raw)) return await handleTicketReminder(message, raw);
-      if ([",refreshall", ",refresheverything"].includes(cmd)) return await handleRefreshAll(message);
+      if ([",loyaltut", ",loyaltutorial"].includes(cmd)) return await handleLoyalTutorial(message);
+      if ([",refreshall", ",refresheverything", ",fixall", ",fixemojis"].includes(cmd)) return await handleRefreshAll(message);
       if (/^,(?:rules|refreshrules)(?:\s|$)/i.test(raw)) return await handleMainRulesRefresh(message, raw);
       if (cmd === ",sellerrules") return await handleSellerRules(message);
 
@@ -7923,20 +7970,7 @@ client.on(
             WELCOME_CHANNEL_ID
           );
 
-        const embed = whiteEmbed(
-          `Welcome to .gg/chuppys`,
-
-          `Welcome <@${message.author.id}>!\n\n` +
-
-          "We're happy to have you here. " +
-          "Read the rules and enjoy your time!"
-        )
-          .setThumbnail(
-            CHUPPY_THUMBNAILS.welcome
-          )
-          .setFooter({
-            text: message.guild.name
-          });
+        const embed = makeMemberWelcomeEmbed(message.author.id, message.guild.name);
 
         await channel.send(announcementFooterPayload({
           content: `<@${message.author.id}>`,
@@ -8230,20 +8264,7 @@ client.on(
         return;
       }
 
-      const embed = whiteEmbed(
-        `Welcome to .gg/chuppys`,
-
-        `Welcome ${member}!\n\n` +
-
-        "We're happy to have you here. " +
-        "Make sure to read the rules and enjoy your time!"
-      )
-        .setThumbnail(
-          CHUPPY_THUMBNAILS.welcome
-        )
-        .setFooter({
-          text: member.guild.name
-        });
+      const embed = makeMemberWelcomeEmbed(member.id, member.guild.name);
 
       await channel.send(announcementFooterPayload({
         content: `${member}`,
