@@ -1,6 +1,8 @@
 'use strict';
+const bunny = require("./chuppy-emojis");
+
 const {SlashCommandBuilder,EmbedBuilder,MessageFlags}=require('discord.js');
-const EMOJI='<:zymochaok:1577310726236803182>';
+
 const command=new SlashCommandBuilder().setName('calculator').setDescription('Calculate a math expression').addStringOption(o=>o.setName('expression').setDescription('Example: (25 + 10) * 2 or 15% of 200').setRequired(true).setMaxLength(200));
 function calculate(input){
   const s=input.toLowerCase().replace(/×/g,'*').replace(/÷/g,'/').replace(/−/g,'-').replace(/\s+/g,'').replace(/%of/g,'/100*');
@@ -14,5 +16,5 @@ function calculate(input){
   function expr(){let v=term();while(['+','-'].includes(peek())){const op=take(),b=term();v=op==='+'?v+b:v-b;}return v;}
   const result=expr();if(p!==tokens.length)throw new Error('Invalid expression.');if(!Number.isFinite(result))throw new Error('Result is outside the supported range.');return Number(result.toPrecision(12));
 }
-async function handle(i,{canUse=()=>true}={}){if(!i.isChatInputCommand()||i.commandName!=='calculator')return false;if(!await canUse(i)){await i.reply({content:'You cannot use this command.',flags:MessageFlags.Ephemeral});return true;}const expression=i.options.getString('expression',true);let result;try{result=calculate(expression);}catch(e){await i.reply({content:`${EMOJI} ${e.message}`,flags:MessageFlags.Ephemeral});return true;}await i.reply({embeds:[new EmbedBuilder().setColor(0xffffff).setDescription(`${EMOJI} **Calculator**\n\n**Expression:** ${expression}\n**Answer:** ${result}`).setFooter({text:'.gg/chuppys'})],allowedMentions:{parse:[]}});return true;}
+async function handle(i,{canUse=()=>true}={}){if(!i.isChatInputCommand()||i.commandName!=='calculator')return false;if(!await canUse(i)){await i.reply({content:'You cannot use this command.',flags:MessageFlags.Ephemeral});return true;}const expression=i.options.getString('expression',true);let result;try{result=calculate(expression);}catch(e){await i.reply({content:`${e.message}`,flags:MessageFlags.Ephemeral});return true;}await i.reply({embeds:[new EmbedBuilder().setColor(0xF8E8D8).setThumbnail(bunny.url("calculator")).setDescription(`**Calculator**\n\n**Expression:** ${expression}\n**Answer:** ${result}`).setFooter({text:'.gg/chuppys'})],allowedMentions:{parse:[]}});return true;}
 module.exports={command,handle,calculate};
