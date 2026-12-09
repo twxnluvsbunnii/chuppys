@@ -869,6 +869,32 @@ bunny.bind(client);
 // ============================================================
 const loyalTagStates = new Map();
 const LOYAL_TAG_CHANNEL_ID = "1580210950462640198";
+const LOYAL_TAG_ROLE_ID = "1567054817149325464";
+const loyalRoleQueues = new Map();
+// Serialize changes per member so rapid tag toggles cannot leave the wrong role.
+function syncLoyalTagRole(userId) {
+  const previous = loyalRoleQueues.get(userId) || Promise.resolve();
+  const task = previous.catch(() => {}).then(async () => {
+    const guild = await client.guilds.fetch(GUILD_ID);
+    const member = await guild.members.fetch({user:userId,force:true});
+    const desired = loyalTagStates.get(userId);
+    if (typeof desired !== "boolean" || member.user.bot) return;
+    if (member.roles.cache.has(LOYAL_TAG_ROLE_ID) === desired) return;
+    const role = await guild.roles.fetch(LOYAL_TAG_ROLE_ID);
+    const me = await guild.members.fetchMe();
+    if (!role || !me.permissions.has(PermissionFlagsBits.ManageRoles) || !role.editable) {
+      throw Error("Check Manage Roles and move the bot role above Loyal Chuppy (" + LOYAL_TAG_ROLE_ID + ")");
+    }
+    // A newer tag event may have arrived while the member and role were fetched.
+    if (loyalTagStates.get(userId) !== desired) return;
+    if (desired) await member.roles.add(role, "Equipped the Chuppys server tag");
+    else await member.roles.remove(role, "Removed the Chuppys server tag");
+    console.log(`[LOYAL ROLE] ${desired ? "Added" : "Removed"} for ${userId}`);
+  }).catch(error => console.warn("[LOYAL ROLE]", userId, error.message));
+  loyalRoleQueues.set(userId, task);
+  void task.finally(() => { if (loyalRoleQueues.get(userId) === task) loyalRoleQueues.delete(userId); });
+  return task;
+}
 function loyalTagState(user) {
   if (!user || !Object.hasOwn(user, "primary_guild")) return undefined;
   const identity = user.primary_guild;
@@ -914,8 +940,14 @@ async function baselineLoyalTags() {
       const n=BigInt(user.id);if(n>highest)highest=n;
       if (user.bot || loyalTagStates.has(user.id)) continue;
       const state=loyalTagState(user);
-      if (state !== undefined) loyalTagStates.set(user.id,state);
-      // On a full REST user object, absent/null primary guild is no displayed tag.
+      if (state !== undefined) {
+        loyalTagStates.set(user.id,state);
+        // Silently reconcile existing members without sending old tag announcements.
+        if (!Array.isArray(member.roles) || member.roles.includes(LOYAL_TAG_ROLE_ID) !== state) {
+          await syncLoyalTagRole(user.id);
+        }
+      }
+      // An omitted field is not sufficient evidence to remove an existing role.
       else if (!Object.hasOwn(user,"primary_guild")) loyalTagStates.set(user.id,false);
     }
     if (page.length<1000 || highest===BigInt(after)) break;
@@ -938,10 +970,15 @@ client.on("raw", packet => {
   if (next === undefined) return;
   const old=loyalTagStates.has(user.id)?loyalTagStates.get(user.id):cachedLoyalState(client.users.cache.get(user.id));
   loyalTagStates.set(user.id,next);
+  const roles = packet.d.roles;
+  // Only touch the configured role. Role-only updates that already match need no write.
+  if (old !== next || (Array.isArray(roles) && roles.includes(LOYAL_TAG_ROLE_ID) !== next)) {
+    void syncLoyalTagRole(user.id);
+  }
   if (packet.t !== "GUILD_MEMBER_UPDATE" || old !== false || next !== true) return;
   void sendLoyalTagAnnouncement(user.id).catch(e=>{
     console.error("[LOYAL TAG ANNOUNCEMENT]",e.message);
-    if(loyalTagStates.get(user.id)===true)loyalTagStates.set(user.id,false);
+    // Announcement failures must not overwrite the actual tag state used for roles.
   });
 });
 // Staff preview. Does not change roles, tag states or ping a member.
