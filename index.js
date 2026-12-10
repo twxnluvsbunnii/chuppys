@@ -235,7 +235,8 @@ const BOOSTIES_CHANNEL_ID = "1555769708928831489";
 
 const SELLERS_CHANNEL_ID = "1551713598181605496";
 const SELLER_ROLE_ID = "1550322075208646766";
-const SELLER_ANNOUNCEMENT_CHANNEL_ID = "1580242418685710336";
+// Optional exact role ID. This is a ROLE, not the old seller announcement channel.
+const SELLER_ANNC_ROLE_ID = (process.env.SELLER_ANNC_ROLE_ID || process.env.SELLER_ANNOUNCEMENT_ROLE_ID || "").trim();
 const STAFF_CHANNEL_ID = "1561013244905132122";
 
 const ROBUX_CASHOUT_CHANNEL_ID = "1552385740405473513";
@@ -5546,7 +5547,7 @@ function makeHelpEmbeds(registered = []) {
     ",refreshall": "Refresh panels, questions, tutorials, announcements, vouches, bunny reactions, open tickets and active giveaways",
     ",fixemojis": "Same as refreshall", ",refreshwelcome": "Fix welcome layout, remove duplicate footers and refresh channel links", ",refreshquestions": "Restyle existing questions without changing reply or ticket buttons", ",loyaltut": "Post or refresh Loyal Chuppy server tag tutorial",
     ",rules": "Refresh the original server rules embed in place",
-    "/seller": "Add a seller or update their limit on the seller list", ",r @user seller": "Assign seller role and announce; add test to preview",
+    "/seller": "Add a seller or update their limit on the seller list", ",r @user seller": "Assign both seller roles and thank the member in this channel; add test to preview",
     ",sellerrules": "Post seller rules and strike policy", ",r @user ub": "Remove blacklist and grant verified Chuppy role",
     "/schedule": "Post commission working hours", "/fastpass": "Post fast pass options", "/prices": "Post commission prices", "/portfolio": "Showcase commission features and pictures",
     "/queue add": "Add a commission order", "/queue list": "View active orders", "/queue panel": "Post queue information",
@@ -6016,8 +6017,8 @@ const SELLER_COMMAND = new SlashCommandBuilder()
   .addStringOption(o => o.setName("limit").setDescription("Selling limit, for example $350 or no limit").setRequired(true).setMaxLength(40));
 const sellerRosterLocks = new Set();
 const sellerOnboardingLocks = new Set();
-// A failed announcement can be retried without granting the role again.
-const sellerAnnouncementPending = new Set();
+// Retry a failed local thank-you without granting roles again.
+const sellerThankYouPending = new Set();
 function canManageSellers(member) {
   return Boolean(member?.guild && (member.id === member.guild.ownerId ||
     [OWNER_ROLE_ID, ADMIN_ROLE_ID].some(id => member.roles.cache.has(id))));
@@ -6090,16 +6091,30 @@ async function handleSellerListCommand(interaction) {
     return interaction.reply({...response,flags:EPHEMERAL});
   } finally { sellerRosterLocks.delete(key); }
 }
+// Find the existing seller annc role; never create a role or guess between duplicates.
+async function findSellerAnncRole(guild) {
+  const roles = await guild.roles.fetch();
+  const valid = role => role && !role.managed && role.id !== guild.id && role.id !== SELLER_ROLE_ID;
+  if (SELLER_ANNC_ROLE_ID) {
+    const role = roles.get(SELLER_ANNC_ROLE_ID);
+    if (!valid(role)) throw Error("SELLER_ANNC_ROLE_ID must be the existing seller annc role ID, not a channel ID.");
+    return role;
+  }
+  const names = new Set(["sellerannc", "selleranncping", "sellerannouncement", "sellerannouncements", "sellerannouncementping", "sellerannouncementsping", "sellersannc", "sellersanncping", "selleranncrole"]);
+  const matches = [...roles.values()].filter(role => valid(role) && names.has(role.name.normalize("NFKC").toLowerCase().replace(/[^a-z0-9]/g, "")));
+  if (matches.length !== 1) throw Error("Seller annc role missing or ambiguous. Set SELLER_ANNC_ROLE_ID in Render to the exact role ID.");
+  return matches[0];
+}
 function makeSellerWelcomePayload(target, preview = false) {
-  const embed = new EmbedBuilder().setColor(WHITE).setTitle("New Chuppy Seller")
-    .setDescription(`Thank you <@${target.id}> for choosing to sell at **${BRAND}**!`)
-    .setThumbnail(bunny.url("seller")).setTimestamp();
-  return announcementFooterPayload({content:preview ? "Seller announcement preview — no roles changed or pings sent." : `<@${target.id}>`,embeds:[embed],allowedMentions:preview ? {parse:[],repliedUser:false} : {parse:[],users:[target.id],repliedUser:false}});
+  return {
+    content: `${preview ? "[Preview — no roles changed or pings sent]\n" : ""}<@${target.id}> Thank you for choosing to sell at **${BRAND}**!`,
+    allowedMentions: {parse: [], users: preview ? [] : [target.id], roles: [], repliedUser: false}
+  };
 }
 async function handleSellerRoleCommand(message, targetId, preview = false) {
   const reply = content => message.reply({content,allowedMentions:NONE});
   const guild = message.guild;
-  if (guild.id !== GUILD_ID || !canManageSellers(message.member)) return reply("Only the owner and admins can assign the seller role or preview announcements.");
+  if (guild.id !== GUILD_ID || !canManageSellers(message.member)) return reply("Only the owner and admins can assign seller roles or preview the thank-you message.");
   const key = guild.id + ":" + targetId;
   if (sellerOnboardingLocks.has(key)) return reply("This seller is already being processed.");
   sellerOnboardingLocks.add(key);
@@ -6109,39 +6124,37 @@ async function handleSellerRoleCommand(message, targetId, preview = false) {
     const target = await guild.members.fetch({user:targetId,force:true}).catch(() => null);
     if (!target || target.user.bot) return reply("Choose a current server member, not a bot.");
     if (await isBlacklisted(target)) return reply("That member is blacklisted. Unblacklist them first.");
-    // Preview is safe for owners, admins, existing sellers and the caller.
     if (preview) return await message.channel.send(makeSellerWelcomePayload(target, true));
-    const role = await guild.roles.fetch(SELLER_ROLE_ID).catch(() => null);
-    if (!role || role.managed || role.id === guild.id) return reply("The configured seller role is missing or cannot be assigned.");
-    const alreadySeller = target.roles.cache.has(role.id);
-    if (alreadySeller && !sellerAnnouncementPending.has(key)) return reply("That member already has the seller role. To test the welcome embed, use `,r @user seller test`.");
+    const seller = await guild.roles.fetch(SELLER_ROLE_ID).catch(() => null);
+    if (!seller || seller.managed || seller.id === guild.id) return reply("The configured seller role is missing or cannot be assigned.");
+    let annc;
+    try { annc = await findSellerAnncRole(guild); }
+    catch (error) { console.error("[SELLER ANNC ROLE]", error); return reply(safeText(error.message, 300)); }
+    const missing = [seller, annc].filter(role => !target.roles.cache.has(role.id));
+    if (!missing.length && !sellerThankYouPending.has(key)) return reply("That member already has both seller roles.");
     const bot = await guild.members.fetchMe();
-    // Granting a role is not blacklist moderation. Check the role itself and
-    // keep Discord's member hierarchy guard for real role changes only.
-    if (!alreadySeller) {
+    if (missing.length) {
       if (!bot.permissions.has(PermissionFlagsBits.ManageRoles)) return reply("I need the Manage Roles permission.");
-      if (!role.editable) return reply("Move my highest bot role above the seller role in Server Settings > Roles.");
-      if (!target.manageable) return reply("Discord's role hierarchy prevents me from managing that member. Test with `,r @user seller test` or use a regular member below my bot role.");
-      if (actor.id !== guild.ownerId && actor.roles.highest.comparePositionTo(role) <= 0) return reply("Your highest role must be above the seller role.");
-    }
-    const channel = await guild.channels.fetch(SELLER_ANNOUNCEMENT_CHANNEL_ID).catch(() => null);
-    if (!channel || channel.guildId !== guild.id || ![ChannelType.GuildText,ChannelType.GuildAnnouncement].includes(channel.type) ||
-       !channel.permissionsFor(bot)?.has([PermissionFlagsBits.ViewChannel,PermissionFlagsBits.SendMessages,PermissionFlagsBits.EmbedLinks])) {
-      return reply("I cannot post in the seller announcement channel. Check my channel permissions before assigning the role.");
-    }
-    if (!alreadySeller) {
-      try { await target.roles.add(role, `Seller role assigned by ${actor.user.tag}`); }
-      catch (error) { console.error("[SELLER ROLE]", error); return reply("Discord rejected the role assignment. Check Manage Roles and role hierarchy."); }
-      sellerAnnouncementPending.add(key);
+      if (missing.some(role => !role.editable)) return reply("Move my highest bot role above both seller roles in Server Settings > Roles.");
+      if (!target.manageable) return reply("Discord's role hierarchy prevents me from managing that member. Use a regular member below my bot role.");
+      if (actor.id !== guild.ownerId && missing.some(role => actor.roles.highest.comparePositionTo(role) <= 0)) return reply("Your highest role must be above both seller roles being assigned.");
+      // Add each missing role without replacing the member's other roles.
+      try {
+        for (const role of missing) await target.roles.add(role.id, `Seller onboarding by ${actor.user.tag}`);
+      } catch (error) {
+        console.error("[SELLER ROLE]", error);
+        return reply("Discord rejected a seller role assignment. Check Manage Roles and role hierarchy, then retry. Any role already granted will be kept.");
+      }
+      sellerThankYouPending.add(key);
     }
     try {
-      await channel.send(makeSellerWelcomePayload(target));
-      sellerAnnouncementPending.delete(key);
+      // Only the command channel, never a separate announcement channel or role ping.
+      await message.channel.send(makeSellerWelcomePayload(target));
+      sellerThankYouPending.delete(key);
     } catch (error) {
-      console.error("[SELLER ANNOUNCEMENT]", error);
-      return reply("Seller role assigned, but the announcement failed. Fix channel permissions and retry this command before restarting the bot.");
+      console.error("[SELLER THANK YOU]", error);
+      return reply("Both seller roles are assigned, but I could not send the thank-you here. Check channel permissions and retry before restarting the bot.");
     }
-    return reply(`Seller role assigned and announcement sent to <#${channel.id}>. Use /seller to add their limit to the seller list.`);
   } finally { sellerOnboardingLocks.delete(key); }
 }
 
@@ -7942,7 +7955,7 @@ client.on(
         if (!match) {
           return reply(
             "**Chuppys Staff Commands**\n\n" +
-            "`,r @user seller` — Assign seller role and announce\n" +
+            "`,r @user seller` — Assign both seller roles and thank the member here\n" +
             "`,r @user seller test` — Preview without role changes or pings\n" +
             "`,r @user b reason` — Blacklist\n" +
             "`,r @user ub` — Unblacklist and grant verified Chuppy role\n" +
