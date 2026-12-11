@@ -235,8 +235,7 @@ const BOOSTIES_CHANNEL_ID = "1555769708928831489";
 
 const SELLERS_CHANNEL_ID = "1551713598181605496";
 const SELLER_ROLE_ID = "1550322075208646766";
-// Optional exact role ID. This is a ROLE, not the old seller announcement channel.
-const SELLER_ANNC_ROLE_ID = (process.env.SELLER_ANNC_ROLE_ID || process.env.SELLER_ANNOUNCEMENT_ROLE_ID || "").trim();
+const SELLER_ANNOUNCEMENT_CHANNEL_ID = "1580242418685710336";
 const STAFF_CHANNEL_ID = "1561013244905132122";
 
 const ROBUX_CASHOUT_CHANNEL_ID = "1552385740405473513";
@@ -5398,8 +5397,10 @@ async function handleTicketReminder(message, raw) {
 }
 
 
-// Automatic buyer reminders: one per unanswered staff conversation.
+// Automatic ticket reminders: one per unanswered staff conversation.
+// Recover recent unanswered conversations after a Render restart using ticket history.
 const buyerReminderWait = 30 * 60 * 1000;
+const buyerReminderRecoveryWindow = 24 * 60 * 60 * 1000;
 const buyerReminderStates = new Map();
 const buyerReminderQueues = new Map();
 function cancelBuyerReminder(id) {
@@ -5408,81 +5409,130 @@ function cancelBuyerReminder(id) {
   buyerReminderStates.delete(id);
 }
 function isPurchaseReminderChannel(channel) {
-  return /^purchase-\d+$/i.test(channel?.name || "") && channel.type === ChannelType.GuildText;
+  return channel?.type === ChannelType.GuildText &&
+    /^(?:purchase|purchasing|cashout|cash-out|support|giveaway|partnership|verification|unblacklist)-\d+(?:-vouched)?$/i.test(channel.name || "") &&
+    (!GUILD_ID || channel.guild?.id === GUILD_ID);
 }
-async function findPurchaseBuyer(channel) {
+async function reminderTicketState(channel) {
   if (!isPurchaseReminderChannel(channel)) return null;
-  // Require the existing ticket bot's controls and an unambiguous owner.
-  let before, found = false, owners = new Set();
-  for (let page = 0; page < 10; page++) {
-    const messages = await channel.messages.fetch({limit:100, ...(before ? {before} : {})});
-    for (const m of messages.values()) {
-      if (m.author.id !== client.user.id || !m.components.some(row => row.components.some(c => /^(?:chuppys_ticket_(?:claim|close)|chuppys_ticket:)/.test(c.customId || "")))) continue;
-      found = true;
-      for (const e of m.embeds) {
-        const match = (e.description || "").match(/welcome\s*<@!?(\d{17,20})>/i);
-        if (match) owners.add(match[1]);
-      }
-    }
-    if (messages.size < 100) break;
-    before = messages.last().id;
-  }
-  if (!found || owners.size > 1) return null;
-  const ids = owners.size ? [...owners] : [...channel.permissionOverwrites.cache.values()].filter(o => o.type === 1 && o.allow.has(PermissionFlagsBits.ViewChannel)).map(o => o.id);
-  const buyers = [];
-  for (const id of ids) {
-    const member = await channel.guild.members.fetch(id).catch(() => null);
-    if (member && !member.user.bot && !isVerificationStaff(member) && !isTicketSupport(member) && channel.permissionsFor(member)?.has([PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages])) buyers.push(member);
-  }
-  return buyers.length === 1 ? buyers[0] : null;
+  if (typeof ticketModule.getVouchTicket !== "function") throw Error("Update tickets.js: getVouchTicket is missing.");
+  const state = await ticketModule.getVouchTicket(channel);
+  return state?.status === "open" && !state.deleted && state.channelId === channel.id && /^\d{17,20}$/.test(state.ownerId || "") ? state : null;
+}
+function reminderStaff(member, ticket) {
+  if (!member || member.id === ticket.ownerId || member.user?.bot) return false;
+  return isVerificationStaff(member) || isTicketSupport(member) ||
+    (["purchase", "cashout"].includes(ticket.type) && member.roles?.cache?.has(SELLER_ROLE_ID));
+}
+function queueBuyerReminder(id, fn) {
+  const task = (buyerReminderQueues.get(id) || Promise.resolve()).catch(() => {}).then(fn)
+    .catch(error => console.warn("[AUTO TICKET REMINDER]", id, error.message));
+  buyerReminderQueues.set(id, task);
+  void task.finally(() => { if (buyerReminderQueues.get(id) === task) buyerReminderQueues.delete(id); });
+  return task;
+}
+function armBuyerReminder(channelId, state, delay) {
+  if (state.timer) clearTimeout(state.timer);
+  state.timer = setTimeout(() => void queueBuyerReminder(channelId, () => deliverBuyerReminder(channelId, state)), Math.max(0, delay));
+  state.timer.unref?.();
+}
+function beginBuyerReminder(channelId, buyerId, message) {
+  const state = {buyerId, messageId:message.id, startedAt:message.createdTimestamp, sent:false};
+  buyerReminderStates.set(channelId,state);
+  armBuyerReminder(channelId,state,state.startedAt + buyerReminderWait - Date.now());
+}
+function reminderHistoryBoundary(message, buyerId) {
+  if (message.author.id === buyerId) return true;
+  if (message.author.id !== client.user.id) return false;
+  return message.embeds.some(e => {
+    const title = String(e.title || "").toLowerCase();
+    return title === "ticket closed" || title === "ticket reopened" ||
+      (title === "ticket reminder" && message.mentions.users.has(buyerId));
+  });
 }
 async function deliverBuyerReminder(channelId, state) {
   if (buyerReminderStates.get(channelId) !== state || state.sent) return;
-  const channel = await client.channels.fetch(channelId, {force:true}).catch(() => null);
-  if (!isPurchaseReminderChannel(channel)) return cancelBuyerReminder(channelId);
-  const buyer = await channel.guild.members.fetch(state.buyerId).catch(() => null);
-  if (!buyer || !channel.permissionsFor(buyer)?.has([PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages])) return cancelBuyerReminder(channelId);
-  // Recheck recent messages, including replies missed while resolving the owner.
-  let after = state.messageId;
-  for (let page = 0; page < 10; page++) {
-    const recent = await channel.messages.fetch({limit:100, after});
-    if (recent.some(m => m.author.id === buyer.id)) return cancelBuyerReminder(channelId);
-    if (recent.size < 100) break;
-    // A full page may obscure earlier replies; skip rather than risk a false ping.
-    return cancelBuyerReminder(channelId);
+  try {
+    const channel = await client.channels.fetch(channelId, {force:true});
+    const ticket = await reminderTicketState(channel);
+    if (!ticket || ticket.ownerId !== state.buyerId) return cancelBuyerReminder(channelId);
+    const buyer = await channel.guild.members.fetch(state.buyerId);
+    if (buyer.user.bot || !channel.permissionsFor(buyer)?.has([PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages])) return cancelBuyerReminder(channelId);
+    // A recent owner reply, earlier reminder, or close/reopen cancels this countdown.
+    // Skip rather than guessing when the history window no longer contains the anchor.
+    const recent = await channel.messages.fetch({limit:100,cache:false});
+    if (!recent.has(state.messageId) || recent.some(m => BigInt(m.id)>BigInt(state.messageId) && reminderHistoryBoundary(m,state.buyerId))) return cancelBuyerReminder(channelId);
+    if (buyerReminderStates.get(channelId) !== state || state.sent) return;
+    const embed = whiteEmbed("Ticket Reminder", `Please respond to your open ticket when you have a chance so our staff can assist you.\n\n[Return to your ticket](https://discord.com/channels/${channel.guild.id}/${channel.id})\n\nThank you for your patience!`).setTimestamp();
+    await channel.send({content:`<@${buyer.id}>`,embeds:[embed],allowedMentions:{parse:[],users:[buyer.id]}});
+    state.sent = true;
+    console.log("[AUTO TICKET REMINDER] Sent",channelId,buyer.id);
+    await buyer.send({embeds:[embed],allowedMentions:NONE}).catch(error => console.warn("[AUTO TICKET REMINDER] DM failed:",error.code || error.message));
+  } catch(error) {
+    console.warn("[AUTO TICKET REMINDER] Delivery failed:",channelId,error.code || error.message);
+    if (buyerReminderStates.get(channelId)!==state || state.sent) return;
+    if ([10003,10007,10008,50001,50013].includes(Number(error.code))) return cancelBuyerReminder(channelId);
+    if (Date.now()-state.startedAt > buyerReminderRecoveryWindow) return cancelBuyerReminder(channelId);
+    armBuyerReminder(channelId,state,5*60*1000);
   }
-  if (buyerReminderStates.get(channelId) !== state || state.sent) return;
-  state.sent = true;
-  const embed = whiteEmbed("Ticket Reminder", `Please respond to your open ticket when you have a chance so our staff can assist you.\n\n[Return to your ticket](https://discord.com/channels/${channel.guild.id}/${channel.id})\n\nThank you for your patience!`).setTimestamp();
-  await channel.send({content:`<@${buyer.id}>`, embeds:[embed], allowedMentions:{parse:[],users:[buyer.id]}});
-  await buyer.send({embeds:[embed],allowedMentions:NONE}).catch(error => console.warn("[AUTO TICKET REMINDER] DM failed:",error.code || error.message));
 }
 client.on(Events.MessageCreate, message => {
-  if (!message.guild || message.author.bot || (GUILD_ID && message.guild.id !== GUILD_ID) || !isPurchaseReminderChannel(message.channel)) return;
-  const id = message.channel.id;
-  const current = buyerReminderStates.get(id);
-  if (current?.buyerId === message.author.id) cancelBuyerReminder(id);
+  if (!message.guild || message.author.bot || !isPurchaseReminderChannel(message.channel)) return;
+  const id=message.channel.id;
+  if (buyerReminderStates.get(id)?.buyerId===message.author.id) cancelBuyerReminder(id);
   if (/^[,!/]/.test(message.content.trim())) {
-    if (/^,(?:close|delete)(?:\s|$)/i.test(message.content.trim()) && (isVerificationStaff(message.member) || isTicketSupport(message.member))) cancelBuyerReminder(id);
+    if (/^,(?:close|delete)(?:\s|$)/i.test(message.content.trim()) && (isVerificationStaff(message.member) || isTicketSupport(message.member) || message.member?.roles?.cache?.has(SELLER_ROLE_ID))) cancelBuyerReminder(id);
     return;
   }
-  const task = (buyerReminderQueues.get(id) || Promise.resolve()).then(async () => {
-    const existing = buyerReminderStates.get(id);
-    if (existing?.buyerId === message.author.id) return cancelBuyerReminder(id);
-    if (existing || (!isVerificationStaff(message.member) && !isTicketSupport(message.member))) return;
-    const buyer = await findPurchaseBuyer(message.channel);
-    if (!buyer || buyer.id === message.author.id) return;
-    const state = {buyerId:buyer.id,messageId:message.id,sent:false};
-    buyerReminderStates.set(id,state);
-    state.timer = setTimeout(() => void deliverBuyerReminder(id,state).catch(error => {cancelBuyerReminder(id); console.warn("[AUTO TICKET REMINDER]",error.message);}), Math.max(0,message.createdTimestamp + buyerReminderWait - Date.now()));
-    state.timer.unref?.();
-  }).catch(error => console.warn("[AUTO TICKET REMINDER]",error.message));
-  buyerReminderQueues.set(id,task);
-  void task.finally(() => {if (buyerReminderQueues.get(id) === task) buyerReminderQueues.delete(id);});
+  // Only the actual opener's response cancels a reminder; eligible staff start it.
+  if (!isVerificationStaff(message.member) && !isTicketSupport(message.member) && !message.member?.roles?.cache?.has(SELLER_ROLE_ID)) return;
+  void queueBuyerReminder(id,async()=>{
+    const existing=buyerReminderStates.get(id);
+    if (existing?.buyerId===message.author.id) return cancelBuyerReminder(id);
+    if (existing) return;
+    const ticket=await reminderTicketState(message.channel);
+    if (!ticket || !reminderStaff(message.member,ticket)) return;
+    beginBuyerReminder(id,ticket.ownerId,message);
+  });
 });
 client.on(Events.ChannelDelete, channel => cancelBuyerReminder(channel.id));
 client.on(Events.ChannelUpdate, (oldChannel,newChannel) => {
   if (!isPurchaseReminderChannel(newChannel)) cancelBuyerReminder(newChannel.id);
+});
+// Restore recent pending reminders without repeatedly pinging existing conversations.
+client.once(Events.ClientReady, () => {
+  void (async()=>{
+    if (!GUILD_ID) return;
+    const guild=await client.guilds.fetch(GUILD_ID);
+    const channels=await guild.channels.fetch();
+    let recovered=0;
+    for (const channel of channels.values()) {
+      if (!isPurchaseReminderChannel(channel)) continue;
+      await queueBuyerReminder(channel.id,async()=>{
+        if (buyerReminderStates.has(channel.id)) return;
+        const ticket=await reminderTicketState(channel);
+        if (!ticket) return;
+        const messages=await channel.messages.fetch({limit:100,cache:false});
+        const ordered=[...messages.values()].sort((a,b)=>BigInt(a.id)<BigInt(b.id)?1:-1);
+        let candidate=null, boundary=messages.size<100, alreadyReminded=false;
+        for (const m of ordered) {
+          if (reminderHistoryBoundary(m,ticket.ownerId)) {
+            boundary=true;
+            // A previous reminder remains the last response in this conversation.
+            alreadyReminded=m.author.id===client.user.id && m.embeds.some(e=>String(e.title||"").toLowerCase()==="ticket reminder");
+            break;
+          }
+          if (Date.now()-m.createdTimestamp>buyerReminderRecoveryWindow) { boundary=true;break; }
+          if (m.author.bot || /^[,!/]/.test(m.content.trim())) continue;
+          const member=m.member || await guild.members.fetch(m.author.id).catch(()=>null);
+          if (reminderStaff(member,ticket)) candidate=m;
+        }
+        if (!candidate || !boundary || alreadyReminded || buyerReminderStates.has(channel.id)) return;
+        beginBuyerReminder(channel.id,ticket.ownerId,candidate);recovered++;
+      });
+    }
+    console.log(`[AUTO TICKET REMINDER] Restored ${recovered} recent pending reminders.`);
+  })().catch(error=>console.warn("[AUTO TICKET REMINDER] Recovery:",error.message));
 });
 
 async function sendVouchReminder(message, target, type) {
@@ -5547,7 +5597,7 @@ function makeHelpEmbeds(registered = []) {
     ",refreshall": "Refresh panels, questions, tutorials, announcements, vouches, bunny reactions, open tickets and active giveaways",
     ",fixemojis": "Same as refreshall", ",refreshwelcome": "Fix welcome layout, remove duplicate footers and refresh channel links", ",refreshquestions": "Restyle existing questions without changing reply or ticket buttons", ",loyaltut": "Post or refresh Loyal Chuppy server tag tutorial",
     ",rules": "Refresh the original server rules embed in place",
-    "/seller": "Add a seller or update their limit on the seller list", ",r @user seller": "Assign both seller roles and thank the member in this channel; add test to preview",
+    "/seller": "Add a seller or update their limit on the seller list", ",r @user seller": "Assign seller role and announce; add test to preview",
     ",sellerrules": "Post seller rules and strike policy", ",r @user ub": "Remove blacklist and grant verified Chuppy role",
     "/schedule": "Post commission working hours", "/fastpass": "Post fast pass options", "/prices": "Post commission prices", "/portfolio": "Showcase commission features and pictures",
     "/queue add": "Add a commission order", "/queue list": "View active orders", "/queue panel": "Post queue information",
@@ -6017,8 +6067,8 @@ const SELLER_COMMAND = new SlashCommandBuilder()
   .addStringOption(o => o.setName("limit").setDescription("Selling limit, for example $350 or no limit").setRequired(true).setMaxLength(40));
 const sellerRosterLocks = new Set();
 const sellerOnboardingLocks = new Set();
-// Retry a failed local thank-you without granting roles again.
-const sellerThankYouPending = new Set();
+// A failed announcement can be retried without granting the role again.
+const sellerAnnouncementPending = new Set();
 function canManageSellers(member) {
   return Boolean(member?.guild && (member.id === member.guild.ownerId ||
     [OWNER_ROLE_ID, ADMIN_ROLE_ID].some(id => member.roles.cache.has(id))));
@@ -6091,30 +6141,16 @@ async function handleSellerListCommand(interaction) {
     return interaction.reply({...response,flags:EPHEMERAL});
   } finally { sellerRosterLocks.delete(key); }
 }
-// Find the existing seller annc role; never create a role or guess between duplicates.
-async function findSellerAnncRole(guild) {
-  const roles = await guild.roles.fetch();
-  const valid = role => role && !role.managed && role.id !== guild.id && role.id !== SELLER_ROLE_ID;
-  if (SELLER_ANNC_ROLE_ID) {
-    const role = roles.get(SELLER_ANNC_ROLE_ID);
-    if (!valid(role)) throw Error("SELLER_ANNC_ROLE_ID must be the existing seller annc role ID, not a channel ID.");
-    return role;
-  }
-  const names = new Set(["sellerannc", "selleranncping", "sellerannouncement", "sellerannouncements", "sellerannouncementping", "sellerannouncementsping", "sellersannc", "sellersanncping", "selleranncrole"]);
-  const matches = [...roles.values()].filter(role => valid(role) && names.has(role.name.normalize("NFKC").toLowerCase().replace(/[^a-z0-9]/g, "")));
-  if (matches.length !== 1) throw Error("Seller annc role missing or ambiguous. Set SELLER_ANNC_ROLE_ID in Render to the exact role ID.");
-  return matches[0];
-}
 function makeSellerWelcomePayload(target, preview = false) {
-  return {
-    content: `${preview ? "[Preview — no roles changed or pings sent]\n" : ""}<@${target.id}> Thank you for choosing to sell at **${BRAND}**!`,
-    allowedMentions: {parse: [], users: preview ? [] : [target.id], roles: [], repliedUser: false}
-  };
+  const embed = new EmbedBuilder().setColor(WHITE).setTitle("New Chuppy Seller")
+    .setDescription(`Thank you <@${target.id}> for choosing to sell at **${BRAND}**!`)
+    .setThumbnail(bunny.url("seller")).setTimestamp();
+  return announcementFooterPayload({content:preview ? "Seller announcement preview — no roles changed or pings sent." : `<@${target.id}>`,embeds:[embed],allowedMentions:preview ? {parse:[],repliedUser:false} : {parse:[],users:[target.id],repliedUser:false}});
 }
 async function handleSellerRoleCommand(message, targetId, preview = false) {
   const reply = content => message.reply({content,allowedMentions:NONE});
   const guild = message.guild;
-  if (guild.id !== GUILD_ID || !canManageSellers(message.member)) return reply("Only the owner and admins can assign seller roles or preview the thank-you message.");
+  if (guild.id !== GUILD_ID || !canManageSellers(message.member)) return reply("Only the owner and admins can assign the seller role or preview announcements.");
   const key = guild.id + ":" + targetId;
   if (sellerOnboardingLocks.has(key)) return reply("This seller is already being processed.");
   sellerOnboardingLocks.add(key);
@@ -6124,37 +6160,39 @@ async function handleSellerRoleCommand(message, targetId, preview = false) {
     const target = await guild.members.fetch({user:targetId,force:true}).catch(() => null);
     if (!target || target.user.bot) return reply("Choose a current server member, not a bot.");
     if (await isBlacklisted(target)) return reply("That member is blacklisted. Unblacklist them first.");
+    // Preview is safe for owners, admins, existing sellers and the caller.
     if (preview) return await message.channel.send(makeSellerWelcomePayload(target, true));
-    const seller = await guild.roles.fetch(SELLER_ROLE_ID).catch(() => null);
-    if (!seller || seller.managed || seller.id === guild.id) return reply("The configured seller role is missing or cannot be assigned.");
-    let annc;
-    try { annc = await findSellerAnncRole(guild); }
-    catch (error) { console.error("[SELLER ANNC ROLE]", error); return reply(safeText(error.message, 300)); }
-    const missing = [seller, annc].filter(role => !target.roles.cache.has(role.id));
-    if (!missing.length && !sellerThankYouPending.has(key)) return reply("That member already has both seller roles.");
+    const role = await guild.roles.fetch(SELLER_ROLE_ID).catch(() => null);
+    if (!role || role.managed || role.id === guild.id) return reply("The configured seller role is missing or cannot be assigned.");
+    const alreadySeller = target.roles.cache.has(role.id);
+    if (alreadySeller && !sellerAnnouncementPending.has(key)) return reply("That member already has the seller role. To test the welcome embed, use `,r @user seller test`.");
     const bot = await guild.members.fetchMe();
-    if (missing.length) {
+    // Granting a role is not blacklist moderation. Check the role itself and
+    // keep Discord's member hierarchy guard for real role changes only.
+    if (!alreadySeller) {
       if (!bot.permissions.has(PermissionFlagsBits.ManageRoles)) return reply("I need the Manage Roles permission.");
-      if (missing.some(role => !role.editable)) return reply("Move my highest bot role above both seller roles in Server Settings > Roles.");
-      if (!target.manageable) return reply("Discord's role hierarchy prevents me from managing that member. Use a regular member below my bot role.");
-      if (actor.id !== guild.ownerId && missing.some(role => actor.roles.highest.comparePositionTo(role) <= 0)) return reply("Your highest role must be above both seller roles being assigned.");
-      // Add each missing role without replacing the member's other roles.
-      try {
-        for (const role of missing) await target.roles.add(role.id, `Seller onboarding by ${actor.user.tag}`);
-      } catch (error) {
-        console.error("[SELLER ROLE]", error);
-        return reply("Discord rejected a seller role assignment. Check Manage Roles and role hierarchy, then retry. Any role already granted will be kept.");
-      }
-      sellerThankYouPending.add(key);
+      if (!role.editable) return reply("Move my highest bot role above the seller role in Server Settings > Roles.");
+      if (!target.manageable) return reply("Discord's role hierarchy prevents me from managing that member. Test with `,r @user seller test` or use a regular member below my bot role.");
+      if (actor.id !== guild.ownerId && actor.roles.highest.comparePositionTo(role) <= 0) return reply("Your highest role must be above the seller role.");
+    }
+    const channel = await guild.channels.fetch(SELLER_ANNOUNCEMENT_CHANNEL_ID).catch(() => null);
+    if (!channel || channel.guildId !== guild.id || ![ChannelType.GuildText,ChannelType.GuildAnnouncement].includes(channel.type) ||
+       !channel.permissionsFor(bot)?.has([PermissionFlagsBits.ViewChannel,PermissionFlagsBits.SendMessages,PermissionFlagsBits.EmbedLinks])) {
+      return reply("I cannot post in the seller announcement channel. Check my channel permissions before assigning the role.");
+    }
+    if (!alreadySeller) {
+      try { await target.roles.add(role, `Seller role assigned by ${actor.user.tag}`); }
+      catch (error) { console.error("[SELLER ROLE]", error); return reply("Discord rejected the role assignment. Check Manage Roles and role hierarchy."); }
+      sellerAnnouncementPending.add(key);
     }
     try {
-      // Only the command channel, never a separate announcement channel or role ping.
-      await message.channel.send(makeSellerWelcomePayload(target));
-      sellerThankYouPending.delete(key);
+      await channel.send(makeSellerWelcomePayload(target));
+      sellerAnnouncementPending.delete(key);
     } catch (error) {
-      console.error("[SELLER THANK YOU]", error);
-      return reply("Both seller roles are assigned, but I could not send the thank-you here. Check channel permissions and retry before restarting the bot.");
+      console.error("[SELLER ANNOUNCEMENT]", error);
+      return reply("Seller role assigned, but the announcement failed. Fix channel permissions and retry this command before restarting the bot.");
     }
+    return reply(`Seller role assigned and announcement sent to <#${channel.id}>. Use /seller to add their limit to the seller list.`);
   } finally { sellerOnboardingLocks.delete(key); }
 }
 
@@ -7955,7 +7993,7 @@ client.on(
         if (!match) {
           return reply(
             "**Chuppys Staff Commands**\n\n" +
-            "`,r @user seller` — Assign both seller roles and thank the member here\n" +
+            "`,r @user seller` — Assign seller role and announce\n" +
             "`,r @user seller test` — Preview without role changes or pings\n" +
             "`,r @user b reason` — Blacklist\n" +
             "`,r @user ub` — Unblacklist and grant verified Chuppy role\n" +
