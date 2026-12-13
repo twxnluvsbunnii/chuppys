@@ -19,6 +19,7 @@ const SELLERS = [
  ["1398772218359451668","jay",false],
  ["607007033891225601","dman",false],
  ["1457452077918847199","vynx",false],
+ ["1484688432470036628","lv",false],
  ["780184708059234335", "lgm", false]
 ].map(([id,name,personal])=>({id,name:`ᆞ› ${name} ꒰ ꒱`,personal,plainName:name}));
 const SPECIAL_HOSTS=SELLERS.filter(s=>s.personal);
