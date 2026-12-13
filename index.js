@@ -6057,7 +6057,8 @@ const DEFAULT_SELLER_ROWS = [
     ["1398772218359451668", "seller", "no limit"],
     ["1473335012769267807", "seller", "$350"],
     ["607007033891225601", "seller", "$350"],
-    ["1328450205774909441", "seller", "$100"]
+    ["1484688432470036628", "seller", "$200"],
+    ["1457452077918847199", "seller", "$75"]
 ];
 
 const SELLER_COMMAND = new SlashCommandBuilder()
