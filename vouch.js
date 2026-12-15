@@ -21,7 +21,8 @@ const SELLERS = [
  ["1457452077918847199","vynx",false],
  ["1484688432470036628","lv",false],
  ["780184708059234335", "lgm", false],
- ["1318095981031719015", "grief", false]
+ ["1318095981031719015", "grief", false],
+ ["979242820093227089", "vow", false]
 ].map(([id,name,personal])=>({id,name:`ᆞ› ${name} ꒰ ꒱`,personal,plainName:name}));
 const SPECIAL_HOSTS=SELLERS.filter(s=>s.personal);
 const VOUCH_TYPES=Object.freeze({MARKET:"market",GIVEAWAY:"giveaway",INVITE:"invite",CONVERTER:"converter",MIDDLEMAN:"middleman"});
