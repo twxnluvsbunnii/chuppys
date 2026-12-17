@@ -1,8876 +1,8868 @@
-"use strict";
-const bunny = require("./chuppy-emojis");
-
-
-// ============================================================
-// CHUPPYS MAIN BOT — DISCORD.JS V14 / RENDER
-// ============================================================
-//
-// MODULES:
-// - vouch.js
-// - transactions.js
-// - tickets.js
-// - tiktok.js
-//
-// SELF ROLES:
-// ,roles / ,pings
-// ,age
-// ,pronouns
-// ,zone / ,timezone
-//
-// BOOSTER PERKS:
-// ,boosterperks / ,boostperks
-//
-// Beige embeds, plain role menus and single decorative panel footers.
-// Decorative text hearts removed.
-// Duplicate role panel cleanup.
-// Duplicate command protection.
-// Run only ONE main bot instance on Render.
-//
-// ============================================================
-
-const http = require("http");
-const { createHash, timingSafeEqual } = require("node:crypto");
-const path = require("node:path");
-const fs = require("node:fs");
-
-const {
-  Client,
-  GatewayIntentBits,
-  EmbedBuilder,
-  ActionRowBuilder,
-  ButtonBuilder,
-  ButtonStyle,
-  StringSelectMenuBuilder,
-  Events,
-  PermissionsBitField,
-  PermissionFlagsBits,
-  MessageFlags,
-  MessageType,
-  SlashCommandBuilder,
-  REST,
-  Routes,
-  ModalBuilder,
-  TextInputBuilder,
-  TextInputStyle,
-  ChannelType,
-  ActivityType
-} = require("discord.js");
-
-// ============================================================
-// RENDER SERVER
-// ============================================================
-
-const PORT = Number(process.env.PORT) || 3000;
-
-// Read-only commission queue feedfor the separate private development bot.
-// Reads the same atomic JSON snapshot that commissions.js writes; no order mutations.
-async function serveDevCommissionQueue(req, res) {
-  const respond = (status, body) => {
-    res.writeHead(status, {"Content-Type":"application/json; charset=utf-8", "Cache-Control":"no-store"});
-    res.end(JSON.stringify(body));
-  };
-  const secret = process.env.COMMISSION_SYNC_SECRET || "";
-  const guildId = process.env.DISCORD_GUILD_ID;
-  if (secret.length < 32 || !/^\d{17,20}$/.test(guildId || "")) return respond(503, {error:"Commission feed not configured"});
-  const digest = value => createHash("sha256").update(value).digest();
-  if (!timingSafeEqual(digest(req.headers.authorization || ""), digest("Bearer " + secret))) return respond(401, {error:"Unauthorized"});
-  if (req.method !== "GET") return respond(405, {error:"Method not allowed"});
-  if (!client.isReady()) return respond(503, {error:"Main bot not ready"});
-  try {
-    const dir = process.env.COMMISSION_DATA_DIR || process.env.SPENDING_DATA_DIR || process.env.BILL_DATA_DIR || process.env.DATA_DIR || __dirname;
-    const file = path.join(dir, "commissions.json");
-    let raw;
-    try { raw = await fs.promises.readFile(file, "utf8"); }
-    catch (error) { if (error.code === "ENOENT") return respond(200, {guild:guildId, storageExists:false, orders:[]}); throw error; }
-    const data = JSON.parse(raw);
-    if (!data || typeof data !== "object" || Array.isArray(data)) throw Error("Invalid commission data");
-    const orders = Object.values(data).filter(g => g && g.guild === guildId && /^\d{17,20}$/.test(g.id || "") && ["Noted","Processing","Completed"].includes(g.status)).map(g => ({id:g.id,guild:g.guild,customer:g.customer,order:g.order,total:g.total,pass:g.pass,status:g.status,created:g.created,updated:g.updated||g.created}));
-    return respond(200, {guild:guildId, storageExists:true, orders});
-  } catch (error) {
-    console.error("[DEV QUEUE FEED]", error.message);
-    return respond(500, {error:"Could not read commission queue"});
-  }
-}
-
-http.createServer((req, res) => {
-  if (req.url === "/internal/commissions/sync") return void serveDevCommissionQueue(req, res);
-  if (["/internal/stock/poll", "/internal/stock/result"].includes(req.url)) {
-    return require("./bill-integrations").handle(req,res);
-  }
-  if (req.url === "/internal/bill/credit") {
-    if (typeof client.handleBillCredit !== "function") { res.writeHead(503); return res.end(JSON.stringify({ok:false})); }
-    return client.handleBillCredit(req,res);
-  }
-  res.writeHead(200, {
-    "Content-Type": "text/plain"
-  });
-
-  res.end("Chuppys bot is running!");
-}).listen(PORT, "0.0.0.0", () => {
-  console.log(`[WEB] Listening on port ${PORT}`);
-});
-
-// ============================================================
-// ENVIRONMENT
-// ============================================================
-
-const TOKEN = process.env.DISCORD_BOT_TOKEN;
-const GUILD_ID = process.env.DISCORD_GUILD_ID;
-
-const BRAND = ".gg/chuppys";
-const WHITE = 0xF8E8D8; // Chuppys beige, including shared whiteEmbed helper
-const EPHEMERAL = MessageFlags.Ephemeral;
-// Confirmed Chuppys thumbnail assignments; preserve customer media and log avatars.
-const CHUPPY_THUMBNAILS = Object.freeze({
-  "seller": "https://cdn.discordapp.com/emojis/1579973833233010809.png?size=128&quality=lossless",
-  "question": "https://cdn.discordapp.com/emojis/1579970532353253406.png?size=128&quality=lossless",
-  "welcome": "https://cdn.discordapp.com/emojis/1579969481789407332.png?size=128&quality=lossless",
-  "leave": "https://cdn.discordapp.com/emojis/1579970106262560779.png?size=128&quality=lossless",
-  "giveaway": "https://cdn.discordapp.com/emojis/1579969883146424542.png?size=128&quality=lossless",
-  "schedule": "https://cdn.discordapp.com/emojis/1579949545637286018.png?size=128&quality=lossless",
-  "portfolio": "https://cdn.discordapp.com/emojis/1579970442259730473.png?size=128&quality=lossless",
-  "stock": "https://cdn.discordapp.com/emojis/1579970337821434066.png?size=128&quality=lossless"
-});
-function applyConfirmedThumbnail(embed) {
-  const title = String(embed.data.title || "").trim().toLowerCase();
-  const key = title === "seller rules" || /(?:^|\s)payment methods$/.test(title) ? "seller" :
-    title.startsWith("question from ") || title === "response to your question" ? "question" :
-    title === "welcome to .gg/chuppys" ? "welcome" : title === "goodbye" ? "leave" :
-    title === "schedule" ? "schedule" : title === "portfolio" ? "portfolio" :
-    /^(?:cashing out robux|robux cash out|robux cashout)$/.test(title) ? "stock" : null;
-  const extra = title.startsWith("reminder to vouch") ? "vouchreminder" :
-    title === "ticket reminder" ? "ticketreminder" : /thank you for boosting|booster perks/.test(title) ? "boost" :
-    title.includes("bot commands") ? "help" : title === "welcome to chuppy's" || title === "verify to access .gg/chuppys" ? "verify" :
-    title === "new vouch" ? "vouch" : title.includes("bill") || /payment (?:verified|confirmation)|trade confirmation|transaction completed|stock processing paused/.test(title) ? "bill" :
-    title === "queue" ? "queue" : title.includes("afk") ? "afk" : null;
-  if (key) embed.setThumbnail(CHUPPY_THUMBNAILS[key]);
-  else if (extra) embed.setThumbnail(bunny.url(extra));
-  return embed;
-}
-
-
-// Shared artwork for informational panels. Ordinary confirmations, bills and logs stay compact.
-const PANEL_FOOTER_PATH = path.join(__dirname, "chuppys-footer.png");
-const PANEL_FOOTER_NAME = "chuppys-footer.png";
-const PANEL_FOOTER_URL = String(process.env.TICKET_BRANDING_IMAGE_URL || process.env.VOUCH_BRANDING_IMAGE_URL || "").trim();
-
-function panelFooterPayload(payload, editing = false) {
-  // Never replace tutorial screenshots, proof, GIFs or other existing media.
-  if (payload.embeds?.length !== 1 || payload.files?.length) return payload;
-  const original = payload.embeds[0];
-  const json = typeof original.toJSON === "function" ? original.toJSON() : original;
-  if (json.image?.url) return payload;
-  const local = fs.existsSync(PANEL_FOOTER_PATH);
-  if (!local && !/^https:\/\//i.test(PANEL_FOOTER_URL)) return payload;
-  const embed = applyConfirmedThumbnail(EmbedBuilder.from(original).setColor(WHITE));
-  // Do not duplicate plain branding underneath the decorative image.
-  if (json.footer?.text === BRAND || json.footer?.text === `${BRAND} • Verification`) embed.setFooter(null);
-  embed.setImage(local ? `attachment://${PANEL_FOOTER_NAME}` : PANEL_FOOTER_URL);
-  return {
-    ...payload,
-    embeds: [embed],
-    ...(local ? { files: [{ attachment: PANEL_FOOTER_PATH, name: PANEL_FOOTER_NAME }] } : {}),
-    ...(editing ? { attachments: [] } : {})
-  };
-}
-
-function announcementFooterPayload(payload) {
-  const result = panelFooterPayload(payload);
-  if (result === payload) return payload;
-  // The full-width brand graphic replaces the redundant plain guild footer.
-  result.embeds[0].setFooter(null);
-  return result;
-}
-
-// Welcome posts must be one ping followed by one embed, never a standalone footer.
-function welcomeFooterPayload(payload) {
-  const embed = EmbedBuilder.from(payload.embeds[0]).setFooter(null);
-  const result = { ...payload, embeds: [embed] };
-  // A configured hosted image requires no Discord attachment at all.
-  if (/^https:\/\//i.test(PANEL_FOOTER_URL)) {
-    embed.setImage(PANEL_FOOTER_URL);
-  } else if (fs.existsSync(PANEL_FOOTER_PATH)) {
-    embed.setImage(`attachment://${PANEL_FOOTER_NAME}`);
-    result.files = [{attachment:PANEL_FOOTER_PATH,name:PANEL_FOOTER_NAME}];
-  }
-  return result;
-}
-
-function restyleLegacyEmbed(original) {
-  const json = typeof original.toJSON === "function" ? original.toJSON() : { ...original };
-  const clean = value => typeof value === "string" ? value.replace(/<a?:zvpocong:\d+>|:zvpocong:/gi, bunny.tag("chuppy")).replace(/<a?:[^:>]*(?:mocha|bear)[^:>]*:\d+>/gi, "").trim() : value;
-  const emojiUrl = value => typeof value === "string" && /discord(?:app)?\.(?:com|net)\/emojis\//i.test(value);
-  const data = { ...json, color: WHITE };
-  if (emojiUrl(data.thumbnail?.url)) delete data.thumbnail;
-  if (data.title) data.title = clean(data.title);
-  if (data.description) data.description = clean(data.description);
-  if (data.fields) data.fields = data.fields.map(f => ({ ...f, name: clean(f.name) || "Details", value: clean(f.value) || "—" }));
-  if (data.footer) {
-    data.footer = { ...data.footer, text: clean(data.footer.text) || BRAND };
-    if (emojiUrl(data.footer.icon_url)) delete data.footer.icon_url;
-  }
-  if (data.author) {
-    data.author = { ...data.author, name: clean(data.author.name) || BRAND };
-    if (emojiUrl(data.author.icon_url)) delete data.author.icon_url;
-  }
-  return new EmbedBuilder(data);
-}
-
-const NONE = {
-  parse: [],
-  repliedUser: false
-};
-
-// ============================================================
-// GENERAL CHANNELS
-// ============================================================
-
-const WELCOME_CHANNEL_ID = "1530755165412524042";
-const GOODBYE_CHANNEL_ID = "1530761366489530480";
-
-const NITRO_CHANNEL_ID = "1555760937557041273";
-const DECOR_CHANNEL_ID = "1555769588229345280";
-const BOOSTIES_CHANNEL_ID = "1555769708928831489";
-
-const SELLERS_CHANNEL_ID = "1551713598181605496";
-const SELLER_ROLE_ID = "1550322075208646766";
-const SELLER_ANNOUNCEMENT_CHANNEL_ID = "1580242418685710336";
-const STAFF_CHANNEL_ID = "1561013244905132122";
-
-const ROBUX_CASHOUT_CHANNEL_ID = "1552385740405473513";
-
-
-const REQUEST_CHANNEL_ID = "1569732416388726834";
-
-
-const VERIFY_CHANNEL_ID = "1528716328985301052";
-const ROLES_CHANNEL_ID = "1530808091380285592";
-
-const RANKED_ROLES_CHANNEL_ID = "1567178497917718568";
-
-
-const QUESTION_CHANNEL_ID = "1566490648549527602";
-const QUESTION_TICKET_CHANNEL_ID = "1530811385678790716";
-
-const TICKET_SUPPORT_ROLE_ID = "1563003884656398406";
-
-const RULES_CHANNEL_ID = "1551275482857865336";
-const QUICK_VOUCH_CHANNEL_ID = "1552903786077360269";
-const PARTNER_AD_CHANNEL_ID = "1552387259276329110";
-
-const INVITE_CHANNEL_ID = "1560249120667734016";
-const INVITE_BOT_ID = "499595256270946326";
-
-// ============================================================
-// VOUCH TUTORIAL CHANNELS
-// ============================================================
-
-const VOUCH_TUTORIAL_CHANNEL_ID =
-  "1562958688896028802";
-
-const INVITE_VOUCH_TUTORIAL_CHANNEL_ID =
-  "1572990426351407287";
-
-const GIVEAWAY_VOUCH_TUTORIAL_CHANNEL_ID =
-  "1572990469506596934";
-
-const CONVERTER_VOUCH_TUTORIAL_CHANNEL_ID =
-  "1573509380366925844";
-
-// ============================================================
-// VOUCH SOURCE CHANNELS
-// ============================================================
-
-const PERSONAL_VOUCH_CHANNEL_ID =
-  "1562227276051910676";
-
-const VOUCH_CHANNEL_ID =
-  "1530811494168657980";
-
-const GIVEAWAY_VOUCH_CHANNEL_ID =
-  "1572974320781885450";
-
-const INVITE_VOUCH_CHANNEL_ID =
-  "1572972324930724041";
-
-const CONVERTER_VOUCH_CHANNEL_ID =
-  "1573189115162402857";
-
-const MIDDLEMAN_VOUCH_CHANNEL_ID = "1579294838396813363";
-const MIDDLEMAN_VOUCH_TUTORIAL_CHANNEL_ID = "1579295442892755004";
-
-const VOUCH_SOURCE_CHANNEL_IDS = [
-  MIDDLEMAN_VOUCH_CHANNEL_ID,
-  PERSONAL_VOUCH_CHANNEL_ID,
-  VOUCH_CHANNEL_ID,
-  INVITE_VOUCH_CHANNEL_ID,
-  GIVEAWAY_VOUCH_CHANNEL_ID,
-  CONVERTER_VOUCH_CHANNEL_ID
-];
-
-// ============================================================
-// VOUCH COUNTERS
-// ============================================================
-
-const COUNT_CATEGORY_ID =
-  "1566512371521036329";
-
-const CHUPPY_COUNT_CHANNEL_ID =
-  "1553242286412922960";
-
-const SERVER_COUNT_CHANNEL_ID =
-  "1562266346891247688";
-
-const INVITE_COUNT_CHANNEL_ID =
-  process.env.INVITE_COUNT_CHANNEL_ID || "";
-
-const GIVEAWAY_COUNT_CHANNEL_ID =
-  process.env.GIVEAWAY_COUNT_CHANNEL_ID || "";
-
-const CONVERTER_COUNT_CHANNEL_ID =
-  process.env.CONVERTER_COUNT_CHANNEL_ID || "";
-
-const COUNT_NAMES = Object.freeze({
-  personal: "╭・chuppy total vouches : ",
-  invite: "┃・invite・vouches : ",
-  giveaway: "┃・giveaway・vouches : ",
-  converter: "┃・converter・vouches : ",
-  server: "╰・server total vouches : "
-});
-
-// ============================================================
-// VOUCH SETTINGS
-// ============================================================
-
-const OLD_VOUCH_REACTION_IDS = new Set(["1579995614047903795", "1561094713153429746", "1561197586554036318", "1565501941675462719", "1579970442259730473", "1579949406843838495"]);
-
-const AUTO_ROUTE_VOUCHES =
-  process.env.AUTO_ROUTE_VOUCHES !== "false";
-
-const VOUCH_ORIGIN_MARKER =
-  "CHUPPYS_VOUCH_ORIGIN";
-
-const NAT_CONVERTER_ID = "727673410737668107";
-
-const PERSONAL_SELLER_IDS = [
-  "1530733554869473320",
-  "1490962480963260466"
-];
-
-// ============================================================
-// STAFF ROLES
-// ============================================================
-
-const OWNER_ROLE_ID = "1530988662970650865";
-const ADMIN_ROLE_ID = "1531800870444994641";
-const MOD_ROLE_ID = "1531800784700706887";
-
-const VERIFICATION_STAFF_ROLE_IDS = [
-  OWNER_ROLE_ID,
-  ADMIN_ROLE_ID,
-  MOD_ROLE_ID,
-  TICKET_SUPPORT_ROLE_ID
-];
-
-// ============================================================
-// BLACKLIST
-// ============================================================
-
-const BLACKLIST_ROLE_NAME = "Blacklisted";
-
-const BLACKLIST_ROLE_ID = "1574205064841662594";
-
-const BLACKLIST_LOG_CHANNEL_ID =
-  "1572620097267437743";
-
-const UNBLACKLIST_BUTTON_ID =
-  "chuppys_unblacklist_request";
-
-const UNBLACKLIST_PANEL_TITLE =
-  "Request to Be Unblacklisted";
-
-
-// ============================================================
-// VERIFICATION
-// ============================================================
-
-const VERIFY_BUTTON_ID =
-  "chuppys_verify";
-
-const VERIFY_TICKET_BUTTON_ID =
-  "chuppys_create_verification_ticket";
-
-const VERIFY_SECURE_TICKET_BUTTON_ID =
-  "chuppys_secure_verification_ticket_v2";
-
-
-const CHUPPYS_ROLE_ID =
-  "1550230619127021568";
-
-const CLIENT_ROLE_ID =
-  "1550373434301878282";
-
-const CLIENT_BUTTON_ID =
-  "chuppys_client";
-
-
-// Optional exact role ID; otherwise locate the existing Non Chuppy role by name.
-const NON_CHUPPY_ROLE_ID = process.env.NON_CHUPPY_ROLE_ID || "";
-
-async function findNonChuppyRole(guild) {
-  if (NON_CHUPPY_ROLE_ID) {
-    const role = await guild.roles.fetch(NON_CHUPPY_ROLE_ID);
-    if (!role || role.id === guild.id || role.id === CHUPPYS_ROLE_ID ||
-        PING_ROLE_IDS.includes(role.id) || role.id === CLIENT_ROLE_ID) {
-      throw new Error("Invalid NON_CHUPPY_ROLE_ID configuration.");
-    }
-    return role;
-  }
-  const roles = await guild.roles.fetch();
-  const matches = roles.filter(role =>
-    role.id !== guild.id && !role.managed &&
-    ["nonchuppy", "nonchuppys"].includes(
-      role.name.normalize("NFKC").toLowerCase().replace(/[^a-z0-9]/g, "")
-    )
-  );
-  if (matches.size !== 1) {
-    throw new Error("Non Chuppy role missing or ambiguous; set NON_CHUPPY_ROLE_ID in Render.");
-  }
-  return matches.first();
-}
-
-const VERIFICATION_TICKET_CATEGORY_ID =
-  process.env.VERIFICATION_TICKET_CATEGORY_ID || "";
-
-const VERIFICATION_WELCOME_TITLE =
-  "Welcome to Chuppy's";
-
-// ============================================================
-// LEGACY GIVEAWAY MODULE CONFIGURATION (module controls its own appearance)
-// ============================================================
-
-
-const GIVEAWAY_EMOJI_ID = "1579969883146424542";
-const GIVEAWAY_THUMBNAIL_URL = "https://cdn.discordapp.com/emojis/1579969883146424542.png?size=128&quality=lossless";
-
-// ============================================================
-// PING ROLES
-// ============================================================
-
-const PING_ROLES = Object.freeze({
-  welcome: "1531039846871728248",
-  announcement: "1531084435716571137",
-  streaming: "1531104789075853472",
-  giveaway: "1531104886630907925",
-  stock: "1531105107586973696",
-  cashout: "1551276593425682543",
-  flashsale: "1558913216602706011",
-  partnership: "1568240267344093254",
-  adoptme: "1568240367076122634",
-  robux: "1568283533879939123",
-  mm2: "1568240484206514248",
-  scammer: "1569731217799127210",
-  limiteds: "1569731506706849872"
-});
-
-const PING_ROLE_IDS =
-  Object.values(PING_ROLES);
-
-// ============================================================
-// AGE ROLES
-// ============================================================
-
-const AGE_ROLES = Object.freeze({
-  under18: "1531084465126772877",
-  age18to20: "1531084550849954003",
-  age21plus: "1531084611399188640"
-});
-
-const AGE_ROLE_IDS =
-  Object.values(AGE_ROLES);
-
-// ============================================================
-// PRONOUN ROLES
-// ============================================================
-
-const PRONOUN_ROLES = Object.freeze({
-  sheher: "1531084942241697854",
-  hehim: "1531086100867842190",
-  theythem: "1531101006451048448"
-});
-
-const PRONOUN_ROLE_IDS =
-  Object.values(PRONOUN_ROLES);
-
-// ============================================================
-// TIME ZONE ROLES
-// ============================================================
-
-const TIMEZONE_ROLES = Object.freeze({
-  est: "1575765543879839826",
-  cst: "1575842944370610176",
-  mst: "1575843011890258050",
-  pst: "1575843076289732618"
-});
-
-const TIMEZONE_ROLE_IDS =
-  Object.values(TIMEZONE_ROLES);
-
-// ============================================================
-// SELF ROLE MENU IDS
-// ============================================================
-
-const ROLE_MENU_IDS = {
-  pings: "chuppys_self_roles",
-  age: "chuppys_second_roles",
-  pronouns: "chuppys_pronoun_roles",
-  zone: "chuppys_timezone_roles"
-};
-
-// ============================================================
-// SELF ROLE MENU CONFIGURATION
-// ============================================================
-
-const ROLE_MENU_CONFIG = {
-  pings: {
-    customId: ROLE_MENU_IDS.pings,
-    title: "ᆞ› pings ꒰ ꒱",
-    placeholder: "choose your ping roles",
-    instruction: "please choose your roles below",
-    roles: PING_ROLE_IDS,
-
-    options: [
-      ["ᆞ› welc ping ꒰ ꒱", PING_ROLES.welcome],
-      ["ᆞ› annc ping ꒰ ꒱", PING_ROLES.announcement],
-      ["ᆞ› services ping ꒰ ꒱", PING_ROLES.streaming],
-      ["ᆞ› giveaway ping ꒰ ꒱", PING_ROLES.giveaway],
-      ["ᆞ› baddies ping ꒰ ꒱", PING_ROLES.stock],
-      ["ᆞ› cashout ping ꒰ ꒱", PING_ROLES.cashout],
-      ["ᆞ› flash sale ping ꒰ ꒱", PING_ROLES.flashsale],
-      ["ᆞ› partnership ping ꒰ ꒱", PING_ROLES.partnership],
-      ["ᆞ› adopt me ping ꒰ ꒱", PING_ROLES.adoptme],
-      ["ᆞ› robux ping ꒰ ꒱", PING_ROLES.robux],
-      ["ᆞ› mm2 ping ꒰ ꒱", PING_ROLES.mm2],
-      ["ᆞ› scammer ping ꒰ ꒱", PING_ROLES.scammer],
-      ["ᆞ› limiteds ping ꒰ ꒱", PING_ROLES.limiteds]
-    ],
-
-    success:
-      "ᆞ› your ping roles have been updated ꒰ ꒱"
-  },
-
-  age: {
-    customId: ROLE_MENU_IDS.age,
-    title: "ᆞ› age ꒰ ꒱",
-    placeholder: "choose your age",
-    instruction: "please choose your age below",
-    roles: AGE_ROLE_IDS,
-    maxValues: 1,
-
-    options: [
-      ["ᆞ› - 18 ꒰ ꒱", AGE_ROLES.under18],
-      ["ᆞ› 18 - 20 ꒰ ꒱", AGE_ROLES.age18to20],
-      ["ᆞ› 21 + ꒰ ꒱", AGE_ROLES.age21plus]
-    ],
-
-    success:
-      "ᆞ› your age role has been updated ꒰ ꒱"
-  },
-
-  pronouns: {
-    customId: ROLE_MENU_IDS.pronouns,
-    title: "ᆞ› pronouns ꒰ ꒱",
-    placeholder: "choose your pronouns",
-    instruction: "please choose your pronouns below",
-    roles: PRONOUN_ROLE_IDS,
-
-    options: [
-      ["ᆞ› she her ꒰ ꒱", PRONOUN_ROLES.sheher],
-      ["ᆞ› he him ꒰ ꒱", PRONOUN_ROLES.hehim],
-      ["ᆞ› they them ꒰ ꒱", PRONOUN_ROLES.theythem]
-    ],
-
-    success:
-      "ᆞ› your pronoun roles have been updated ꒰ ꒱"
-  },
-
-  zone: {
-    customId: ROLE_MENU_IDS.zone,
-    title: "ᆞ› time zones ꒰ ꒱",
-    placeholder: "choose your time zone",
-    instruction: "please choose your time zone below",
-    roles: TIMEZONE_ROLE_IDS,
-    maxValues: 1,
-
-    options: [
-      ["ᆞ› est ꒰ ꒱", TIMEZONE_ROLES.est],
-      ["ᆞ› cst ꒰ ꒱", TIMEZONE_ROLES.cst],
-      ["ᆞ› mst ꒰ ꒱", TIMEZONE_ROLES.mst],
-      ["ᆞ› pst ꒰ ꒱", TIMEZONE_ROLES.pst]
-    ],
-
-    success:
-      "ᆞ› your time zone role has been updated ꒰ ꒱"
-  }
-};
-
-const ROLE_COMMANDS = {
-  ",roles": "pings",
-  ",pings": "pings",
-  ",age": "age",
-  ",pronouns": "pronouns",
-  ",pronoun": "pronouns",
-  ",zone": "zone",
-  ",timezone": "zone",
-  ",timezones": "zone"
-};
-
-// ============================================================
-// BOOSTER PERKS
-// ============================================================
-
-const BOOST_ANNOUNCEMENT_CHANNEL_ID = "1570412397712244906";
-const BOOSTER_PERKS_CHANNEL_ID = "1573961905540964352";
-
-const BOOSTER_PERKS_TITLE =
-  "ᆞ› booster perks ꒰ ꒱";
-
-const BOOSTER_PERKS_COMMANDS = [
-  ",boosterperks",
-  ",boostperks",
-  ",booster",
-  "!boosterperks",
-  "!boostperks"
-];
-
-const BOOSTER_PERKS_TEXT =
-  "Thank you for boosting **.gg/chuppys**!\n\n" +
-  "Picture permissions\n\n" +
-  "Exclusive discounts\n\n" +
-  "Booster color role\n\n" +
-  "Booster role icon\n\n" +
-  "Nickname permissions\n\n" +
-  "-# Perks are available while actively boosting.";
-
-// ============================================================
-// RANKED ROLES
-// ============================================================
-
-const RANKED_ROLE_IDS = [
-  "1550374791217680485",
-  "1562961485091573902",
-  "1550374678449754163",
-  "1561439464327483583",
-  "1550374524640436235",
-  "1550374377130827856",
-  "1550374079385575454",
-  "1550373983336144936",
-  "1550373843170889728",
-  "1550373695204360252",
-  "1550373612144304219"
-];
-
-// ============================================================
-// EMOJIS / IMAGES
-// ============================================================
-
-const INVITE_REACTION_EMOJI =
-  "👋";
-
-
-const SERVICE_EMOJI =
-  "<:chuppykiss:1579970442259730473>";
-
-const BOOST_EMOJI =
-  "<:chuppykiss:1579970442259730473>";
-
-
-const VOUCH_TUTORIAL_IMAGES = {
-  command:
-    "https://raw.githubusercontent.com/twxnluvsbunnii/chuppys/main/IMG_5265.jpeg",
-
-  completed:
-    "https://raw.githubusercontent.com/twxnluvsbunnii/chuppys/main/IMG_5267.jpeg",
-
-  success:
-    "https://raw.githubusercontent.com/twxnluvsbunnii/chuppys/main/IMG_5266.jpeg"
-};
-
-// ============================================================
-// PAYMENT SETTINGS
-// ============================================================
-
-const PAYMENT_METHODS_TEXT =
-  "**Payment Methods**\n" +
-  "> Apple Pay\n" +
-  "> Venmo\n" +
-  "> Cash App\n" +
-  "> Chime\n" +
-  "> PayPal\n" +
-  "> Zelle";
-
-const EXTRA_PAYMENT_METHODS = [5, 6].map(n => ({
-  name: process.env[`PAYMENT_METHOD_${n}_NAME`] || "",
-  details: process.env[`PAYMENT_METHOD_${n}_DETAILS`] || "",
-  url: process.env[`PAYMENT_METHOD_${n}_URL`] || ""
-}));
-
-// ============================================================
-// SLASH COMMANDS
-// ============================================================
-
-const QUESTION_COMMAND = new SlashCommandBuilder()
-  .setName("question")
-  .setDescription("Submit a question to the Chuppys team.")
-  .addStringOption(option =>
-    option
-      .setName("question")
-      .setDescription("Type the question you want to ask.")
-      .setRequired(true)
-      .setMaxLength(2000)
-  )
-  .addAttachmentOption(option =>
-    option
-      .setName("picture")
-      .setDescription("Optionally attach a picture.")
-      .setRequired(false)
-  );
-
-const REQUEST_COMMAND = new SlashCommandBuilder()
-  .setName("request")
-  .setDescription("Request items for Chuppys to stock up on.")
-  .addStringOption(option =>
-    option
-      .setName("category")
-      .setDescription("Choose the request category.")
-      .setRequired(true)
-      .addChoices(
-        ...[
-          "Baddies",
-          "MM2",
-          "Adopt Me",
-          "Blade Ball",
-          "Robux"
-        ].map(name => ({
-          name,
-          value: name
-        }))
-      )
-  )
-  .addStringOption(option =>
-    option
-      .setName("items")
-      .setDescription("What should Chuppys stock up on?")
-      .setRequired(true)
-      .setMaxLength(1000)
-  );
-
-// ============================================================
-// CHUPPY BILL COMMAND
-// ============================================================
-
-const BILL_BUTTON_PREFIX = "chuppys_bill:";
-const billResponseLocks = new Set();
-
-
-const CHUPPY_COMMAND = new SlashCommandBuilder()
-  .setName("chuppy")
-  .setDescription("Chuppys transaction commands.")
-  .addSubcommand(subcommand =>
-    subcommand
-      .setName("bill")
-      .setDescription("Create a purchase or cash-out bill for a customer to confirm.")
-      .addUserOption(option =>
-        option.setName("customer")
-          .setDescription("Select the customer who must confirm the bill.")
-          .setRequired(true)
-      )
-      .addNumberOption(option =>
-        option.setName("total")
-          .setDescription("Total price in USD, for example 25.50.")
-          .setMinValue(0.01)
-          .setMaxValue(1000000)
-          .setRequired(true)
-      )
-      .addStringOption(option =>
-        option.setName("items")
-          .setDescription("Items and quantities for the transaction.")
-          .setMaxLength(1000)
-          .setRequired(true)
-      )
-      .addStringOption(option =>
-        option.setName("payment")
-          .setDescription("Choose the payment method.")
-          .setRequired(true)
-          .addChoices(...[
-            "Apple Pay", "Venmo", "Cash App", "Chime", "PayPal", "Zelle"
-          ].map(name => ({ name, value: name })))
-      )
-      .addStringOption(option =>
-        option.setName("roblox")
-          .setDescription("Enter the customer's Roblox username.")
-          .setMaxLength(20)
-          .setRequired(true)
-      )
-      .addStringOption(option => option.setName("inventory").setDescription("Live inventory category").setRequired(true).addChoices(...[["Baddies Stock","stock"],["Baddies Skins","skins"],["Lims","lims"],["MM2","mm2"],["Cash-out Weapons","cashoutweapons"],["Cash-out Skins","cashoutskins"]].map(([name,value])=>({name,value}))))
-      .addStringOption(option =>
-        option.setName("transaction")
-          .setDescription("Purchase or Cash-out (defaults to ticket type or Purchase).")
-          .setRequired(false)
-          .addChoices({ name: "Purchase", value: "purchase" }, { name: "Cash-out", value: "cashout" })
-      )
-  )
-  .addSubcommand(subcommand =>
-    subcommand
-      .setName("request")
-      .setDescription("Request a custom payment without using stock inventory.")
-      .addUserOption(option => option.setName("customer").setDescription("Who should receive the payment request?").setRequired(true))
-      .addNumberOption(option => option.setName("amount").setDescription("Amount in USD, for example 12.50.").setMinValue(0.01).setMaxValue(1000000).setRequired(true))
-      .addStringOption(option => option.setName("reason").setDescription("What is this payment for? (optional)").setMaxLength(1000).setRequired(false))
-  );
-
-const HELP_COMMAND = new SlashCommandBuilder()
-  .setName("help")
-  .setDescription("View Chuppys bot commands.");
-
-// ============================================================
-// RUNTIME
-// ============================================================
-
-const afkUsers = new Map();
-
-const locks = {
-  seller: new Set(),
-  client: new Set(),
-  welcome: new Set(),
-  promoter: new Set(),
-  role: new Set(),
-  roleSelect: new Set(),
-  payment: new Set(),
-  blacklist: new Set(),
-  appeal: new Set(),
-  vouchRoute: new Set(),
-  vouchTutorial: new Set(),
-  verifyApprove: new Set(),
-  boosterPerks: new Set()
-};
-
-const welcomeMessageIds = new Map();
-
-const processedMessages = new Set();
-const processedInteractions = new Set();
-
-const panelQueues = new Map();
-
-let vouchCounterTimer = null;
-let vouchCounterUpdateRunning = false;
-let vouchCounterRecountRequested = false;
-let counterCache = null;
-
-const routedMessages = new Set();
-
-let tiktokModuleLoaded = false;
-
-// ============================================================
-// DISCORD CLIENT
-// ============================================================
-
-const client = new Client({
-  intents: [
-    GatewayIntentBits.Guilds,
-    GatewayIntentBits.GuildEmojisAndStickers,
-    GatewayIntentBits.GuildMembers,
-    GatewayIntentBits.GuildMessages,
-    GatewayIntentBits.MessageContent
-  ]
-});
-
-// One gray theme for every ordinary Discord message button, including module-generated
-// buttons and raw API components. Link/premium styles, custom IDs, disabled state and URLs are untouched.
-function grayButtonComponents(components) {
-  if (!Array.isArray(components)) return components;
-  return components.map(component => {
-    if (!component || typeof component !== "object") return component;
-    const copy = { ...component };
-    if (copy.type === 2 && [1, 2, 3, 4].includes(copy.style)) copy.style = ButtonStyle.Secondary;
-    if (Array.isArray(copy.components)) copy.components = grayButtonComponents(copy.components);
-    if (copy.accessory) copy.accessory = grayButtonComponents([copy.accessory])[0];
-    return copy;
-  });
-}
-function installGrayButtonTheme() {
-  const { MessagePayload } = require("discord.js");
-  const key = Symbol.for("chuppys.gray-button-theme.v1");
-  const prototype = MessagePayload?.prototype;
-  if (!prototype || typeof prototype.resolveBody !== "function") {
-    console.warn("[THEME] MessagePayload unavailable; using local gray buttons only.");
-    return;
-  }
-  if (prototype[key]) return;
-  const resolveBody = prototype.resolveBody;
-  prototype.resolveBody = function (...args) {
-    const result = resolveBody.apply(this, args);
-    if (Array.isArray(result.body?.components)) result.body.components = grayButtonComponents(result.body.components);
-    return result;
-  };
-  Object.defineProperty(prototype, key, { value: true });
-}
-installGrayButtonTheme();
-bunny.bind(client);
-
-// ============================================================
-// LOYAL CHUPPYS — SERVER TAG ANNOUNCEMENTS
-// Detect the actual Discord server identity, not nickname or text.
-// Existing tag wearers are silently baselined when the bot starts.
-// ============================================================
-const loyalTagStates = new Map();
-const LOYAL_TAG_CHANNEL_ID = "1580210950462640198";
-const LOYAL_TAG_ROLE_ID = "1567054817149325464";
-const loyalRoleQueues = new Map();
-const LOYAL_TUTORIAL_CHANNEL_ID = "1567084939646730271";
-const LOYAL_TUTORIAL_TITLE = "How to become a Loyal Chuppy";
-const LOYAL_TUTORIAL_IMAGES = ["loyal-tag-settings.jpeg", "loyal-tag-profile.jpeg"];
-async function upsertLoyalTutorial(guild) {
-  if (GUILD_ID && guild.id !== GUILD_ID) throw Error("Wrong server");
-  const channel = await guild.channels.fetch(LOYAL_TUTORIAL_CHANNEL_ID);
-  const files = LOYAL_TUTORIAL_IMAGES.map(name => ({attachment:path.join(__dirname,name),name}));
-  if (files.some(file => !fs.existsSync(file.attachment))) throw Error("Upload loyal-tag-settings.jpeg and loyal-tag-profile.jpeg beside index.js first.");
-  const step1 = new EmbedBuilder().setColor(WHITE).setTitle(LOYAL_TUTORIAL_TITLE)
-    .setThumbnail(bunny.url("chuppy"))
-    .setDescription(`Want the <@&${LOYAL_TAG_ROLE_ID}> role? Rep our server tag!\n\n**1. Equip our tag**\nOpen your Discord profile settings, find **Server Tag**, select **.gg/chuppys**, then save your changes.\n-# Our tag is the bunny icon with uppy.`)
-    .setImage(`attachment://${LOYAL_TUTORIAL_IMAGES[0]}`);
-  const step2 = new EmbedBuilder().setColor(WHITE).setTitle("2. Check your profile")
-    .setDescription(`Make sure the bunny **uppy** tag appears next to your username.\n\nThe bot gives you <@&${LOYAL_TAG_ROLE_ID}> automatically when it detects the tag. Keep the tag equipped to keep the role.\n-# If it does not appear, check that you selected the Chuppys tag and contact staff if needed.`)
-    .setImage(`attachment://${LOYAL_TUTORIAL_IMAGES[1]}`);
-  return upsertBotMessage(channel, post => post.embeds.some(e=>e.title===LOYAL_TUTORIAL_TITLE), {embeds:[step1,step2],files,attachments:[],allowedMentions:NONE}, 10);
-}
-async function handleLoyalTutorial(message) {
-  if (!canBlacklist(message.member)) return message.reply({content:"Only Owner, Admin and Mod can post this tutorial.",allowedMentions:NONE});
-  try { await upsertLoyalTutorial(message.guild); return message.reply({content:`Loyal Chuppy tutorial updated in <#${LOYAL_TUTORIAL_CHANNEL_ID}>.`,allowedMentions:NONE}); }
-  catch (error) { console.error("[LOYAL TUTORIAL]",error);return message.reply({content:`Could not update tutorial: ${safeText(error.message,250)}`,allowedMentions:NONE}); }
-}
-
-// Serialize changes per member so rapid tag toggles cannot leave the wrong role.
-function syncLoyalTagRole(userId) {
-  const previous = loyalRoleQueues.get(userId) || Promise.resolve();
-  const task = previous.catch(() => {}).then(async () => {
-    const guild = await client.guilds.fetch(GUILD_ID);
-    const member = await guild.members.fetch({user:userId,force:true});
-    const desired = loyalTagStates.get(userId);
-    if (typeof desired !== "boolean" || member.user.bot) return;
-    if (member.roles.cache.has(LOYAL_TAG_ROLE_ID) === desired) return;
-    const role = await guild.roles.fetch(LOYAL_TAG_ROLE_ID);
-    const me = await guild.members.fetchMe();
-    if (!role || !me.permissions.has(PermissionFlagsBits.ManageRoles) || !role.editable) {
-      throw Error("Check Manage Roles and move the bot role above Loyal Chuppy (" + LOYAL_TAG_ROLE_ID + ")");
-    }
-    // A newer tag event may have arrived while the member and role were fetched.
-    if (loyalTagStates.get(userId) !== desired) return;
-    if (desired) await member.roles.add(role, "Equipped the Chuppys server tag");
-    else await member.roles.remove(role, "Removed the Chuppys server tag");
-    console.log(`[LOYAL ROLE] ${desired ? "Added" : "Removed"} for ${userId}`);
-  }).catch(error => console.warn("[LOYAL ROLE]", userId, error.message));
-  loyalRoleQueues.set(userId, task);
-  void task.finally(() => { if (loyalRoleQueues.get(userId) === task) loyalRoleQueues.delete(userId); });
-  return task;
-}
-function loyalTagState(user) {
-  if (!user || !Object.hasOwn(user, "primary_guild")) return undefined;
-  const identity = user.primary_guild;
-  if (identity === null) return false;
-  if (!identity || !Object.hasOwn(identity, "identity_enabled")) return undefined;
-  return identity.identity_enabled === true && identity.identity_guild_id === GUILD_ID;
-}
-function cachedLoyalState(user) {
-  if (!user || user.primaryGuild === undefined) return undefined;
-  return user.primaryGuild?.identityEnabled === true && user.primaryGuild?.identityGuildId === GUILD_ID;
-}
-async function getLoyalTagChannel(guild) {
-  const channel = await guild.channels.fetch(LOYAL_TAG_CHANNEL_ID);
-  if (!channel || channel.guildId !== guild.id || ![ChannelType.GuildText, ChannelType.GuildAnnouncement].includes(channel.type)) {
-    throw Error("Loyal Chuppys channel 1580210950462640198 is not a valid text channel in this server");
-  }
-  return channel;
-}
-function makeLoyalTagEmbed(user) {
-  return new EmbedBuilder().setColor(WHITE)
-    .setAuthor({name:user.username, iconURL:user.displayAvatarURL({size:128})})
-    .setTitle("New Loyal Chuppy")
-    .setDescription(`Thank you <@${user.id}> for repping **${BRAND}** tag!`)
-    .setTimestamp();
-}
-async function sendLoyalTagAnnouncement(userId) {
-  const guild = await client.guilds.fetch(GUILD_ID);
-  const channel = await getLoyalTagChannel(guild);
-  const user = await client.users.fetch(userId);
-  await channel.send(announcementFooterPayload({embeds:[makeLoyalTagEmbed(user)],allowedMentions:{parse:[],repliedUser:false}}));
-}
-async function baselineLoyalTags() {
-  if (!GUILD_ID) return;
-  let after = "0";
-  // Paginated REST list: avoids polling each user individually.
-  while (true) {
-    const page = await client.rest.get(Routes.guildMembers(GUILD_ID), {query:new URLSearchParams({limit:"1000",after})});
-    if (!Array.isArray(page) || !page.length) break;
-    let highest = BigInt(after);
-    for (const member of page) {
-      const user=member.user;
-      if (!user?.id) continue;
-      const n=BigInt(user.id);if(n>highest)highest=n;
-      if (user.bot || loyalTagStates.has(user.id)) continue;
-      const state=loyalTagState(user);
-      if (state !== undefined) {
-        loyalTagStates.set(user.id,state);
-        // Silently reconcile existing members without sending old tag announcements.
-        if (!Array.isArray(member.roles) || member.roles.includes(LOYAL_TAG_ROLE_ID) !== state) {
-          await syncLoyalTagRole(user.id);
-        }
+    "use strict";
+    const bunny = require("./chuppy-emojis");
+
+
+    // ============================================================
+    // CHUPPYS MAIN BOT — DISCORD.JS V14 / RENDER
+    // ============================================================
+    //
+    // MODULES:
+    // - vouch.js
+    // - transactions.js
+    // - tickets.js
+    // - tiktok.js
+    //
+    // SELF ROLES:
+    // ,roles / ,pings
+    // ,age
+    // ,pronouns
+    // ,zone / ,timezone
+    //
+    // BOOSTER PERKS:
+    // ,boosterperks / ,boostperks
+    //
+    // Beige embeds, plain role menus and single decorative panel footers.
+    // Decorative text hearts removed.
+    // Duplicate role panel cleanup.
+    // Duplicate command protection.
+    // Run only ONE main bot instance on Render.
+    //
+    // ============================================================
+
+    const http = require("http");
+    const { createHash, timingSafeEqual } = require("node:crypto");
+    const path = require("node:path");
+    const fs = require("node:fs");
+
+    const {
+      Client,
+      GatewayIntentBits,
+      EmbedBuilder,
+      ActionRowBuilder,
+      ButtonBuilder,
+      ButtonStyle,
+      StringSelectMenuBuilder,
+      Events,
+      PermissionsBitField,
+      PermissionFlagsBits,
+      MessageFlags,
+      MessageType,
+      SlashCommandBuilder,
+      REST,
+      Routes,
+      ModalBuilder,
+      TextInputBuilder,
+      TextInputStyle,
+      ChannelType,
+      ActivityType
+    } = require("discord.js");
+
+    // ============================================================
+    // RENDER SERVER
+    // ============================================================
+
+    const PORT = Number(process.env.PORT) || 3000;
+
+    // Read-only commission queue feedfor the separate private development bot.
+    // Reads the same atomic JSON snapshot that commissions.js writes; no order mutations.
+    async function serveDevCommissionQueue(req, res) {
+      const respond = (status, body) => {
+        res.writeHead(status, {"Content-Type":"application/json; charset=utf-8", "Cache-Control":"no-store"});
+        res.end(JSON.stringify(body));
+      };
+      const secret = process.env.COMMISSION_SYNC_SECRET || "";
+      const guildId = process.env.DISCORD_GUILD_ID;
+      if (secret.length < 32 || !/^\d{17,20}$/.test(guildId || "")) return respond(503, {error:"Commission feed not configured"});
+      const digest = value => createHash("sha256").update(value).digest();
+      if (!timingSafeEqual(digest(req.headers.authorization || ""), digest("Bearer " + secret))) return respond(401, {error:"Unauthorized"});
+      if (req.method !== "GET") return respond(405, {error:"Method not allowed"});
+      if (!client.isReady()) return respond(503, {error:"Main bot not ready"});
+      try {
+        const dir = process.env.COMMISSION_DATA_DIR || process.env.SPENDING_DATA_DIR || process.env.BILL_DATA_DIR || process.env.DATA_DIR || __dirname;
+        const file = path.join(dir, "commissions.json");
+        let raw;
+        try { raw = await fs.promises.readFile(file, "utf8"); }
+        catch (error) { if (error.code === "ENOENT") return respond(200, {guild:guildId, storageExists:false, orders:[]}); throw error; }
+        const data = JSON.parse(raw);
+        if (!data || typeof data !== "object" || Array.isArray(data)) throw Error("Invalid commission data");
+        const orders = Object.values(data).filter(g => g && g.guild === guildId && /^\d{17,20}$/.test(g.id || "") && ["Noted","Processing","Completed"].includes(g.status)).map(g => ({id:g.id,guild:g.guild,customer:g.customer,order:g.order,total:g.total,pass:g.pass,status:g.status,created:g.created,updated:g.updated||g.created}));
+        return respond(200, {guild:guildId, storageExists:true, orders});
+      } catch (error) {
+        console.error("[DEV QUEUE FEED]", error.message);
+        return respond(500, {error:"Could not read commission queue"});
       }
-      // An omitted field is not sufficient evidence to remove an existing role.
-      else if (!Object.hasOwn(user,"primary_guild")) loyalTagStates.set(user.id,false);
     }
-    if (page.length<1000 || highest===BigInt(after)) break;
-    after=highest.toString();
-  }
-  console.log(`[LOYAL TAG] Baselined ${loyalTagStates.size} members.`);
-  try{await getLoyalTagChannel(await client.guilds.fetch(GUILD_ID));}catch(e){console.warn("[LOYAL TAG]",e.message);}
-}
-client.once(Events.ClientReady, () => {
-  void baselineLoyalTags().catch(e=>console.error("[LOYAL TAG BASELINE]",e.message));
-});
-// Read the raw member update as well, so explicit null/removal and older v14
-// user structures are handled. Never treat a partial update as a removal.
-client.on("raw", packet => {
-  if (!["GUILD_MEMBER_UPDATE","GUILD_MEMBER_ADD","GUILD_MEMBER_REMOVE"].includes(packet.t) || packet.d?.guild_id !== GUILD_ID) return;
-  const user=packet.d.user;
-  if (!user?.id || user.bot) return;
-  if (packet.t === "GUILD_MEMBER_REMOVE") {loyalTagStates.delete(user.id);return;}
-  const next=loyalTagState(user);
-  if (next === undefined) return;
-  const old=loyalTagStates.has(user.id)?loyalTagStates.get(user.id):cachedLoyalState(client.users.cache.get(user.id));
-  loyalTagStates.set(user.id,next);
-  const roles = packet.d.roles;
-  // Only touch the configured role. Role-only updates that already match need no write.
-  if (old !== next || (Array.isArray(roles) && roles.includes(LOYAL_TAG_ROLE_ID) !== next)) {
-    void syncLoyalTagRole(user.id);
-  }
-  if (packet.t !== "GUILD_MEMBER_UPDATE" || old !== false || next !== true) return;
-  void sendLoyalTagAnnouncement(user.id).catch(e=>{
-    console.error("[LOYAL TAG ANNOUNCEMENT]",e.message);
-    // Announcement failures must not overwrite the actual tag state used for roles.
-  });
-});
-// Staff preview. Does not change roles, tag states or ping a member.
-client.on(Events.MessageCreate, message => {
-  if(message.guild?.id!==GUILD_ID || message.author.bot || message.content.trim().toLowerCase()!==",testloyal" || !isVerificationStaff(message.member))return;
-  void sendLoyalTagAnnouncement(message.author.id).catch(e=>{
-    console.error("[LOYAL TAG TEST]",e.message);
-    void message.channel.send({content:"Could not send Loyal Chuppy preview. Check the destination channel and bot permissions.",allowedMentions:{parse:[]}}).catch(()=>{});
-  });
-});
 
-
-// Hide comma-prefixed command messages globally, including module commands.
-// Replies become ordinary channel messages so deleted command references cannot fail.
-client.prependListener(Events.MessageCreate, message => {
-  if (!message.guild || message.author.bot || (GUILD_ID && message.guild.id !== GUILD_ID) ||
-      !/^,\S/.test(message.content.trim())) return;
-  message.reply = options => {
-    const payload = typeof options === "string" ? { content: options } : { ...options };
-    delete payload.reply;
-    payload.allowedMentions = { parse: [], ...payload.allowedMentions, repliedUser: false };
-    return message.channel.send(payload);
-  };
-  // Let all synchronous listeners inspect the original message first.
-  setImmediate(() => void deleteCommandMessage(message));
-});
-
-// ============================================================
-// LOAD MODULES
-// ============================================================
-
-const timerModule = require("./timer");
-const calculatorModule = require("./calculator");
-const timerRuntime = timerModule.init(client);
-const commissionModule = require("./commissions");
-const commissionRuntime = commissionModule.init({client, isVerificationStaff, brand: BRAND, guildId: GUILD_ID});
-const giveawayModule = require("./giveaway");
-const giveawayRuntime = giveawayModule.init({client, isVerificationStaff, roleId: PING_ROLES.giveaway, emojiId: GIVEAWAY_EMOJI_ID, thumbnail: GIVEAWAY_THUMBNAIL_URL, brand: BRAND, guildId: GUILD_ID});
-
-require("./vouch")(client);
-// Keep the existing transaction module and its storage unchanged.
-// Adapt only its message listeners so existing history and rewards are reused.
-require("./transactions")(client);
-const billFlow = require("./bill-flow")({ client, isVerificationStaff, ephemeral, whiteEmbed, NONE, GUILD_ID, sendPaymentEmbed, sendBillClientEmbed });
-const ticketModule = require("./tickets");
-
-if (
-  typeof ticketModule !== "function" ||
-  !ticketModule.command
-) {
-  throw new Error(
-    "tickets.js must export a setup function and command."
-  );
-}
-
-ticketModule(client);
-
-console.log(
-  "[MODULES] Vouch, transactions and tickets loaded."
-);
-
-// ============================================================
-// LOAD TIKTOK MODULE
-// ============================================================
-
-try {
-  const tiktokModule = require("./tiktok");
-
-  const setupTikTok =
-    typeof tiktokModule === "function"
-      ? tiktokModule
-      : tiktokModule.setupTikTok;
-
-  if (typeof setupTikTok !== "function") {
-    throw new Error(
-      "tiktok.js must export a setup function."
-    );
-  }
-
-  setupTikTok(client);
-
-  tiktokModuleLoaded = true;
-
-  console.log(
-    "[MODULES] TikTok live notification module loaded."
-  );
-
-} catch (error) {
-  tiktokModuleLoaded = false;
-
-  console.error(
-    "[TIKTOK] Module failed to load:",
-    error
-  );
-
-  console.warn(
-    "[TIKTOK] Main bot will continue without TikTok notifications."
-  );
-}
-
-// ============================================================
-// GENERAL HELPERS
-// ============================================================
-
-function safeText(value, max = 1900) {
-  return String(value ?? "")
-    .replace(/@/g, "＠")
-    .slice(0, max);
-}
-
-function ephemeral(content) {
-  return {
-    content,
-    flags: EPHEMERAL,
-    allowedMentions: NONE
-  };
-}
-
-function welcomeChannelLinks(description = "") {
-  const links = [
-    [RULES_CHANNEL_ID, "help"],
-    [ROLES_CHANNEL_ID, "chuppy"],
-    [VERIFY_CHANNEL_ID, "verify"]
-  ];
-  const ids = new Set(links.map(([id]) => id));
-  // Remove the previous standalone labelled or emoji-prefixed link rows.
-  // Preserve the original greeting, member mention and any unrelated text.
-  const oldRow = /^\s*(?:(?:<a?:\w+:\d+>|\*\*(?:rules|choose your roles|get verified):\*\*|(?:rules|choose your roles|get verified):)\s*)*<#(\d+)>\s*$/i;
-  const body = String(description).split(/\r?\n/).filter(line => {
-    const match = line.match(oldRow);
-    return !match || !ids.has(match[1]);
-  }).join("\n").trim();
-  const channelRows = links.map(([id, key]) => `${bunny.tag(key)} <#${id}>`).join("\n\n");
-  return [body, channelRows].filter(Boolean).join("\n\n");
-}
-function makeMemberWelcomeEmbed(memberId, guildName) {
-  return whiteEmbed("Welcome to .gg/chuppys", welcomeChannelLinks(
-    `Welcome <@${memberId}>!\n\nWe're happy to have you here. Follow these steps to get started and enjoy your stay!`
-  )).setThumbnail(CHUPPY_THUMBNAILS.welcome).setFooter({text:guildName});
-}
-
-function whiteEmbed(title, description) {
-  return applyConfirmedThumbnail(new EmbedBuilder()
-    .setColor(WHITE)
-    .setTitle(title)
-    .setDescription(description)
-    .setFooter({ text: BRAND }));
-}
-
-function canManageServer(member) {
-  return Boolean(
-    member?.permissions?.has(
-      PermissionFlagsBits.ManageGuild
-    )
-  );
-}
-
-function isTicketSupport(member) {
-  return Boolean(
-    member?.roles?.cache?.has(
-      TICKET_SUPPORT_ROLE_ID
-    )
-  );
-}
-
-function isVerificationStaff(member) {
-  if (!member?.guild) {
-    return false;
-  }
-
-  return Boolean(
-    member.id === member.guild.ownerId ||
-    member.permissions?.has(
-      PermissionFlagsBits.Administrator
-    ) ||
-    VERIFICATION_STAFF_ROLE_IDS.some(
-      id => member.roles.cache.has(id)
-    )
-  );
-}
-
-function lock(set, key) {
-  if (set.has(key)) {
-    return false;
-  }
-
-  set.add(key);
-  return true;
-}
-
-// ============================================================
-// DUPLICATE EVENT PROTECTION
-// ============================================================
-
-function rememberEvent(set, id, duration = 300000) {
-  if (set.has(id)) {
-    return false;
-  }
-
-  set.add(id);
-
-  const timer = setTimeout(() => {
-    set.delete(id);
-  }, duration);
-
-  timer.unref?.();
-
-  return true;
-}
-
-// ============================================================
-// PANEL UPDATE QUEUE
-// ============================================================
-
-async function queuePanelUpdate(key, task) {
-  const previous =
-    panelQueues.get(key) || Promise.resolve();
-
-  const current =
-    previous.catch(() => {}).then(task);
-
-  panelQueues.set(key, current);
-
-  try {
-    return await current;
-
-  } finally {
-    if (panelQueues.get(key) === current) {
-      panelQueues.delete(key);
-    }
-  }
-}
-
-// ============================================================
-// SAFE COMMAND DELETION
-// ============================================================
-
-async function deleteCommandMessage(message) {
-  if (!message.deletable) {
-    return;
-  }
-
-  await message.delete().catch(error => {
-    if (error.code !== 10008) {
-      console.warn(
-        "[COMMAND DELETE]",
-        error.message
-      );
-    }
-  });
-}
-
-async function privateNotice(user, content) {
-  try {
-    await user.send({
-      content,
-      allowedMentions: NONE
-    });
-
-  } catch {
-    console.warn(
-      `[DM] Unable to notify ${user.id}`
-    );
-  }
-}
-
-async function interactionError(interaction, error) {
-  console.error("[INTERACTION]", error);
-
-  if (!interaction.isRepliable()) {
-    return;
-  }
-
-  // Ignore already acknowledged or expired interactions.
-
-  if (
-    error?.code === 40060 ||
-    error?.code === 10062
-  ) {
-    return;
-  }
-
-  const content =
-    "Something went wrong while processing that interaction.";
-
-  try {
-    if (interaction.deferred) {
-      return await interaction.editReply({
-        content
+    http.createServer((req, res) => {
+      if (req.url === "/internal/commissions/sync") return void serveDevCommissionQueue(req, res);
+      if (["/internal/stock/poll", "/internal/stock/result"].includes(req.url)) {
+        return require("./bill-integrations").handle(req,res);
+      }
+      if (req.url === "/internal/bill/credit") {
+        if (typeof client.handleBillCredit !== "function") { res.writeHead(503); return res.end(JSON.stringify({ok:false})); }
+        return client.handleBillCredit(req,res);
+      }
+      res.writeHead(200, {
+        "Content-Type": "text/plain"
       });
-    }
 
-    if (interaction.replied) {
-      return await interaction.followUp(
-        ephemeral(content)
-      );
-    }
-
-    return await interaction.reply(
-      ephemeral(content)
-    );
-
-  } catch (replyError) {
-    console.error(
-      "[INTERACTION] Reply failed:",
-      replyError
-    );
-  }
-}
-
-// ============================================================
-// BOT MESSAGE HELPERS
-// ============================================================
-
-async function findBotMessages(
-  channel,
-  predicate,
-  pages = 10
-) {
-  const results = [];
-  let before;
-
-  for (let i = 0; i < pages; i++) {
-    const batch = await channel.messages.fetch({
-      limit: 100,
-      cache: false,
-      ...(before ? { before } : {})
+      res.end("Chuppys bot is running!");
+    }).listen(PORT, "0.0.0.0", () => {
+      console.log(`[WEB] Listening on port ${PORT}`);
     });
 
-    if (!batch.size) {
-      break;
+    // ============================================================
+    // ENVIRONMENT
+    // ============================================================
+
+    const TOKEN = process.env.DISCORD_BOT_TOKEN;
+    const GUILD_ID = process.env.DISCORD_GUILD_ID;
+
+    const BRAND = ".gg/chuppys";
+    const WHITE = 0xF8E8D8; // Chuppys beige, including shared whiteEmbed helper
+    const EPHEMERAL = MessageFlags.Ephemeral;
+    // Confirmed Chuppys thumbnail assignments; preserve customer media and log avatars.
+    const CHUPPY_THUMBNAILS = Object.freeze({
+      "seller": "https://cdn.discordapp.com/emojis/1579973833233010809.png?size=128&quality=lossless",
+      "question": "https://cdn.discordapp.com/emojis/1579970532353253406.png?size=128&quality=lossless",
+      "welcome": "https://cdn.discordapp.com/emojis/1579969481789407332.png?size=128&quality=lossless",
+      "leave": "https://cdn.discordapp.com/emojis/1579970106262560779.png?size=128&quality=lossless",
+      "giveaway": "https://cdn.discordapp.com/emojis/1579969883146424542.png?size=128&quality=lossless",
+      "schedule": "https://cdn.discordapp.com/emojis/1579949545637286018.png?size=128&quality=lossless",
+      "portfolio": "https://cdn.discordapp.com/emojis/1579970442259730473.png?size=128&quality=lossless",
+      "stock": "https://cdn.discordapp.com/emojis/1579970337821434066.png?size=128&quality=lossless"
+    });
+    function applyConfirmedThumbnail(embed) {
+      const title = String(embed.data.title || "").trim().toLowerCase();
+      const key = title === "seller rules" || /(?:^|\s)payment methods$/.test(title) ? "seller" :
+        title.startsWith("question from ") || title === "response to your question" ? "question" :
+        title === "welcome to .gg/chuppys" ? "welcome" : title === "goodbye" ? "leave" :
+        title === "schedule" ? "schedule" : title === "portfolio" ? "portfolio" :
+        /^(?:cashing out robux|robux cash out|robux cashout)$/.test(title) ? "stock" : null;
+      const extra = title.startsWith("reminder to vouch") ? "vouchreminder" :
+        title === "ticket reminder" ? "ticketreminder" : /thank you for boosting|booster perks/.test(title) ? "boost" :
+        title.includes("bot commands") ? "help" : title === "welcome to chuppy's" || title === "verify to access .gg/chuppys" ? "verify" :
+        title === "new vouch" ? "vouch" : title.includes("bill") || /payment (?:verified|confirmation)|trade confirmation|transaction completed|stock processing paused/.test(title) ? "bill" :
+        title === "queue" ? "queue" : title.includes("afk") ? "afk" : null;
+      if (key) embed.setThumbnail(CHUPPY_THUMBNAILS[key]);
+      else if (extra) embed.setThumbnail(bunny.url(extra));
+      return embed;
     }
 
-    for (const message of batch.values()) {
-      if (
-        message.author?.id === client.user.id &&
-        predicate(message)
-      ) {
-        results.push(message);
-      }
-    }
 
-    if (batch.size < 100) {
-      break;
-    }
+    // Shared artwork for informational panels. Ordinary confirmations, bills and logs stay compact.
+    const PANEL_FOOTER_PATH = path.join(__dirname, "chuppys-footer.png");
+    const PANEL_FOOTER_NAME = "chuppys-footer.png";
+    const PANEL_FOOTER_URL = String(process.env.TICKET_BRANDING_IMAGE_URL || process.env.VOUCH_BRANDING_IMAGE_URL || "").trim();
 
-    const nextBefore = batch.last()?.id;
-
-    if (!nextBefore || nextBefore === before) {
-      break;
-    }
-
-    before = nextBefore;
-  }
-
-  results.sort(
-    (a, b) =>
-      a.createdTimestamp - b.createdTimestamp
-  );
-
-  return results;
-}
-
-// ============================================================
-// DUPLICATE-SAFE EMBED UPDATER
-// ============================================================
-
-async function upsertBotMessage(
-  channel,
-  predicate,
-  payload,
-  pages = 10
-) {
-  if (!channel?.messages || !channel?.send) {
-    throw new Error(
-      "The message channel is unavailable."
-    );
-  }
-
-  return queuePanelUpdate(
-    channel.id,
-
-    async () => {
-      const matching =
-        await findBotMessages(
-          channel,
-          predicate,
-          pages
-        );
-
-      let result = null;
-      let updated = false;
-
-      // Keep an existing message whenever possible.
-
-      for (const existing of matching) {
-        try {
-          result = await existing.edit(panelFooterPayload(payload, true));
-          updated = true;
-          break;
-
-        } catch (error) {
-          if (error.code !== 10008) {
-            throw error;
-          }
-        }
-      }
-
-      // Only create a message if none exists.
-
-      if (!result) {
-        result = await channel.send(panelFooterPayload(payload));
-      }
-
-      // Delete other matching messages from this bot.
-
-      for (const duplicate of matching) {
-        if (duplicate.id === result.id) {
-          continue;
-        }
-
-        try {
-          await duplicate.delete();
-
-          console.log(
-            `[DUPLICATE CLEANUP] Removed ${duplicate.id}`
-          );
-
-        } catch (error) {
-          if (error.code !== 10008) {
-            console.error(
-              "[DUPLICATE CLEANUP]",
-              error
-            );
-          }
-        }
-      }
-
+    function panelFooterPayload(payload, editing = false) {
+      // Never replace tutorial screenshots, proof, GIFs or other existing media.
+      if (payload.embeds?.length !== 1 || payload.files?.length) return payload;
+      const original = payload.embeds[0];
+      const json = typeof original.toJSON === "function" ? original.toJSON() : original;
+      if (json.image?.url) return payload;
+      const local = fs.existsSync(PANEL_FOOTER_PATH);
+      if (!local && !/^https:\/\//i.test(PANEL_FOOTER_URL)) return payload;
+      const embed = applyConfirmedThumbnail(EmbedBuilder.from(original).setColor(WHITE));
+      // Do not duplicate plain branding underneath the decorative image.
+      if (json.footer?.text === BRAND || json.footer?.text === `${BRAND} • Verification`) embed.setFooter(null);
+      embed.setImage(local ? `attachment://${PANEL_FOOTER_NAME}` : PANEL_FOOTER_URL);
       return {
-        message: result,
-        updated
+        ...payload,
+        embeds: [embed],
+        ...(local ? { files: [{ attachment: PANEL_FOOTER_PATH, name: PANEL_FOOTER_NAME }] } : {}),
+        ...(editing ? { attachments: [] } : {})
       };
     }
-  );
-}
 
-// Fast application embeds: independent queues and remembered message IDs.
-const applicationMessageIds = new Map();
-async function upsertApplicationMessage(channel, kind, predicate, payload) {
-  const key = `application:${channel.id}:${kind}`;
-  return queuePanelUpdate(key, async () => {
-    const start = Date.now();
-    const remembered = applicationMessageIds.get(key);
-    if (remembered) {
-      try {
-        const result = await channel.messages.edit(remembered, panelFooterPayload(payload, true));
-        console.log(`[APPLICATION] ${kind} updated in ${Date.now() - start}ms`);
-        return { message: result, updated: true };
-      } catch (error) {
-        if (Number(error.code) !== 10008) throw error;
-        applicationMessageIds.delete(key);
+    function announcementFooterPayload(payload) {
+      const result = panelFooterPayload(payload);
+      if (result === payload) return payload;
+      // The full-width brand graphic replaces the redundant plain guild footer.
+      result.embeds[0].setFooter(null);
+      return result;
+    }
+
+    // Welcome posts must be one ping followed by one embed, never a standalone footer.
+    function welcomeFooterPayload(payload) {
+      const embed = EmbedBuilder.from(payload.embeds[0]).setFooter(null);
+      const result = { ...payload, embeds: [embed] };
+      // A configured hosted image requires no Discord attachment at all.
+      if (/^https:\/\//i.test(PANEL_FOOTER_URL)) {
+        embed.setImage(PANEL_FOOTER_URL);
+      } else if (fs.existsSync(PANEL_FOOTER_PATH)) {
+        embed.setImage(`attachment://${PANEL_FOOTER_NAME}`);
+        result.files = [{attachment:PANEL_FOOTER_PATH,name:PANEL_FOOTER_NAME}];
       }
+      return result;
     }
-    // On a cold cache, inspect only the most recent 100 messages.
-    const matching = await findBotMessages(channel, predicate, 1);
-    let result;
-    let updated = false;
-    for (const existing of matching) {
-      try {
-        result = await existing.edit(panelFooterPayload(payload, true));
-        updated = true;
-        break;
-      } catch (error) {
-        if (Number(error.code) !== 10008) throw error;
+
+    function restyleLegacyEmbed(original) {
+      const json = typeof original.toJSON === "function" ? original.toJSON() : { ...original };
+      const clean = value => typeof value === "string" ? value.replace(/<a?:zvpocong:\d+>|:zvpocong:/gi, bunny.tag("chuppy")).replace(/<a?:[^:>]*(?:mocha|bear)[^:>]*:\d+>/gi, "").trim() : value;
+      const emojiUrl = value => typeof value === "string" && /discord(?:app)?\.(?:com|net)\/emojis\//i.test(value);
+      const data = { ...json, color: WHITE };
+      if (emojiUrl(data.thumbnail?.url)) delete data.thumbnail;
+      if (data.title) data.title = clean(data.title);
+      if (data.description) data.description = clean(data.description);
+      if (data.fields) data.fields = data.fields.map(f => ({ ...f, name: clean(f.name) || "Details", value: clean(f.value) || "—" }));
+      if (data.footer) {
+        data.footer = { ...data.footer, text: clean(data.footer.text) || BRAND };
+        if (emojiUrl(data.footer.icon_url)) delete data.footer.icon_url;
       }
+      if (data.author) {
+        data.author = { ...data.author, name: clean(data.author.name) || BRAND };
+        if (emojiUrl(data.author.icon_url)) delete data.author.icon_url;
+      }
+      return new EmbedBuilder(data);
     }
-    if (!result) result = await channel.send(panelFooterPayload(payload));
-    applicationMessageIds.set(key, result.id);
-    if (applicationMessageIds.size > 2000) {
-      applicationMessageIds.delete(applicationMessageIds.keys().next().value);
-    }
-    console.log(`[APPLICATION] ${kind} ${updated ? "updated" : "sent"} in ${Date.now() - start}ms`);
-    for (const duplicate of matching) {
-      if (duplicate.id === result.id) continue;
-      await duplicate.delete().catch(error => {
-        if (Number(error.code) !== 10008) console.warn("[APPLICATION CLEANUP]", error.message);
-      });
-    }
-    return { message: result, updated };
-  });
-}
 
-// ============================================================
-// FAST ,VERIFY EMBED
-// ============================================================
-
-function makeVerificationWelcomeEmbed() {
-  return whiteEmbed(
-    VERIFICATION_WELCOME_TITLE,
-    "Welcome to **.gg/chuppys**!\n\n" +
-    "**1.** Tell us who invited you.\n" +
-    "**2.** Send a clear screenshot of your invite.\n" +
-    `**3.** Select your roles in <#${ROLES_CHANNEL_ID}>.\n` +
-    `**4.** When finished, ping <@&${TICKET_SUPPORT_ROLE_ID}>.\n\n` +
-    "-# Complete all steps before pinging staff."
-  ).setFooter(null);
-}
-
-async function handleWelcomeCommand(message) {
-  const channelId = message.channel.id;
-
-  if (!lock(locks.welcome, channelId)) {
-    return;
-  }
-
-  try {
-    const payload = {
-      content: "",
-      embeds: [
-        makeVerificationWelcomeEmbed()
-      ],
-      components: [],
-      allowedMentions: NONE
+    const NONE = {
+      parse: [],
+      repliedUser: false
     };
 
-    const sent = await message.channel.send(payload);
-    welcomeMessageIds.set(channelId, sent.id);
-    console.log(`[VERIFY] Sent welcome embed in ${channelId}`);
+    // ============================================================
+    // GENERAL CHANNELS
+    // ============================================================
 
-  } catch (error) {
-    console.error(
-      "[WELCOME COMMAND ERROR]",
-      error
-    );
+    const WELCOME_CHANNEL_ID = "1530755165412524042";
+    const GOODBYE_CHANNEL_ID = "1530761366489530480";
 
-    await message.reply({
-      content:
-        "I couldn't send the welcome embed. " +
-        "Check my Send Messages and Embed Links permissions.",
+    const NITRO_CHANNEL_ID = "1555760937557041273";
+    const DECOR_CHANNEL_ID = "1555769588229345280";
+    const BOOSTIES_CHANNEL_ID = "1555769708928831489";
 
-      allowedMentions: NONE
-    }).catch(console.error);
+    const SELLERS_CHANNEL_ID = "1551713598181605496";
+    const SELLER_ROLE_ID = "1550322075208646766";
+    const SELLER_ANNOUNCEMENT_CHANNEL_ID = "1580242418685710336";
+    const STAFF_CHANNEL_ID = "1561013244905132122";
 
-  } finally {
-    locks.welcome.delete(channelId);
-  }
-}
+    const ROBUX_CASHOUT_CHANNEL_ID = "1552385740405473513";
 
-// ============================================================
-// BLACKLIST LOOKUP
-// ============================================================
 
-// Use only the configured role for new blacklists; recognize legacy duplicates on members.
-function isBlacklistRole(role) {
-  return role.id === BLACKLIST_ROLE_ID || role.name.trim().toLowerCase() === BLACKLIST_ROLE_NAME.toLowerCase();
-}
+    const REQUEST_CHANNEL_ID = "1569732416388726834";
 
-async function findBlacklistRole(guild) {
-  return guild.roles.fetch(BLACKLIST_ROLE_ID);
-}
 
-async function ensureBlacklistRole(guild) {
-  const role = await findBlacklistRole(guild);
-  if (!role || role.managed || role.id === guild.id) {
-    throw new Error("Configured Blacklisted role is missing or invalid. No role was created.");
-  }
-  return role;
-}
+    const VERIFY_CHANNEL_ID = "1528716328985301052";
+    const ROLES_CHANNEL_ID = "1530808091380285592";
 
-async function isBlacklisted(member) {
-  return Boolean(member?.guild && member.roles.cache.some(isBlacklistRole));
-}
+    const RANKED_ROLES_CHANNEL_ID = "1567178497917718568";
 
-function canBlacklist(member) {
-  if (!member?.guild) {
-    return false;
-  }
 
-  return Boolean(
-    member.id === member.guild.ownerId ||
-    [
-      OWNER_ROLE_ID,
-      ADMIN_ROLE_ID,
-      MOD_ROLE_ID
-    ].some(
-      id => member.roles.cache.has(id)
-    )
-  );
-}
+    const QUESTION_CHANNEL_ID = "1566490648549527602";
+    const QUESTION_TICKET_CHANNEL_ID = "1530811385678790716";
 
-function canModerateTarget(actor, target) {
-  return Boolean(
-    actor &&
-    target &&
-    actor.id !== target.id &&
-    target.id !== target.guild.ownerId &&
-    (
-      actor.id === actor.guild.ownerId ||
-      actor.roles.highest.position >
-        target.roles.highest.position
-    )
-  );
-}
+    const TICKET_SUPPORT_ROLE_ID = "1563003884656398406";
 
-// ============================================================
-// BLACKLIST EMBEDS
-// ============================================================
+    const RULES_CHANNEL_ID = "1551275482857865336";
+    const QUICK_VOUCH_CHANNEL_ID = "1552903786077360269";
+    const PARTNER_AD_CHANNEL_ID = "1552387259276329110";
 
-function makeBlacklistEmbed(target, moderator, reason) {
-  return whiteEmbed(
-    "Member Blacklisted",
+    const INVITE_CHANNEL_ID = "1560249120667734016";
+    const INVITE_BOT_ID = "499595256270946326";
 
-    `**Member:** <@${target.id}>\n` +
-    `**User ID:** \`${target.id}\`\n\n` +
+    // ============================================================
+    // VOUCH TUTORIAL CHANNELS
+    // ============================================================
 
-    "**Reason for Blacklist**\n" +
-    `${safeText(reason, 1000)}\n\n` +
+    const VOUCH_TUTORIAL_CHANNEL_ID =
+      "1562958688896028802";
 
-    `**Blacklisted By:** <@${moderator.id}>\n\n` +
+    const INVITE_VOUCH_TUTORIAL_CHANNEL_ID =
+      "1572990426351407287";
 
-    "The member has received the Blacklisted role."
-  )
-    .setThumbnail(
-      target.user.displayAvatarURL()
-    )
-    .setTimestamp();
-}
+    const GIVEAWAY_VOUCH_TUTORIAL_CHANNEL_ID =
+      "1572990469506596934";
 
-function makeBlacklistDMEmbed(guild, reason) {
-  return whiteEmbed(
-    "You Have Been Blacklisted",
+    const CONVERTER_VOUCH_TUTORIAL_CHANNEL_ID =
+      "1573509380366925844";
 
-    `You have been blacklisted from **${safeText(guild.name)}**.\n\n` +
+    // ============================================================
+    // VOUCH SOURCE CHANNELS
+    // ============================================================
 
-    "**Reason**\n" +
-    `${safeText(reason, 1000)}\n\n` +
+    const PERSONAL_VOUCH_CHANNEL_ID =
+      "1562227276051910676";
 
-    "Your normal server access has been restricted.\n\n" +
+    const VOUCH_CHANNEL_ID =
+      "1530811494168657980";
 
-    "**Want to Appeal?**\n" +
-    "Use the server's unblacklist appeal panel " +
-    "to request a review.\n\n" +
+    const GIVEAWAY_VOUCH_CHANNEL_ID =
+      "1572974320781885450";
 
-    "An appeal does not guarantee removal."
-  )
-    .setTimestamp();
-}
+    const INVITE_VOUCH_CHANNEL_ID =
+      "1572972324930724041";
 
-function makeUnblacklistPanelEmbed() {
-  return whiteEmbed(
-    UNBLACKLIST_PANEL_TITLE,
+    const CONVERTER_VOUCH_CHANNEL_ID =
+      "1573189115162402857";
 
-    "Have you been blacklisted from **.gg/chuppys**?\n\n" +
+    const MIDDLEMAN_VOUCH_CHANNEL_ID = "1579294838396813363";
+    const MIDDLEMAN_VOUCH_TUTORIAL_CHANNEL_ID = "1579295442892755004";
 
-    "If you believe your blacklist should be reconsidered, " +
-    "you can request an appeal.\n\n" +
-
-    "**How to Appeal**\n\n" +
-
-    "1. Click **Request Unblacklist Ticket**.\n\n" +
-    "2. Explain why you were blacklisted.\n\n" +
-    "3. Explain why the blacklist should be removed.\n\n" +
-    "4. Provide relevant screenshots or proof.\n\n" +
-    "5. Wait for staff to review your appeal.\n\n" +
-
-    "**Important**\n" +
-    "Submitting an appeal does not guarantee approval. " +
-    "Do not spam duplicate appeals."
-  );
-}
-
-function makeUnblacklistPanelButtons() {
-  return [
-    new ActionRowBuilder().addComponents(
-      new ButtonBuilder()
-        .setCustomId(UNBLACKLIST_BUTTON_ID)
-        .setLabel("Request Unblacklist Ticket")
-        .setStyle(ButtonStyle.Secondary)
-    )
-  ];
-}
-
-// ============================================================
-// UNBLACKLIST PANEL
-// ============================================================
-
-async function postUnblacklistPanel(channel) {
-  return upsertBotMessage(
-    channel,
-
-    message =>
-      message.embeds.some(
-        embed =>
-          embed.title === UNBLACKLIST_PANEL_TITLE
-      ) ||
-      message.components.some(
-        row =>
-          row.components.some(
-            component =>
-              component.customId === UNBLACKLIST_BUTTON_ID
-          )
-      ),
-
-    {
-      content: "",
-      embeds: [
-        makeUnblacklistPanelEmbed()
-      ],
-      components: makeUnblacklistPanelButtons(),
-      allowedMentions: NONE
-    },
-
-    10
-  );
-}
-
-async function handleUnblacklistPanelCommand(message) {
-  if (!canBlacklist(message.member)) {
-    return message.reply(
-      "Only Owner, Admin and Mod can post this panel."
-    );
-  }
-
-  if (!lock(locks.appeal, message.channel.id)) {
-    return;
-  }
-
-  try {
-    await postUnblacklistPanel(message.channel);
-
-    await deleteCommandMessage(message);
-
-  } finally {
-    locks.appeal.delete(message.channel.id);
-  }
-}
-
-// ============================================================
-// BLACKLIST COMMAND
-// ============================================================
-
-async function handleBlacklistCommand(
-  message,
-  targetId,
-  reason
-) {
-  if (!canBlacklist(message.member)) {
-    return message.reply(
-      "Only Owner, Admin and Mod can blacklist members."
-    );
-  }
-
-  const clean =
-    String(reason || "").trim();
-
-  if (!clean) {
-    return message.reply(
-      "A blacklist reason is required."
-    );
-  }
-
-  if (clean.length > 1000) {
-    return message.reply(
-      "The reason must be 1000 characters or fewer."
-    );
-  }
-
-  const key =
-    `${message.guild.id}:${targetId}`;
-
-  if (!lock(locks.blacklist, key)) {
-    return message.reply(
-      "A blacklist action is already processing."
-    );
-  }
-
-  try {
-    const guild = message.guild;
-
-    const actor = await guild.members.fetch({
-      user: message.author.id,
-      force: true
-    });
-
-    const target = await guild.members.fetch({
-      user: targetId,
-      force: true
-    }).catch(() => null);
-
-    if (!target) {
-      return message.reply(
-        "I couldn't find that member."
-      );
-    }
-
-    if (target.user.bot) {
-      return message.reply(
-        "You cannot blacklist bots."
-      );
-    }
-
-    if (!canModerateTarget(actor, target)) {
-      return message.reply(
-        "You cannot blacklist yourself, the owner, " +
-        "or someone with an equal or higher role."
-      );
-    }
-
-    const bot =
-      await guild.members.fetchMe();
-
-    if (!bot.permissions.has(
-      PermissionFlagsBits.ManageRoles
-    )) {
-      return message.reply(
-        "The bot needs Manage Roles permission."
-      );
-    }
-
-    if (
-      target.roles.highest.position >=
-      bot.roles.highest.position
-    ) {
-      return message.reply(
-        "Move the bot role above the target member's roles."
-      );
-    }
-
-    const blacklisted = await ensureBlacklistRole(guild).catch(error => { console.error("[BLACKLIST ROLE]", error); return null; });
-    if (!blacklisted) return message.reply("Configured Blacklisted role 1574205064841662594 is unavailable. No role was created.");
-
-    if (
-      blacklisted.managed ||
-      blacklisted.position >=
-        bot.roles.highest.position
-    ) {
-      return message.reply(
-        "Move the Blacklisted role below the bot role."
-      );
-    }
-
-    if (
-      target.roles.cache.some(isBlacklistRole)
-    ) {
-      return message.reply(
-        "That member is already blacklisted."
-      );
-    }
-
-    const unremovable =
-      target.roles.cache.filter(
-        role =>
-          role.id !== guild.id &&
-          role.id !== blacklisted.id &&
-          (
-            role.managed ||
-            role.position >=
-              bot.roles.highest.position
-          )
-      );
-
-    if (unremovable.size) {
-      return message.reply(
-        "Some member roles cannot be removed. " +
-        "Check the bot's role hierarchy."
-      );
-    }
-
-    // Save roles before changing Discord permissions; fail closed if storage fails.
-    const backup = blacklistBackupPath(guild.id, target.id);
-    fs.mkdirSync(path.dirname(backup), { recursive: true });
-    const temp = `${backup}.${process.pid}.tmp`;
-    fs.writeFileSync(temp, JSON.stringify({
-      guildId: guild.id, userId: target.id,
-      roles: target.roles.cache.filter(role => role.id !== guild.id && role.id !== blacklisted.id && !role.managed).map(role => role.id),
-      savedAt: new Date().toISOString(), moderatorId: actor.id
-    }, null, 2), { mode: 0o600 });
-    fs.renameSync(temp, backup);
-
-    await target.roles.set(
-      [blacklisted.id],
-      `Blacklisted by ${actor.user.tag}: ${clean.slice(0, 400)}`
-    );
-
-    let logged = false;
-    let dmed = false;
-
-    try {
-      const channel =
-        await guild.channels.fetch(
-          BLACKLIST_LOG_CHANNEL_ID
-        );
-
-      await channel.send({
-        embeds: [
-          makeBlacklistEmbed(
-            target,
-            actor,
-            clean
-          )
-        ],
-        allowedMentions: NONE
-      });
-
-      logged = true;
-
-    } catch (error) {
-      console.error(
-        "[BLACKLIST] Log:",
-        error
-      );
-    }
-
-    try {
-      await target.user.send({
-        embeds: [
-          makeBlacklistDMEmbed(guild, clean)
-        ],
-        allowedMentions: NONE
-      });
-
-      dmed = true;
-
-    } catch (error) {
-      console.error(
-        "[BLACKLIST] DM:",
-        error.message
-      );
-    }
-
-    await message.reply({
-      embeds: [
-        whiteEmbed(
-          "Blacklist Applied",
-
-          `**Member:** <@${target.id}>\n\n` +
-          `**Reason:** ${safeText(clean, 1000)}\n\n` +
-          "**Roles:** Replaced with Blacklisted role.\n" +
-          `**Log:** ${logged ? "Sent" : "Failed"}\n` +
-          `**DM:** ${dmed ? "Sent" : "Failed"}`
-        ).setTimestamp()
-      ],
-
-      allowedMentions: NONE
-    });
-
-  } finally {
-    locks.blacklist.delete(key);
-  }
-}
-
-// Persistent blacklist role backups. Set BLACKLIST_DATA_DIR to the mounted disk on Render.
-function blacklistBackupPath(guildId, userId) {
-  return path.join(process.env.BLACKLIST_DATA_DIR || process.env.DATA_DIR || __dirname,
-    "blacklist-role-backups", guildId, `${userId}.json`);
-}
-
-async function handleUnblacklistCommand(message, targetId) {
-  const reply = content => message.reply({ content, allowedMentions: NONE });
-  const guild = message.guild;
-  const key = `${guild.id}:${targetId}`;
-  if (!canBlacklist(message.member)) return reply("Only Owner, Admin and Mod can unblacklist members.");
-  if (!lock(locks.blacklist, key)) return reply("A blacklist action is already processing.");
-  try {
-    const actor = await guild.members.fetch({ user: message.author.id, force: true });
-    const target = await guild.members.fetch({ user: targetId, force: true }).catch(() => null);
-    if (!target || target.user.bot || !canBlacklist(actor) || !canModerateTarget(actor, target)) {
-      return reply("Cannot unblacklist this member. Check staff permissions and role hierarchy.");
-    }
-    const blacklistRoles = target.roles.cache.filter(isBlacklistRole);
-    if (!blacklistRoles.size) return reply("That member is not blacklisted.");
-    const bot = await guild.members.fetchMe();
-    const verified = await guild.roles.fetch(CHUPPYS_ROLE_ID).catch(() => null);
-    if (!verified || verified.managed || !verified.editable) return reply("The verified Chuppy role is missing or above the bot role.");
-    if (!bot.permissions.has(PermissionFlagsBits.ManageRoles) || !target.manageable || blacklistRoles.some(role => !role.editable)) {
-      return reply("The bot needs Manage Roles and must be above the member and all Blacklisted roles.");
-    }
-    if (actor.id !== guild.ownerId && actor.roles.highest.comparePositionTo(verified) <= 0) return reply("Your role must be above the verified Chuppy role.");
-    // Do not restore historical staff or other saved roles; grant verified Chuppy access only.
-    const nonChuppyRoles = target.roles.cache.filter(role => role.id !== guild.id && ((NON_CHUPPY_ROLE_ID && role.id === NON_CHUPPY_ROLE_ID) || ["nonchuppy", "nonchuppys"].includes(role.name.normalize("NFKC").toLowerCase().replace(/[^a-z0-9]/g, ""))));
-    if (nonChuppyRoles.some(role => !role.editable)) return reply("Move the Non Chuppy role below the bot role.");
-    const removed = new Set([...blacklistRoles.keys(), ...nonChuppyRoles.keys()]);
-    const finalRoles = [...target.roles.cache.keys()].filter(id => id !== guild.id && !removed.has(id));
-    if (!finalRoles.includes(verified.id)) finalRoles.push(verified.id);
-    await target.roles.set(finalRoles, `Unblacklisted by ${actor.user.tag}`);
-    const confirmed = await guild.members.fetch({ user: targetId, force: true });
-    if (confirmed.roles.cache.some(isBlacklistRole) || !confirmed.roles.cache.has(verified.id) || [...nonChuppyRoles.keys()].some(id => confirmed.roles.cache.has(id))) return reply("Role change could not be confirmed. Check permissions or other moderation bots.");
-    const description = `**Member:** <@${target.id}>\n**User ID:** \`${target.id}\`\n\n**Unblacklisted By:** <@${actor.id}>\n\nThe member has had their Blacklisted role removed and their Verified Chuppy role restored.`;
-    const embed = whiteEmbed("Member Unblacklisted", description).setThumbnail(target.user.displayAvatarURL()).setTimestamp();
-    let logged = true;
-    try { const channel = await guild.channels.fetch(BLACKLIST_LOG_CHANNEL_ID); await channel.send({ embeds: [embed], allowedMentions: NONE }); }
-    catch (error) { logged = false; console.error("[UNBLACKLIST LOG]", error); }
-    await privateNotice(target.user, `You have been unblacklisted from ${guild.name} and given the verified Chuppy role.`);
-    return message.reply({ embeds: [EmbedBuilder.from(embed).setTitle("Blacklist Removed").setDescription(description + `\n\n**Log:** ${logged ? "Sent" : "Failed"}`)], allowedMentions: NONE });
-  } finally { locks.blacklist.delete(key); }
-}
-
-// Refresh the existing main server rules without reposting or rewriting the rules.
-function isMainRulesEmbed(embed) {
-  return String(embed?.title || "").replace(/<a?:[A-Za-z0-9_]+:\d+>/g, "").trim().toLowerCase() === ".gg/chuppys rules";
-}
-
-function isChuppysFooterName(name) {
-  return /^(?:chuppys(?:-ticket|-vouch)?-footer|chuppys-vouch-brand|portfolio-footer)(?:[-_ ]\d+)?\.png$/i.test(String(name || ""));
-}
-function isRulesFooterImage(url) {
-  if (!url) return false;
-  if (PANEL_FOOTER_URL && url === PANEL_FOOTER_URL) return true;
-  if (String(url).startsWith("attachment://")) return isChuppysFooterName(String(url).slice(13));
-  try { return isChuppysFooterName(decodeURIComponent(new URL(url).pathname).split("/").pop()); }
-  catch { return false; }
-}
-
-async function handleMainRulesRefresh(message, raw) {
-  const notice = async content => {
-    const sent = await message.reply({ content, allowedMentions: NONE });
-    const timer = setTimeout(() => void sent.delete().catch(() => {}), 15000);
-    timer.unref?.();
-  };
-  if (GUILD_ID && message.guild.id !== GUILD_ID) return;
-  if (!canBlacklist(message.member)) return notice("Only Owner, Admin and Mod can refresh the server rules.");
-  if (message.channel.id !== RULES_CHANNEL_ID) return notice(`Run this command in <#${RULES_CHANNEL_ID}>.`);
-  const parsed = raw.match(/^,(?:rules|refreshrules)(?:\s+(\d{17,20}))?$/i);
-  if (!parsed) return notice("Usage: `,rules` or `,rules MESSAGE_ID`");
-  const channel = message.channel;
-  return queuePanelUpdate(channel.id, async () => {
-    let candidates;
-    if (parsed[1]) {
-      const target = await channel.messages.fetch({ message: parsed[1], force: true, cache: false }).catch(() => null);
-      candidates = target && target.author?.id === client.user.id && target.embeds.some(isMainRulesEmbed) ? [target] : [];
-    } else {
-      candidates = await findBotMessages(channel, m => m.embeds.some(isMainRulesEmbed), 50);
-    }
-    if (!candidates.length) return notice("I could not find my original .gg/chuppys rules embed. Copy its message ID and run `,rules MESSAGE_ID`. I will not create a duplicate or edit someone else's message.");
-    if (candidates.length !== 1) return notice("I found multiple rules messages. Copy the original message ID and run `,rules MESSAGE_ID` to choose the correct one.");
-    const target = candidates[0];
-    const matches = target.embeds.map((embed, index) => isMainRulesEmbed(embed) ? index : -1).filter(index => index !== -1);
-    if (matches.length !== 1) return notice("This message contains more than one matching rules embed. No changes were made.");
-    const index = matches[0];
-    const original = target.embeds[index];
-    const embed = restyleLegacyEmbed(original);
-    const local = fs.existsSync(PANEL_FOOTER_PATH);
-    if (!local && !/^https:\/\//i.test(PANEL_FOOTER_URL)) return notice("Upload chuppys-footer.png beside index.js and redeploy, then run ,rules again. No changes were made.");
-    // A classic embed has one image slot: don't destroy an unrelated rules image.
-    const image = original.image?.url;
-    if (image && !isRulesFooterImage(image) && !/discord(?:app)?\.(?:com|net)\/emojis\//i.test(image)) {
-      return notice("The rules embed already has a different image. I left it unchanged rather than replace its content.");
-    }
-    if (embed.data.footer?.text === BRAND) embed.setFooter(null);
-    embed.setImage(local ? `attachment://${PANEL_FOOTER_NAME}` : PANEL_FOOTER_URL);
-    const embeds = target.embeds.map((e, i) => i === index ? embed : EmbedBuilder.from(e));
-    // Keep all unrelated attachments; replace only the old shared footer.
-    const attachments = [...target.attachments.values()].filter(a => !isChuppysFooterName(a.name)).map(a => ({ id: a.id }));
-    await target.edit({
-      embeds, attachments,
-      ...(local ? { files: [{ attachment: PANEL_FOOTER_PATH, name: PANEL_FOOTER_NAME }] } : {}),
-      allowedMentions: NONE
-    });
-    return notice("Server rules refreshed. The original message and all rules were preserved.");
-  });
-}
-
-async function handleSellerRules(message) {
-  if (!canBlacklist(message.member)) return message.reply({ content: "Only Owner, Admin and Mod can post seller rules.", allowedMentions: NONE });
-  const embed = whiteEmbed("seller rules", [
-    "**1. Seller limits**",
-    "Do not exceed your assigned selling limit. Check your remaining limit before accepting or completing orders. If you are unsure, ask an admin or owner first.",
-    "**2. Strike policy**",
-    "Every instance of exceeding your limit results in one strike. Three strikes result in demotion.",
-    "**3. Tickets & customer service**",
-    "Attend tickets to the best of your abilities. Respond promptly, stay respectful, and follow through on orders. If you cannot help, notify another staff member so the ticket is not left unattended.",
-    "**4. Ask for help**",
-    "Help is always available. If you are unsure about an order, payment, limit, or procedure, ask staff before proceeding.",
-    "**5. Communication**",
-    "Keep open communication with admins and other staff. Report delays, issues, mistakes, and availability changes so admins can keep the owners informed.",
-    "**6. Accountability**",
-    "Be honest about transactions and any issues. Follow staff instructions and treat customers and fellow staff respectfully.",
-    "-# Thank you for helping keep .gg/chuppys organized and reliable."
-  ].join("\n\n"));
-  await upsertBotMessage(message.channel, m => m.embeds.some(e => e.title === "seller rules"), { embeds: [embed], allowedMentions: NONE }, 5);
-  await deleteCommandMessage(message);
-}
-
-// ============================================================
-// SELF ROLE EMBEDS
-// ============================================================
-
-function makeRoleEmbed(type) {
-  const config =
-    ROLE_MENU_CONFIG[type];
-
-  if (!config) {
-    throw new Error(
-      `Unknown role panel: ${type}`
-    );
-  }
-
-  return whiteEmbed(
-    config.title,
-
-    config.roles
-      .map(id => `<@&${id}>`)
-      .join("\n\n") +
-
-    `\n\n${config.instruction}`
-  );
-}
-
-// ============================================================
-// SELF ROLE DROPDOWNS
-// ============================================================
-//
-// Dropdown options use text labels without decorative emojis.
-//
-// Pings: multiple selections
-// Age: one selection
-// Pronouns: multiple selections
-// Time zone: one selection
-//
-// ============================================================
-
-function makeRoleDropdown(type) {
-  const config =
-    ROLE_MENU_CONFIG[type];
-
-  if (!config) {
-    throw new Error(
-      `Unknown role dropdown: ${type}`
-    );
-  }
-
-  const options =
-    config.options.map(
-      ([label, value]) => ({
-        label,
-        value
-      })
-    );
-
-  const menu =
-    new StringSelectMenuBuilder()
-      .setCustomId(config.customId)
-      .setPlaceholder(config.placeholder)
-      .setMinValues(0)
-      .setMaxValues(
-        config.maxValues || options.length
-      )
-      .addOptions(options);
-
-  return new ActionRowBuilder()
-    .addComponents(menu);
-}
-
-// ============================================================
-// IDENTIFY OLD AND NEW ROLE PANELS
-// ============================================================
-
-function normalizePanelTitle(value) {
-  return String(value || "")
-    .toLowerCase()
-    .replace(/[^a-z0-9]/g, "");
-}
-
-function isRolePanelMessage(message, type) {
-  if (
-    message.author?.id !== client.user.id
-  ) {
-    return false;
-  }
-
-  const config =
-    ROLE_MENU_CONFIG[type];
-
-  if (!config) {
-    return false;
-  }
-
-  const components =
-    message.components.flatMap(
-      row => row.components || []
-    );
-
-  // Exact dropdown ID.
-
-  if (
-    components.some(
-      component =>
-        component.customId === config.customId
-    )
-  ) {
-    return true;
-  }
-
-  // Identify older panels by their dropdown role values.
-
-  if (
-    components.some(component => {
-      const options = component.options || [];
-
-      return (
-        options.length > 0 &&
-        options.every(
-          option =>
-            config.roles.includes(option.value)
-        )
-      );
-    })
-  ) {
-    return true;
-  }
-
-  // Identify old styled titles.
-
-  const titles = {
-    pings: [
-      "pings",
-      "pingroles",
-      "selfroles"
-    ],
-
-    age: [
-      "age",
-      "ageroles"
-    ],
-
-    pronouns: [
-      "pronouns",
-      "pronounroles"
-    ],
-
-    zone: [
-      "zone",
-      "timezone",
-      "timezones",
-      "timezoneroles"
-    ]
-  };
-
-  return message.embeds.some(embed => {
-    const title =
-      normalizePanelTitle(embed.title);
-
-    const description =
-      embed.description || "";
-
-    const matchingRoles =
-      config.roles.filter(
-        id =>
-          description.includes(`<@&${id}>`)
-      );
-
-    return (
-      titles[type].includes(title) &&
-      matchingRoles.length > 0
-    );
-  });
-}
-
-// ============================================================
-// DUPLICATE-SAFE ROLE PANEL
-// ============================================================
-
-async function postRolePanel(guild, type) {
-  const channel =
-    await guild.channels.fetch(
-      ROLES_CHANNEL_ID
-    );
-
-  if (!channel?.messages || !channel.send) {
-    throw new Error(
-      "The roles channel is unavailable."
-    );
-  }
-
-  return upsertBotMessage(
-    channel,
-
-    message =>
-      isRolePanelMessage(message, type),
-
-    {
-      content: "",
-
-      embeds: [
-        makeRoleEmbed(type)
-      ],
-
-      components: [
-        makeRoleDropdown(type)
-      ],
-
-      allowedMentions: NONE
-    },
-
-    Infinity
-  );
-}
-
-// ============================================================
-// ROLE PANEL COMMAND
-// ============================================================
-
-async function handleRolePanelCommand(message, type) {
-  if (!canManageServer(message.member)) {
-    return message.reply({
-      content:
-        "You need Manage Server permission.",
-
-      allowedMentions: NONE
-    });
-  }
-
-  const key =
-    `${message.guild.id}:${type}`;
-
-  if (!lock(locks.role, key)) {
-    return;
-  }
-
-  try {
-    const result =
-      await postRolePanel(
-        message.guild,
-        type
-      );
-
-    console.log(
-      `[ROLE PANEL] ${type} ${
-        result.updated ? "updated" : "posted"
-      }: ${result.message.id}`
-    );
-
-    // Do not send a public confirmation.
-    // Delete the original command after success.
-
-    await deleteCommandMessage(message);
-
-  } finally {
-    locks.role.delete(key);
-  }
-}
-
-// ============================================================
-// REFRESH ALL FOUR ROLE PANELS
-// ============================================================
-//
-// Command:
-// ,refreshroles
-//
-// Updates pings, age, pronouns and time zones.
-// Removes matching duplicate messages.
-//
-// ============================================================
-
-async function refreshAllRolePanels(guild) {
-  const types = [
-    "pings",
-    "age",
-    "pronouns",
-    "zone"
-  ];
-
-  const results = [];
-
-  for (const type of types) {
-    const key =
-      `${guild.id}:${type}`;
-
-    if (!lock(locks.role, key)) {
-      continue;
-    }
-
-    try {
-      const result =
-        await postRolePanel(guild, type);
-
-      results.push({
-        type,
-        success: true,
-        updated: result.updated
-      });
-
-      console.log(
-        `[ROLE REFRESH] ${type} completed.`
-      );
-
-    } catch (error) {
-      console.error(
-        `[ROLE REFRESH] ${type}:`,
-        error
-      );
-
-      results.push({
-        type,
-        success: false
-      });
-
-    } finally {
-      locks.role.delete(key);
-    }
-  }
-
-  return results;
-}
-
-async function handleRefreshRolesCommand(message) {
-  if (!canManageServer(message.member)) {
-    return message.reply({
-      content:
-        "You need Manage Server permission.",
-
-      allowedMentions: NONE
-    });
-  }
-
-  const key =
-    `${message.guild.id}:refresh-all`;
-
-  if (!lock(locks.role, key)) {
-    return;
-  }
-
-  try {
-    const results =
-      await refreshAllRolePanels(
-        message.guild
-      );
-
-    const failed =
-      results.filter(
-        result => !result.success
-      );
-
-    if (failed.length) {
-      return message.reply({
-        content:
-          "Some role panels could not be updated: " +
-          failed.map(
-            result => result.type
-          ).join(", "),
-
-        allowedMentions: NONE
-      });
-    }
-
-    await deleteCommandMessage(message);
-
-  } finally {
-    locks.role.delete(key);
-  }
-}
-
-// ============================================================
-// SELF ROLE SELECTION
-// ============================================================
-
-async function handleRoleSelection(interaction, type) {
-  const config =
-    ROLE_MENU_CONFIG[type];
-
-  if (!config || !interaction.inGuild()) {
-    return interaction.reply(
-      ephemeral("Invalid role selection.")
-    );
-  }
-
-  if (
-    interaction.channelId !== ROLES_CHANNEL_ID
-  ) {
-    return interaction.reply(
-      ephemeral(
-        `Please select your roles in <#${ROLES_CHANNEL_ID}>.`
-      )
-    );
-  }
-
-  await interaction.deferReply({
-    flags: EPHEMERAL
-  });
-
-  const key =
-    `${interaction.guildId}:${interaction.user.id}`;
-
-  if (!lock(locks.roleSelect, key)) {
-    return interaction.editReply(
-      "Your previous role selection is still processing."
-    );
-  }
-
-  try {
-    const selected =
-      new Set(interaction.values);
-
-    if (
-      [...selected].some(
-        id => !config.roles.includes(id)
-      )
-    ) {
-      return interaction.editReply(
-        "An invalid role was selected."
-      );
-    }
-
-    if (
-      config.maxValues &&
-      selected.size > config.maxValues
-    ) {
-      return interaction.editReply(
-        "Please select only one role from this menu."
-      );
-    }
-
-    const member =
-      await interaction.guild.members.fetch({
-        user: interaction.user.id,
-        force: true
-      });
-
-    if (await isBlacklisted(member)) {
-      return interaction.editReply(
-        "You are blacklisted and cannot claim self roles."
-      );
-    }
-
-    const bot =
-      await interaction.guild.members.fetchMe();
-
-    if (!bot.permissions.has(
-      PermissionFlagsBits.ManageRoles
-    )) {
-      throw new Error(
-        "The bot needs Manage Roles permission."
-      );
-    }
-
-    const current =
-      config.roles.filter(
-        id =>
-          member.roles.cache.has(id)
-      );
-
-    const toRemove =
-      current.filter(
-        id =>
-          !selected.has(id)
-      );
-
-    const toAdd =
-      [...selected].filter(
-        id =>
-          !member.roles.cache.has(id)
-      );
-
-    const affectedRoles = [
-      ...new Set([
-        ...toRemove,
-        ...toAdd
-      ])
+    const VOUCH_SOURCE_CHANNEL_IDS = [
+      MIDDLEMAN_VOUCH_CHANNEL_ID,
+      PERSONAL_VOUCH_CHANNEL_ID,
+      VOUCH_CHANNEL_ID,
+      INVITE_VOUCH_CHANNEL_ID,
+      GIVEAWAY_VOUCH_CHANNEL_ID,
+      CONVERTER_VOUCH_CHANNEL_ID
     ];
 
-    for (const id of affectedRoles) {
-      const role =
-        interaction.guild.roles.cache.get(id) ||
-        await interaction.guild.roles.fetch(id)
-          .catch(() => null);
+    // ============================================================
+    // VOUCH COUNTERS
+    // ============================================================
 
-      if (
-        !role ||
-        role.managed ||
-        role.comparePositionTo(
-          bot.roles.highest
-        ) >= 0
-      ) {
+    const COUNT_CATEGORY_ID =
+      "1566512371521036329";
+
+    const CHUPPY_COUNT_CHANNEL_ID =
+      "1553242286412922960";
+
+    const SERVER_COUNT_CHANNEL_ID =
+      "1562266346891247688";
+
+    const INVITE_COUNT_CHANNEL_ID =
+      process.env.INVITE_COUNT_CHANNEL_ID || "";
+
+    const GIVEAWAY_COUNT_CHANNEL_ID =
+      process.env.GIVEAWAY_COUNT_CHANNEL_ID || "";
+
+    const CONVERTER_COUNT_CHANNEL_ID =
+      process.env.CONVERTER_COUNT_CHANNEL_ID || "";
+
+    const COUNT_NAMES = Object.freeze({
+      personal: "╭・chuppy total vouches : ",
+      invite: "┃・invite・vouches : ",
+      giveaway: "┃・giveaway・vouches : ",
+      converter: "┃・converter・vouches : ",
+      server: "╰・server total vouches : "
+    });
+
+    // ============================================================
+    // VOUCH SETTINGS
+    // ============================================================
+
+    const OLD_VOUCH_REACTION_IDS = new Set(["1579995614047903795", "1561094713153429746", "1561197586554036318", "1565501941675462719", "1579970442259730473", "1579949406843838495"]);
+
+    const AUTO_ROUTE_VOUCHES =
+      process.env.AUTO_ROUTE_VOUCHES !== "false";
+
+    const VOUCH_ORIGIN_MARKER =
+      "CHUPPYS_VOUCH_ORIGIN";
+
+    const NAT_CONVERTER_ID = "727673410737668107";
+
+    const PERSONAL_SELLER_IDS = [
+      "1530733554869473320",
+      "1490962480963260466"
+    ];
+
+    // ============================================================
+    // STAFF ROLES
+    // ============================================================
+
+    const OWNER_ROLE_ID = "1530988662970650865";
+    const ADMIN_ROLE_ID = "1531800870444994641";
+    const MOD_ROLE_ID = "1531800784700706887";
+
+    const VERIFICATION_STAFF_ROLE_IDS = [
+      OWNER_ROLE_ID,
+      ADMIN_ROLE_ID,
+      MOD_ROLE_ID,
+      TICKET_SUPPORT_ROLE_ID
+    ];
+
+    // ============================================================
+    // BLACKLIST
+    // ============================================================
+
+    const BLACKLIST_ROLE_NAME = "Blacklisted";
+
+    const BLACKLIST_ROLE_ID = "1574205064841662594";
+
+    const BLACKLIST_LOG_CHANNEL_ID =
+      "1572620097267437743";
+
+    const UNBLACKLIST_BUTTON_ID =
+      "chuppys_unblacklist_request";
+
+    const UNBLACKLIST_PANEL_TITLE =
+      "Request to Be Unblacklisted";
+
+
+    // ============================================================
+    // VERIFICATION
+    // ============================================================
+
+    const VERIFY_BUTTON_ID =
+      "chuppys_verify";
+
+    const VERIFY_TICKET_BUTTON_ID =
+      "chuppys_create_verification_ticket";
+
+    const VERIFY_SECURE_TICKET_BUTTON_ID =
+      "chuppys_secure_verification_ticket_v2";
+
+
+    const CHUPPYS_ROLE_ID =
+      "1550230619127021568";
+
+    const CLIENT_ROLE_ID =
+      "1550373434301878282";
+
+    const CLIENT_BUTTON_ID =
+      "chuppys_client";
+
+
+    // Optional exact role ID; otherwise locate the existing Non Chuppy role by name.
+    const NON_CHUPPY_ROLE_ID = process.env.NON_CHUPPY_ROLE_ID || "";
+
+    async function findNonChuppyRole(guild) {
+      if (NON_CHUPPY_ROLE_ID) {
+        const role = await guild.roles.fetch(NON_CHUPPY_ROLE_ID);
+        if (!role || role.id === guild.id || role.id === CHUPPYS_ROLE_ID ||
+            PING_ROLE_IDS.includes(role.id) || role.id === CLIENT_ROLE_ID) {
+          throw new Error("Invalid NON_CHUPPY_ROLE_ID configuration.");
+        }
+        return role;
+      }
+      const roles = await guild.roles.fetch();
+      const matches = roles.filter(role =>
+        role.id !== guild.id && !role.managed &&
+        ["nonchuppy", "nonchuppys"].includes(
+          role.name.normalize("NFKC").toLowerCase().replace(/[^a-z0-9]/g, "")
+        )
+      );
+      if (matches.size !== 1) {
+        throw new Error("Non Chuppy role missing or ambiguous; set NON_CHUPPY_ROLE_ID in Render.");
+      }
+      return matches.first();
+    }
+
+    const VERIFICATION_TICKET_CATEGORY_ID =
+      process.env.VERIFICATION_TICKET_CATEGORY_ID || "";
+
+    const VERIFICATION_WELCOME_TITLE =
+      "Welcome to Chuppy's";
+
+    // ============================================================
+    // LEGACY GIVEAWAY MODULE CONFIGURATION (module controls its own appearance)
+    // ============================================================
+
+
+    const GIVEAWAY_EMOJI_ID = "1579969883146424542";
+    const GIVEAWAY_THUMBNAIL_URL = "https://cdn.discordapp.com/emojis/1579969883146424542.png?size=128&quality=lossless";
+
+    // ============================================================
+    // PING ROLES
+    // ============================================================
+
+    const PING_ROLES = Object.freeze({
+      welcome: "1531039846871728248",
+      announcement: "1531084435716571137",
+      streaming: "1531104789075853472",
+      giveaway: "1531104886630907925",
+      stock: "1531105107586973696",
+      cashout: "1551276593425682543",
+      flashsale: "1558913216602706011",
+      partnership: "1568240267344093254",
+      adoptme: "1568240367076122634",
+      robux: "1568283533879939123",
+      mm2: "1568240484206514248",
+      scammer: "1569731217799127210",
+      limiteds: "1569731506706849872"
+    });
+
+    const PING_ROLE_IDS =
+      Object.values(PING_ROLES);
+
+    // ============================================================
+    // AGE ROLES
+    // ============================================================
+
+    const AGE_ROLES = Object.freeze({
+      under18: "1531084465126772877",
+      age18to20: "1531084550849954003",
+      age21plus: "1531084611399188640"
+    });
+
+    const AGE_ROLE_IDS =
+      Object.values(AGE_ROLES);
+
+    // ============================================================
+    // PRONOUN ROLES
+    // ============================================================
+
+    const PRONOUN_ROLES = Object.freeze({
+      sheher: "1531084942241697854",
+      hehim: "1531086100867842190",
+      theythem: "1531101006451048448"
+    });
+
+    const PRONOUN_ROLE_IDS =
+      Object.values(PRONOUN_ROLES);
+
+    // ============================================================
+    // TIME ZONE ROLES
+    // ============================================================
+
+    const TIMEZONE_ROLES = Object.freeze({
+      est: "1575765543879839826",
+      cst: "1575842944370610176",
+      mst: "1575843011890258050",
+      pst: "1575843076289732618"
+    });
+
+    const TIMEZONE_ROLE_IDS =
+      Object.values(TIMEZONE_ROLES);
+
+    // ============================================================
+    // SELF ROLE MENU IDS
+    // ============================================================
+
+    const ROLE_MENU_IDS = {
+      pings: "chuppys_self_roles",
+      age: "chuppys_second_roles",
+      pronouns: "chuppys_pronoun_roles",
+      zone: "chuppys_timezone_roles"
+    };
+
+    // ============================================================
+    // SELF ROLE MENU CONFIGURATION
+    // ============================================================
+
+    const ROLE_MENU_CONFIG = {
+      pings: {
+        customId: ROLE_MENU_IDS.pings,
+        title: "ᆞ› pings ꒰ ꒱",
+        placeholder: "choose your ping roles",
+        instruction: "please choose your roles below",
+        roles: PING_ROLE_IDS,
+
+        options: [
+          ["ᆞ› welc ping ꒰ ꒱", PING_ROLES.welcome],
+          ["ᆞ› annc ping ꒰ ꒱", PING_ROLES.announcement],
+          ["ᆞ› services ping ꒰ ꒱", PING_ROLES.streaming],
+          ["ᆞ› giveaway ping ꒰ ꒱", PING_ROLES.giveaway],
+          ["ᆞ› baddies ping ꒰ ꒱", PING_ROLES.stock],
+          ["ᆞ› cashout ping ꒰ ꒱", PING_ROLES.cashout],
+          ["ᆞ› flash sale ping ꒰ ꒱", PING_ROLES.flashsale],
+          ["ᆞ› partnership ping ꒰ ꒱", PING_ROLES.partnership],
+          ["ᆞ› adopt me ping ꒰ ꒱", PING_ROLES.adoptme],
+          ["ᆞ› robux ping ꒰ ꒱", PING_ROLES.robux],
+          ["ᆞ› mm2 ping ꒰ ꒱", PING_ROLES.mm2],
+          ["ᆞ› scammer ping ꒰ ꒱", PING_ROLES.scammer],
+          ["ᆞ› limiteds ping ꒰ ꒱", PING_ROLES.limiteds]
+        ],
+
+        success:
+          "ᆞ› your ping roles have been updated ꒰ ꒱"
+      },
+
+      age: {
+        customId: ROLE_MENU_IDS.age,
+        title: "ᆞ› age ꒰ ꒱",
+        placeholder: "choose your age",
+        instruction: "please choose your age below",
+        roles: AGE_ROLE_IDS,
+        maxValues: 1,
+
+        options: [
+          ["ᆞ› - 18 ꒰ ꒱", AGE_ROLES.under18],
+          ["ᆞ› 18 - 20 ꒰ ꒱", AGE_ROLES.age18to20],
+          ["ᆞ› 21 + ꒰ ꒱", AGE_ROLES.age21plus]
+        ],
+
+        success:
+          "ᆞ› your age role has been updated ꒰ ꒱"
+      },
+
+      pronouns: {
+        customId: ROLE_MENU_IDS.pronouns,
+        title: "ᆞ› pronouns ꒰ ꒱",
+        placeholder: "choose your pronouns",
+        instruction: "please choose your pronouns below",
+        roles: PRONOUN_ROLE_IDS,
+
+        options: [
+          ["ᆞ› she her ꒰ ꒱", PRONOUN_ROLES.sheher],
+          ["ᆞ› he him ꒰ ꒱", PRONOUN_ROLES.hehim],
+          ["ᆞ› they them ꒰ ꒱", PRONOUN_ROLES.theythem]
+        ],
+
+        success:
+          "ᆞ› your pronoun roles have been updated ꒰ ꒱"
+      },
+
+      zone: {
+        customId: ROLE_MENU_IDS.zone,
+        title: "ᆞ› time zones ꒰ ꒱",
+        placeholder: "choose your time zone",
+        instruction: "please choose your time zone below",
+        roles: TIMEZONE_ROLE_IDS,
+        maxValues: 1,
+
+        options: [
+          ["ᆞ› est ꒰ ꒱", TIMEZONE_ROLES.est],
+          ["ᆞ› cst ꒰ ꒱", TIMEZONE_ROLES.cst],
+          ["ᆞ› mst ꒰ ꒱", TIMEZONE_ROLES.mst],
+          ["ᆞ› pst ꒰ ꒱", TIMEZONE_ROLES.pst]
+        ],
+
+        success:
+          "ᆞ› your time zone role has been updated ꒰ ꒱"
+      }
+    };
+
+    const ROLE_COMMANDS = {
+      ",roles": "pings",
+      ",pings": "pings",
+      ",age": "age",
+      ",pronouns": "pronouns",
+      ",pronoun": "pronouns",
+      ",zone": "zone",
+      ",timezone": "zone",
+      ",timezones": "zone"
+    };
+
+    // ============================================================
+    // BOOSTER PERKS
+    // ============================================================
+
+    const BOOST_ANNOUNCEMENT_CHANNEL_ID = "1570412397712244906";
+    const BOOSTER_PERKS_CHANNEL_ID = "1573961905540964352";
+
+    const BOOSTER_PERKS_TITLE =
+      "ᆞ› booster perks ꒰ ꒱";
+
+    const BOOSTER_PERKS_COMMANDS = [
+      ",boosterperks",
+      ",boostperks",
+      ",booster",
+      "!boosterperks",
+      "!boostperks"
+    ];
+
+    const BOOSTER_PERKS_TEXT =
+      "Thank you for boosting **.gg/chuppys**!\n\n" +
+      "Picture permissions\n\n" +
+      "Exclusive discounts\n\n" +
+      "Booster color role\n\n" +
+      "Booster role icon\n\n" +
+      "Nickname permissions\n\n" +
+      "-# Perks are available while actively boosting.";
+
+    // ============================================================
+    // RANKED ROLES
+    // ============================================================
+
+    const RANKED_ROLE_IDS = [
+      "1550374791217680485",
+      "1562961485091573902",
+      "1550374678449754163",
+      "1561439464327483583",
+      "1550374524640436235",
+      "1550374377130827856",
+      "1550374079385575454",
+      "1550373983336144936",
+      "1550373843170889728",
+      "1550373695204360252",
+      "1550373612144304219"
+    ];
+
+    // ============================================================
+    // EMOJIS / IMAGES
+    // ============================================================
+
+    const INVITE_REACTION_EMOJI =
+      "👋";
+
+
+
+
+    const VOUCH_TUTORIAL_IMAGES = {
+      command:
+        "https://raw.githubusercontent.com/twxnluvsbunnii/chuppys/main/IMG_5265.jpeg",
+
+      completed:
+        "https://raw.githubusercontent.com/twxnluvsbunnii/chuppys/main/IMG_5267.jpeg",
+
+      success:
+        "https://raw.githubusercontent.com/twxnluvsbunnii/chuppys/main/IMG_5266.jpeg"
+    };
+
+    // ============================================================
+    // PAYMENT SETTINGS
+    // ============================================================
+
+    const PAYMENT_METHODS_TEXT =
+      "**Payment Methods**\n" +
+      "> Apple Pay\n" +
+      "> Venmo\n" +
+      "> Cash App\n" +
+      "> Chime\n" +
+      "> PayPal\n" +
+      "> Zelle";
+
+    const EXTRA_PAYMENT_METHODS = [5, 6].map(n => ({
+      name: process.env[`PAYMENT_METHOD_${n}_NAME`] || "",
+      details: process.env[`PAYMENT_METHOD_${n}_DETAILS`] || "",
+      url: process.env[`PAYMENT_METHOD_${n}_URL`] || ""
+    }));
+
+    // ============================================================
+    // SLASH COMMANDS
+    // ============================================================
+
+    const QUESTION_COMMAND = new SlashCommandBuilder()
+      .setName("question")
+      .setDescription("Submit a question to the Chuppys team.")
+      .addStringOption(option =>
+        option
+          .setName("question")
+          .setDescription("Type the question you want to ask.")
+          .setRequired(true)
+          .setMaxLength(2000)
+      )
+      .addAttachmentOption(option =>
+        option
+          .setName("picture")
+          .setDescription("Optionally attach a picture.")
+          .setRequired(false)
+      );
+
+    const REQUEST_COMMAND = new SlashCommandBuilder()
+      .setName("request")
+      .setDescription("Request items for Chuppys to stock up on.")
+      .addStringOption(option =>
+        option
+          .setName("category")
+          .setDescription("Choose the request category.")
+          .setRequired(true)
+          .addChoices(
+            ...[
+              "Baddies",
+              "MM2",
+              "Adopt Me",
+              "Blade Ball",
+              "Robux"
+            ].map(name => ({
+              name,
+              value: name
+            }))
+          )
+      )
+      .addStringOption(option =>
+        option
+          .setName("items")
+          .setDescription("What should Chuppys stock up on?")
+          .setRequired(true)
+          .setMaxLength(1000)
+      );
+
+    // ============================================================
+    // CHUPPY BILL COMMAND
+    // ============================================================
+
+    const BILL_BUTTON_PREFIX = "chuppys_bill:";
+    const billResponseLocks = new Set();
+
+
+    const CHUPPY_COMMAND = new SlashCommandBuilder()
+      .setName("chuppy")
+      .setDescription("Chuppys transaction commands.")
+      .addSubcommand(subcommand =>
+        subcommand
+          .setName("bill")
+          .setDescription("Create a purchase or cash-out bill for a customer to confirm.")
+          .addUserOption(option =>
+            option.setName("customer")
+              .setDescription("Select the customer who must confirm the bill.")
+              .setRequired(true)
+          )
+          .addNumberOption(option =>
+            option.setName("total")
+              .setDescription("Total price in USD, for example 25.50.")
+              .setMinValue(0.01)
+              .setMaxValue(1000000)
+              .setRequired(true)
+          )
+          .addStringOption(option =>
+            option.setName("items")
+              .setDescription("Items and quantities for the transaction.")
+              .setMaxLength(1000)
+              .setRequired(true)
+          )
+          .addStringOption(option =>
+            option.setName("payment")
+              .setDescription("Choose the payment method.")
+              .setRequired(true)
+              .addChoices(...[
+                "Apple Pay", "Venmo", "Cash App", "Chime", "PayPal", "Zelle"
+              ].map(name => ({ name, value: name })))
+          )
+          .addStringOption(option =>
+            option.setName("roblox")
+              .setDescription("Enter the customer's Roblox username.")
+              .setMaxLength(20)
+              .setRequired(true)
+          )
+          .addStringOption(option => option.setName("inventory").setDescription("Live inventory category").setRequired(true).addChoices(...[["Baddies Stock","stock"],["Baddies Skins","skins"],["Lims","lims"],["MM2","mm2"],["Cash-out Weapons","cashoutweapons"],["Cash-out Skins","cashoutskins"]].map(([name,value])=>({name,value}))))
+          .addStringOption(option =>
+            option.setName("transaction")
+              .setDescription("Purchase or Cash-out (defaults to ticket type or Purchase).")
+              .setRequired(false)
+              .addChoices({ name: "Purchase", value: "purchase" }, { name: "Cash-out", value: "cashout" })
+          )
+      )
+      .addSubcommand(subcommand =>
+        subcommand
+          .setName("request")
+          .setDescription("Request a custom payment without using stock inventory.")
+          .addUserOption(option => option.setName("customer").setDescription("Who should receive the payment request?").setRequired(true))
+          .addNumberOption(option => option.setName("amount").setDescription("Amount in USD, for example 12.50.").setMinValue(0.01).setMaxValue(1000000).setRequired(true))
+          .addStringOption(option => option.setName("reason").setDescription("What is this payment for? (optional)").setMaxLength(1000).setRequired(false))
+      );
+
+    const HELP_COMMAND = new SlashCommandBuilder()
+      .setName("help")
+      .setDescription("View Chuppys bot commands.");
+
+    // ============================================================
+    // RUNTIME
+    // ============================================================
+
+    const afkUsers = new Map();
+
+    const locks = {
+      seller: new Set(),
+      client: new Set(),
+      welcome: new Set(),
+      promoter: new Set(),
+      role: new Set(),
+      roleSelect: new Set(),
+      payment: new Set(),
+      blacklist: new Set(),
+      appeal: new Set(),
+      vouchRoute: new Set(),
+      vouchTutorial: new Set(),
+      verifyApprove: new Set(),
+      boosterPerks: new Set()
+    };
+
+    const welcomeMessageIds = new Map();
+
+    const processedMessages = new Set();
+    const processedInteractions = new Set();
+
+    const panelQueues = new Map();
+
+    let vouchCounterTimer = null;
+    let vouchCounterUpdateRunning = false;
+    let vouchCounterRecountRequested = false;
+    let counterCache = null;
+
+    const routedMessages = new Set();
+
+    let tiktokModuleLoaded = false;
+
+    // ============================================================
+    // DISCORD CLIENT
+    // ============================================================
+
+    const client = new Client({
+      intents: [
+        GatewayIntentBits.Guilds,
+        GatewayIntentBits.GuildEmojisAndStickers,
+        GatewayIntentBits.GuildMembers,
+        GatewayIntentBits.GuildMessages,
+        GatewayIntentBits.MessageContent
+      ]
+    });
+
+    // One gray theme for every ordinary Discord message button, including module-generated
+    // buttons and raw API components. Link/premium styles, custom IDs, disabled state and URLs are untouched.
+    function grayButtonComponents(components) {
+      if (!Array.isArray(components)) return components;
+      return components.map(component => {
+        if (!component || typeof component !== "object") return component;
+        const copy = { ...component };
+        if (copy.type === 2 && [1, 2, 3, 4].includes(copy.style)) copy.style = ButtonStyle.Secondary;
+        if (Array.isArray(copy.components)) copy.components = grayButtonComponents(copy.components);
+        if (copy.accessory) copy.accessory = grayButtonComponents([copy.accessory])[0];
+        return copy;
+      });
+    }
+    function installGrayButtonTheme() {
+      const { MessagePayload } = require("discord.js");
+      const key = Symbol.for("chuppys.gray-button-theme.v1");
+      const prototype = MessagePayload?.prototype;
+      if (!prototype || typeof prototype.resolveBody !== "function") {
+        console.warn("[THEME] MessagePayload unavailable; using local gray buttons only.");
+        return;
+      }
+      if (prototype[key]) return;
+      const resolveBody = prototype.resolveBody;
+      prototype.resolveBody = function (...args) {
+        const result = resolveBody.apply(this, args);
+        if (Array.isArray(result.body?.components)) result.body.components = grayButtonComponents(result.body.components);
+        return result;
+      };
+      Object.defineProperty(prototype, key, { value: true });
+    }
+    installGrayButtonTheme();
+    bunny.bind(client);
+
+    // ============================================================
+    // LOYAL CHUPPYS — SERVER TAG ANNOUNCEMENTS
+    // Detect the actual Discord server identity, not nickname or text.
+    // Existing tag wearers are silently baselined when the bot starts.
+    // ============================================================
+    const loyalTagStates = new Map();
+    const LOYAL_TAG_CHANNEL_ID = "1580210950462640198";
+    const LOYAL_TAG_ROLE_ID = "1567054817149325464";
+    const loyalRoleQueues = new Map();
+    const LOYAL_TUTORIAL_CHANNEL_ID = "1567084939646730271";
+    const LOYAL_TUTORIAL_TITLE = "How to become a Loyal Chuppy";
+    const LOYAL_TUTORIAL_IMAGES = ["loyal-tag-settings.jpeg", "loyal-tag-profile.jpeg"];
+    async function upsertLoyalTutorial(guild) {
+      if (GUILD_ID && guild.id !== GUILD_ID) throw Error("Wrong server");
+      const channel = await guild.channels.fetch(LOYAL_TUTORIAL_CHANNEL_ID);
+      const files = LOYAL_TUTORIAL_IMAGES.map(name => ({attachment:path.join(__dirname,name),name}));
+      if (files.some(file => !fs.existsSync(file.attachment))) throw Error("Upload loyal-tag-settings.jpeg and loyal-tag-profile.jpeg beside index.js first.");
+      const step1 = new EmbedBuilder().setColor(WHITE).setTitle(LOYAL_TUTORIAL_TITLE)
+        .setThumbnail(bunny.url("chuppy"))
+        .setDescription(`Want the <@&${LOYAL_TAG_ROLE_ID}> role? Rep our server tag!\n\n**1. Equip our tag**\nOpen your Discord profile settings, find **Server Tag**, select **.gg/chuppys**, then save your changes.\n-# Our tag is the bunny icon with uppy.`)
+        .setImage(`attachment://${LOYAL_TUTORIAL_IMAGES[0]}`);
+      const step2 = new EmbedBuilder().setColor(WHITE).setTitle("2. Check your profile")
+        .setDescription(`Make sure the bunny **uppy** tag appears next to your username.\n\nThe bot gives you <@&${LOYAL_TAG_ROLE_ID}> automatically when it detects the tag. Keep the tag equipped to keep the role.\n-# If it does not appear, check that you selected the Chuppys tag and contact staff if needed.`)
+        .setImage(`attachment://${LOYAL_TUTORIAL_IMAGES[1]}`);
+      return upsertBotMessage(channel, post => post.embeds.some(e=>e.title===LOYAL_TUTORIAL_TITLE), {embeds:[step1,step2],files,attachments:[],allowedMentions:NONE}, 10);
+    }
+    async function handleLoyalTutorial(message) {
+      if (!canBlacklist(message.member)) return message.reply({content:"Only Owner, Admin and Mod can post this tutorial.",allowedMentions:NONE});
+      try { await upsertLoyalTutorial(message.guild); return message.reply({content:`Loyal Chuppy tutorial updated in <#${LOYAL_TUTORIAL_CHANNEL_ID}>.`,allowedMentions:NONE}); }
+      catch (error) { console.error("[LOYAL TUTORIAL]",error);return message.reply({content:`Could not update tutorial: ${safeText(error.message,250)}`,allowedMentions:NONE}); }
+    }
+
+    // Serialize changes per member so rapid tag toggles cannot leave the wrong role.
+    function syncLoyalTagRole(userId) {
+      const previous = loyalRoleQueues.get(userId) || Promise.resolve();
+      const task = previous.catch(() => {}).then(async () => {
+        const guild = await client.guilds.fetch(GUILD_ID);
+        const member = await guild.members.fetch({user:userId,force:true});
+        const desired = loyalTagStates.get(userId);
+        if (typeof desired !== "boolean" || member.user.bot) return;
+        if (member.roles.cache.has(LOYAL_TAG_ROLE_ID) === desired) return;
+        const role = await guild.roles.fetch(LOYAL_TAG_ROLE_ID);
+        const me = await guild.members.fetchMe();
+        if (!role || !me.permissions.has(PermissionFlagsBits.ManageRoles) || !role.editable) {
+          throw Error("Check Manage Roles and move the bot role above Loyal Chuppy (" + LOYAL_TAG_ROLE_ID + ")");
+        }
+        // A newer tag event may have arrived while the member and role were fetched.
+        if (loyalTagStates.get(userId) !== desired) return;
+        if (desired) await member.roles.add(role, "Equipped the Chuppys server tag");
+        else await member.roles.remove(role, "Removed the Chuppys server tag");
+        console.log(`[LOYAL ROLE] ${desired ? "Added" : "Removed"} for ${userId}`);
+      }).catch(error => console.warn("[LOYAL ROLE]", userId, error.message));
+      loyalRoleQueues.set(userId, task);
+      void task.finally(() => { if (loyalRoleQueues.get(userId) === task) loyalRoleQueues.delete(userId); });
+      return task;
+    }
+    function loyalTagState(user) {
+      if (!user || !Object.hasOwn(user, "primary_guild")) return undefined;
+      const identity = user.primary_guild;
+      if (identity === null) return false;
+      if (!identity || !Object.hasOwn(identity, "identity_enabled")) return undefined;
+      return identity.identity_enabled === true && identity.identity_guild_id === GUILD_ID;
+    }
+    function cachedLoyalState(user) {
+      if (!user || user.primaryGuild === undefined) return undefined;
+      return user.primaryGuild?.identityEnabled === true && user.primaryGuild?.identityGuildId === GUILD_ID;
+    }
+    async function getLoyalTagChannel(guild) {
+      const channel = await guild.channels.fetch(LOYAL_TAG_CHANNEL_ID);
+      if (!channel || channel.guildId !== guild.id || ![ChannelType.GuildText, ChannelType.GuildAnnouncement].includes(channel.type)) {
+        throw Error("Loyal Chuppys channel 1580210950462640198 is not a valid text channel in this server");
+      }
+      return channel;
+    }
+    function makeLoyalTagEmbed(user) {
+      return new EmbedBuilder().setColor(WHITE)
+        .setAuthor({name:user.username, iconURL:user.displayAvatarURL({size:128})})
+        .setTitle("New Loyal Chuppy")
+        .setDescription(`Thank you <@${user.id}> for repping **${BRAND}** tag!`)
+        .setTimestamp();
+    }
+    async function sendLoyalTagAnnouncement(userId) {
+      const guild = await client.guilds.fetch(GUILD_ID);
+      const channel = await getLoyalTagChannel(guild);
+      const user = await client.users.fetch(userId);
+      await channel.send(announcementFooterPayload({embeds:[makeLoyalTagEmbed(user)],allowedMentions:{parse:[],repliedUser:false}}));
+    }
+    async function baselineLoyalTags() {
+      if (!GUILD_ID) return;
+      let after = "0";
+      // Paginated REST list: avoids polling each user individually.
+      while (true) {
+        const page = await client.rest.get(Routes.guildMembers(GUILD_ID), {query:new URLSearchParams({limit:"1000",after})});
+        if (!Array.isArray(page) || !page.length) break;
+        let highest = BigInt(after);
+        for (const member of page) {
+          const user=member.user;
+          if (!user?.id) continue;
+          const n=BigInt(user.id);if(n>highest)highest=n;
+          if (user.bot || loyalTagStates.has(user.id)) continue;
+          const state=loyalTagState(user);
+          if (state !== undefined) {
+            loyalTagStates.set(user.id,state);
+            // Silently reconcile existing members without sending old tag announcements.
+            if (!Array.isArray(member.roles) || member.roles.includes(LOYAL_TAG_ROLE_ID) !== state) {
+              await syncLoyalTagRole(user.id);
+            }
+          }
+          // An omitted field is not sufficient evidence to remove an existing role.
+          else if (!Object.hasOwn(user,"primary_guild")) loyalTagStates.set(user.id,false);
+        }
+        if (page.length<1000 || highest===BigInt(after)) break;
+        after=highest.toString();
+      }
+      console.log(`[LOYAL TAG] Baselined ${loyalTagStates.size} members.`);
+      try{await getLoyalTagChannel(await client.guilds.fetch(GUILD_ID));}catch(e){console.warn("[LOYAL TAG]",e.message);}
+    }
+    client.once(Events.ClientReady, () => {
+      void baselineLoyalTags().catch(e=>console.error("[LOYAL TAG BASELINE]",e.message));
+    });
+    // Read the raw member update as well, so explicit null/removal and older v14
+    // user structures are handled. Never treat a partial update as a removal.
+    client.on("raw", packet => {
+      if (!["GUILD_MEMBER_UPDATE","GUILD_MEMBER_ADD","GUILD_MEMBER_REMOVE"].includes(packet.t) || packet.d?.guild_id !== GUILD_ID) return;
+      const user=packet.d.user;
+      if (!user?.id || user.bot) return;
+      if (packet.t === "GUILD_MEMBER_REMOVE") {loyalTagStates.delete(user.id);return;}
+      const next=loyalTagState(user);
+      if (next === undefined) return;
+      const old=loyalTagStates.has(user.id)?loyalTagStates.get(user.id):cachedLoyalState(client.users.cache.get(user.id));
+      loyalTagStates.set(user.id,next);
+      const roles = packet.d.roles;
+      // Only touch the configured role. Role-only updates that already match need no write.
+      if (old !== next || (Array.isArray(roles) && roles.includes(LOYAL_TAG_ROLE_ID) !== next)) {
+        void syncLoyalTagRole(user.id);
+      }
+      if (packet.t !== "GUILD_MEMBER_UPDATE" || old !== false || next !== true) return;
+      void sendLoyalTagAnnouncement(user.id).catch(e=>{
+        console.error("[LOYAL TAG ANNOUNCEMENT]",e.message);
+        // Announcement failures must not overwrite the actual tag state used for roles.
+      });
+    });
+    // Staff preview. Does not change roles, tag states or ping a member.
+    client.on(Events.MessageCreate, message => {
+      if(message.guild?.id!==GUILD_ID || message.author.bot || message.content.trim().toLowerCase()!==",testloyal" || !isVerificationStaff(message.member))return;
+      void sendLoyalTagAnnouncement(message.author.id).catch(e=>{
+        console.error("[LOYAL TAG TEST]",e.message);
+        void message.channel.send({content:"Could not send Loyal Chuppy preview. Check the destination channel and bot permissions.",allowedMentions:{parse:[]}}).catch(()=>{});
+      });
+    });
+
+
+    // Hide comma-prefixed command messages globally, including module commands.
+    // Replies become ordinary channel messages so deleted command references cannot fail.
+    client.prependListener(Events.MessageCreate, message => {
+      if (!message.guild || message.author.bot || (GUILD_ID && message.guild.id !== GUILD_ID) ||
+          !/^,\S/.test(message.content.trim())) return;
+      message.reply = options => {
+        const payload = typeof options === "string" ? { content: options } : { ...options };
+        delete payload.reply;
+        payload.allowedMentions = { parse: [], ...payload.allowedMentions, repliedUser: false };
+        return message.channel.send(payload);
+      };
+      // Let all synchronous listeners inspect the original message first.
+      setImmediate(() => void deleteCommandMessage(message));
+    });
+
+    // ============================================================
+    // LOAD MODULES
+    // ============================================================
+
+    const timerModule = require("./timer");
+    const calculatorModule = require("./calculator");
+    const timerRuntime = timerModule.init(client);
+    const commissionModule = require("./commissions");
+    const commissionRuntime = commissionModule.init({client, isVerificationStaff, brand: BRAND, guildId: GUILD_ID});
+    const giveawayModule = require("./giveaway");
+    const giveawayRuntime = giveawayModule.init({client, isVerificationStaff, roleId: PING_ROLES.giveaway, emojiId: GIVEAWAY_EMOJI_ID, thumbnail: GIVEAWAY_THUMBNAIL_URL, brand: BRAND, guildId: GUILD_ID});
+
+    require("./vouch")(client);
+    // Keep the existing transaction module and its storage unchanged.
+    // Adapt only its message listeners so existing history and rewards are reused.
+    require("./transactions")(client);
+    const billFlow = require("./bill-flow")({ client, isVerificationStaff, ephemeral, whiteEmbed, NONE, GUILD_ID, sendPaymentEmbed, sendBillClientEmbed });
+    const ticketModule = require("./tickets");
+
+    if (
+      typeof ticketModule !== "function" ||
+      !ticketModule.command
+    ) {
+      throw new Error(
+        "tickets.js must export a setup function and command."
+      );
+    }
+
+    ticketModule(client);
+
+    console.log(
+      "[MODULES] Vouch, transactions and tickets loaded."
+    );
+
+    // ============================================================
+    // LOAD TIKTOK MODULE
+    // ============================================================
+
+    try {
+      const tiktokModule = require("./tiktok");
+
+      const setupTikTok =
+        typeof tiktokModule === "function"
+          ? tiktokModule
+          : tiktokModule.setupTikTok;
+
+      if (typeof setupTikTok !== "function") {
         throw new Error(
-          `The bot cannot manage role ${id}.`
+          "tiktok.js must export a setup function."
+        );
+      }
+
+      setupTikTok(client);
+
+      tiktokModuleLoaded = true;
+
+      console.log(
+        "[MODULES] TikTok live notification module loaded."
+      );
+
+    } catch (error) {
+      tiktokModuleLoaded = false;
+
+      console.error(
+        "[TIKTOK] Module failed to load:",
+        error
+      );
+
+      console.warn(
+        "[TIKTOK] Main bot will continue without TikTok notifications."
+      );
+    }
+
+    // ============================================================
+    // GENERAL HELPERS
+    // ============================================================
+
+    function safeText(value, max = 1900) {
+      return String(value ?? "")
+        .replace(/@/g, "＠")
+        .slice(0, max);
+    }
+
+    function ephemeral(content) {
+      return {
+        content,
+        flags: EPHEMERAL,
+        allowedMentions: NONE
+      };
+    }
+
+    function welcomeChannelLinks(description = "") {
+      const links = [
+        [RULES_CHANNEL_ID, "help"],
+        [ROLES_CHANNEL_ID, "chuppy"],
+        [VERIFY_CHANNEL_ID, "verify"]
+      ];
+      const ids = new Set(links.map(([id]) => id));
+      // Remove the previous standalone labelled or emoji-prefixed link rows.
+      // Preserve the original greeting, member mention and any unrelated text.
+      const oldRow = /^\s*(?:(?:<a?:\w+:\d+>|\*\*(?:rules|choose your roles|get verified):\*\*|(?:rules|choose your roles|get verified):)\s*)*<#(\d+)>\s*$/i;
+      const body = String(description).split(/\r?\n/).filter(line => {
+        const match = line.match(oldRow);
+        return !match || !ids.has(match[1]);
+      }).join("\n").trim();
+      const channelRows = links.map(([id, key]) => `${bunny.tag(key)} <#${id}>`).join("\n\n");
+      return [body, channelRows].filter(Boolean).join("\n\n");
+    }
+    function makeMemberWelcomeEmbed(memberId, guildName) {
+      return whiteEmbed("Welcome to .gg/chuppys", welcomeChannelLinks(
+        `Welcome <@${memberId}>!\n\nWe're happy to have you here. Follow these steps to get started and enjoy your stay!`
+      )).setThumbnail(CHUPPY_THUMBNAILS.welcome).setFooter({text:guildName});
+    }
+
+    function whiteEmbed(title, description) {
+      return applyConfirmedThumbnail(new EmbedBuilder()
+        .setColor(WHITE)
+        .setTitle(title)
+        .setDescription(description)
+        .setFooter({ text: BRAND }));
+    }
+
+    function canManageServer(member) {
+      return Boolean(
+        member?.permissions?.has(
+          PermissionFlagsBits.ManageGuild
+        )
+      );
+    }
+
+    function isTicketSupport(member) {
+      return Boolean(
+        member?.roles?.cache?.has(
+          TICKET_SUPPORT_ROLE_ID
+        )
+      );
+    }
+
+    function isVerificationStaff(member) {
+      if (!member?.guild) {
+        return false;
+      }
+
+      return Boolean(
+        member.id === member.guild.ownerId ||
+        member.permissions?.has(
+          PermissionFlagsBits.Administrator
+        ) ||
+        VERIFICATION_STAFF_ROLE_IDS.some(
+          id => member.roles.cache.has(id)
+        )
+      );
+    }
+
+    function lock(set, key) {
+      if (set.has(key)) {
+        return false;
+      }
+
+      set.add(key);
+      return true;
+    }
+
+    // ============================================================
+    // DUPLICATE EVENT PROTECTION
+    // ============================================================
+
+    function rememberEvent(set, id, duration = 300000) {
+      if (set.has(id)) {
+        return false;
+      }
+
+      set.add(id);
+
+      const timer = setTimeout(() => {
+        set.delete(id);
+      }, duration);
+
+      timer.unref?.();
+
+      return true;
+    }
+
+    // ============================================================
+    // PANEL UPDATE QUEUE
+    // ============================================================
+
+    async function queuePanelUpdate(key, task) {
+      const previous =
+        panelQueues.get(key) || Promise.resolve();
+
+      const current =
+        previous.catch(() => {}).then(task);
+
+      panelQueues.set(key, current);
+
+      try {
+        return await current;
+
+      } finally {
+        if (panelQueues.get(key) === current) {
+          panelQueues.delete(key);
+        }
+      }
+    }
+
+    // ============================================================
+    // SAFE COMMAND DELETION
+    // ============================================================
+
+    async function deleteCommandMessage(message) {
+      if (!message.deletable) {
+        return;
+      }
+
+      await message.delete().catch(error => {
+        if (error.code !== 10008) {
+          console.warn(
+            "[COMMAND DELETE]",
+            error.message
+          );
+        }
+      });
+    }
+
+    async function privateNotice(user, content) {
+      try {
+        await user.send({
+          content,
+          allowedMentions: NONE
+        });
+
+      } catch {
+        console.warn(
+          `[DM] Unable to notify ${user.id}`
         );
       }
     }
 
-    // Only modify roles belonging to the selected menu.
-    // Never replace the user's entire role list.
+    async function interactionError(interaction, error) {
+      console.error("[INTERACTION]", error);
 
-    for (const id of toRemove) {
-      await member.roles.remove(
-        id,
-        `Chuppys ${type} self-role selection`
+      if (!interaction.isRepliable()) {
+        return;
+      }
+
+      // Ignore already acknowledged or expired interactions.
+
+      if (
+        error?.code === 40060 ||
+        error?.code === 10062
+      ) {
+        return;
+      }
+
+      const content =
+        "Something went wrong while processing that interaction.";
+
+      try {
+        if (interaction.deferred) {
+          return await interaction.editReply({
+            content
+          });
+        }
+
+        if (interaction.replied) {
+          return await interaction.followUp(
+            ephemeral(content)
+          );
+        }
+
+        return await interaction.reply(
+          ephemeral(content)
+        );
+
+      } catch (replyError) {
+        console.error(
+          "[INTERACTION] Reply failed:",
+          replyError
+        );
+      }
+    }
+
+    // ============================================================
+    // BOT MESSAGE HELPERS
+    // ============================================================
+
+    async function findBotMessages(
+      channel,
+      predicate,
+      pages = 10
+    ) {
+      const results = [];
+      let before;
+
+      for (let i = 0; i < pages; i++) {
+        const batch = await channel.messages.fetch({
+          limit: 100,
+          cache: false,
+          ...(before ? { before } : {})
+        });
+
+        if (!batch.size) {
+          break;
+        }
+
+        for (const message of batch.values()) {
+          if (
+            message.author?.id === client.user.id &&
+            predicate(message)
+          ) {
+            results.push(message);
+          }
+        }
+
+        if (batch.size < 100) {
+          break;
+        }
+
+        const nextBefore = batch.last()?.id;
+
+        if (!nextBefore || nextBefore === before) {
+          break;
+        }
+
+        before = nextBefore;
+      }
+
+      results.sort(
+        (a, b) =>
+          a.createdTimestamp - b.createdTimestamp
+      );
+
+      return results;
+    }
+
+    // ============================================================
+    // DUPLICATE-SAFE EMBED UPDATER
+    // ============================================================
+
+    async function upsertBotMessage(
+      channel,
+      predicate,
+      payload,
+      pages = 10
+    ) {
+      if (!channel?.messages || !channel?.send) {
+        throw new Error(
+          "The message channel is unavailable."
+        );
+      }
+
+      return queuePanelUpdate(
+        channel.id,
+
+        async () => {
+          const matching =
+            await findBotMessages(
+              channel,
+              predicate,
+              pages
+            );
+
+          let result = null;
+          let updated = false;
+
+          // Keep an existing message whenever possible.
+
+          for (const existing of matching) {
+            try {
+              result = await existing.edit(panelFooterPayload(payload, true));
+              updated = true;
+              break;
+
+            } catch (error) {
+              if (error.code !== 10008) {
+                throw error;
+              }
+            }
+          }
+
+          // Only create a message if none exists.
+
+          if (!result) {
+            result = await channel.send(panelFooterPayload(payload));
+          }
+
+          // Delete other matching messages from this bot.
+
+          for (const duplicate of matching) {
+            if (duplicate.id === result.id) {
+              continue;
+            }
+
+            try {
+              await duplicate.delete();
+
+              console.log(
+                `[DUPLICATE CLEANUP] Removed ${duplicate.id}`
+              );
+
+            } catch (error) {
+              if (error.code !== 10008) {
+                console.error(
+                  "[DUPLICATE CLEANUP]",
+                  error
+                );
+              }
+            }
+          }
+
+          return {
+            message: result,
+            updated
+          };
+        }
       );
     }
 
-    for (const id of toAdd) {
-      await member.roles.add(
-        id,
-        `Chuppys ${type} self-role selection`
+    // Fast application embeds: independent queues and remembered message IDs.
+    const applicationMessageIds = new Map();
+    async function upsertApplicationMessage(channel, kind, predicate, payload) {
+      const key = `application:${channel.id}:${kind}`;
+      return queuePanelUpdate(key, async () => {
+        const start = Date.now();
+        const remembered = applicationMessageIds.get(key);
+        if (remembered) {
+          try {
+            const result = await channel.messages.edit(remembered, panelFooterPayload(payload, true));
+            console.log(`[APPLICATION] ${kind} updated in ${Date.now() - start}ms`);
+            return { message: result, updated: true };
+          } catch (error) {
+            if (Number(error.code) !== 10008) throw error;
+            applicationMessageIds.delete(key);
+          }
+        }
+        // On a cold cache, inspect only the most recent 100 messages.
+        const matching = await findBotMessages(channel, predicate, 1);
+        let result;
+        let updated = false;
+        for (const existing of matching) {
+          try {
+            result = await existing.edit(panelFooterPayload(payload, true));
+            updated = true;
+            break;
+          } catch (error) {
+            if (Number(error.code) !== 10008) throw error;
+          }
+        }
+        if (!result) result = await channel.send(panelFooterPayload(payload));
+        applicationMessageIds.set(key, result.id);
+        if (applicationMessageIds.size > 2000) {
+          applicationMessageIds.delete(applicationMessageIds.keys().next().value);
+        }
+        console.log(`[APPLICATION] ${kind} ${updated ? "updated" : "sent"} in ${Date.now() - start}ms`);
+        for (const duplicate of matching) {
+          if (duplicate.id === result.id) continue;
+          await duplicate.delete().catch(error => {
+            if (Number(error.code) !== 10008) console.warn("[APPLICATION CLEANUP]", error.message);
+          });
+        }
+        return { message: result, updated };
+      });
+    }
+
+    // ============================================================
+    // FAST ,VERIFY EMBED
+    // ============================================================
+
+    function makeVerificationWelcomeEmbed() {
+      return whiteEmbed(
+        VERIFICATION_WELCOME_TITLE,
+        "Welcome to **.gg/chuppys**!\n\n" +
+        "**1.** Tell us who invited you.\n" +
+        "**2.** Send a clear screenshot of your invite.\n" +
+        `**3.** Select your roles in <#${ROLES_CHANNEL_ID}>.\n` +
+        `**4.** When finished, ping <@&${TICKET_SUPPORT_ROLE_ID}>.\n\n` +
+        "-# Complete all steps before pinging staff."
+      ).setFooter(null);
+    }
+
+    async function handleWelcomeCommand(message) {
+      const channelId = message.channel.id;
+
+      if (!lock(locks.welcome, channelId)) {
+        return;
+      }
+
+      try {
+        const payload = {
+          content: "",
+          embeds: [
+            makeVerificationWelcomeEmbed()
+          ],
+          components: [],
+          allowedMentions: NONE
+        };
+
+        const sent = await message.channel.send(payload);
+        welcomeMessageIds.set(channelId, sent.id);
+        console.log(`[VERIFY] Sent welcome embed in ${channelId}`);
+
+      } catch (error) {
+        console.error(
+          "[WELCOME COMMAND ERROR]",
+          error
+        );
+
+        await message.reply({
+          content:
+            "I couldn't send the welcome embed. " +
+            "Check my Send Messages and Embed Links permissions.",
+
+          allowedMentions: NONE
+        }).catch(console.error);
+
+      } finally {
+        locks.welcome.delete(channelId);
+      }
+    }
+
+    // ============================================================
+    // BLACKLIST LOOKUP
+    // ============================================================
+
+    // Use only the configured role for new blacklists; recognize legacy duplicates on members.
+    function isBlacklistRole(role) {
+      return role.id === BLACKLIST_ROLE_ID || role.name.trim().toLowerCase() === BLACKLIST_ROLE_NAME.toLowerCase();
+    }
+
+    async function findBlacklistRole(guild) {
+      return guild.roles.fetch(BLACKLIST_ROLE_ID);
+    }
+
+    async function ensureBlacklistRole(guild) {
+      const role = await findBlacklistRole(guild);
+      if (!role || role.managed || role.id === guild.id) {
+        throw new Error("Configured Blacklisted role is missing or invalid. No role was created.");
+      }
+      return role;
+    }
+
+    async function isBlacklisted(member) {
+      return Boolean(member?.guild && member.roles.cache.some(isBlacklistRole));
+    }
+
+    function canBlacklist(member) {
+      if (!member?.guild) {
+        return false;
+      }
+
+      return Boolean(
+        member.id === member.guild.ownerId ||
+        [
+          OWNER_ROLE_ID,
+          ADMIN_ROLE_ID,
+          MOD_ROLE_ID
+        ].some(
+          id => member.roles.cache.has(id)
+        )
       );
     }
 
-    // One private response only.
+    function canModerateTarget(actor, target) {
+      return Boolean(
+        actor &&
+        target &&
+        actor.id !== target.id &&
+        target.id !== target.guild.ownerId &&
+        (
+          actor.id === actor.guild.ownerId ||
+          actor.roles.highest.position >
+            target.roles.highest.position
+        )
+      );
+    }
 
-    await interaction.editReply({
-      content: config.success,
-      allowedMentions: NONE
-    });
+    // ============================================================
+    // BLACKLIST EMBEDS
+    // ============================================================
 
-  } catch (error) {
-    console.error(
-      `[SELF ROLES] ${type}:`,
-      error
-    );
+    function makeBlacklistEmbed(target, moderator, reason) {
+      return whiteEmbed(
+        "Member Blacklisted",
 
-    await interaction.editReply(
-      "Your roles could not be fully updated. " +
-      "Please try again or contact staff."
-    ).catch(console.error);
+        `**Member:** <@${target.id}>\n` +
+        `**User ID:** \`${target.id}\`\n\n` +
 
-  } finally {
-    locks.roleSelect.delete(key);
-  }
-}
+        "**Reason for Blacklist**\n" +
+        `${safeText(reason, 1000)}\n\n` +
 
-// ============================================================
-// BOOSTER PERKS EMBED
-// ============================================================
+        `**Blacklisted By:** <@${moderator.id}>\n\n` +
 
-function makeBoosterPerksEmbed() {
-  return whiteEmbed(
-    BOOSTER_PERKS_TITLE,
-    BOOSTER_PERKS_TEXT
-  );
-}
+        "The member has received the Blacklisted role."
+      )
+        .setThumbnail(
+          target.user.displayAvatarURL()
+        )
+        .setTimestamp();
+    }
 
-async function handleBoosterPerksCommand(message) {
-  if (!canManageServer(message.member)) {
-    return message.reply({
-      content:
-        "You need Manage Server permission.",
+    function makeBlacklistDMEmbed(guild, reason) {
+      return whiteEmbed(
+        "You Have Been Blacklisted",
 
-      allowedMentions: NONE
-    });
-  }
+        `You have been blacklisted from **${safeText(guild.name)}**.\n\n` +
 
-  const key = BOOSTER_PERKS_CHANNEL_ID;
+        "**Reason**\n" +
+        `${safeText(reason, 1000)}\n\n` +
 
-  if (!lock(locks.boosterPerks, key)) {
-    return;
-  }
+        "Your normal server access has been restricted.\n\n" +
 
-  try {
-    const channel = await message.guild.channels.fetch(BOOSTER_PERKS_CHANNEL_ID);
+        "**Want to Appeal?**\n" +
+        "Use the server's unblacklist appeal panel " +
+        "to request a review.\n\n" +
 
-    const result =
-      await upsertBotMessage(
+        "An appeal does not guarantee removal."
+      )
+        .setTimestamp();
+    }
+
+    function makeUnblacklistPanelEmbed() {
+      return whiteEmbed(
+        UNBLACKLIST_PANEL_TITLE,
+
+        "Have you been blacklisted from **.gg/chuppys**?\n\n" +
+
+        "If you believe your blacklist should be reconsidered, " +
+        "you can request an appeal.\n\n" +
+
+        "**How to Appeal**\n\n" +
+
+        "1. Click **Request Unblacklist Ticket**.\n\n" +
+        "2. Explain why you were blacklisted.\n\n" +
+        "3. Explain why the blacklist should be removed.\n\n" +
+        "4. Provide relevant screenshots or proof.\n\n" +
+        "5. Wait for staff to review your appeal.\n\n" +
+
+        "**Important**\n" +
+        "Submitting an appeal does not guarantee approval. " +
+        "Do not spam duplicate appeals."
+      );
+    }
+
+    function makeUnblacklistPanelButtons() {
+      return [
+        new ActionRowBuilder().addComponents(
+          new ButtonBuilder()
+            .setCustomId(UNBLACKLIST_BUTTON_ID)
+            .setLabel("Request Unblacklist Ticket")
+            .setStyle(ButtonStyle.Secondary)
+        )
+      ];
+    }
+
+    // ============================================================
+    // UNBLACKLIST PANEL
+    // ============================================================
+
+    async function postUnblacklistPanel(channel) {
+      return upsertBotMessage(
         channel,
 
-        msg =>
-          msg.embeds.some(
+        message =>
+          message.embeds.some(
             embed =>
-              normalizePanelTitle(embed.title) ===
-              normalizePanelTitle(BOOSTER_PERKS_TITLE)
+              embed.title === UNBLACKLIST_PANEL_TITLE
+          ) ||
+          message.components.some(
+            row =>
+              row.components.some(
+                component =>
+                  component.customId === UNBLACKLIST_BUTTON_ID
+              )
           ),
 
         {
           content: "",
           embeds: [
-            makeBoosterPerksEmbed()
+            makeUnblacklistPanelEmbed()
           ],
-          components: [],
+          components: makeUnblacklistPanelButtons(),
+          allowedMentions: NONE
+        },
+
+        10
+      );
+    }
+
+    async function handleUnblacklistPanelCommand(message) {
+      if (!canBlacklist(message.member)) {
+        return message.reply(
+          "Only Owner, Admin and Mod can post this panel."
+        );
+      }
+
+      if (!lock(locks.appeal, message.channel.id)) {
+        return;
+      }
+
+      try {
+        await postUnblacklistPanel(message.channel);
+
+        await deleteCommandMessage(message);
+
+      } finally {
+        locks.appeal.delete(message.channel.id);
+      }
+    }
+
+    // ============================================================
+    // BLACKLIST COMMAND
+    // ============================================================
+
+    async function handleBlacklistCommand(
+      message,
+      targetId,
+      reason
+    ) {
+      if (!canBlacklist(message.member)) {
+        return message.reply(
+          "Only Owner, Admin and Mod can blacklist members."
+        );
+      }
+
+      const clean =
+        String(reason || "").trim();
+
+      if (!clean) {
+        return message.reply(
+          "A blacklist reason is required."
+        );
+      }
+
+      if (clean.length > 1000) {
+        return message.reply(
+          "The reason must be 1000 characters or fewer."
+        );
+      }
+
+      const key =
+        `${message.guild.id}:${targetId}`;
+
+      if (!lock(locks.blacklist, key)) {
+        return message.reply(
+          "A blacklist action is already processing."
+        );
+      }
+
+      try {
+        const guild = message.guild;
+
+        const actor = await guild.members.fetch({
+          user: message.author.id,
+          force: true
+        });
+
+        const target = await guild.members.fetch({
+          user: targetId,
+          force: true
+        }).catch(() => null);
+
+        if (!target) {
+          return message.reply(
+            "I couldn't find that member."
+          );
+        }
+
+        if (target.user.bot) {
+          return message.reply(
+            "You cannot blacklist bots."
+          );
+        }
+
+        if (!canModerateTarget(actor, target)) {
+          return message.reply(
+            "You cannot blacklist yourself, the owner, " +
+            "or someone with an equal or higher role."
+          );
+        }
+
+        const bot =
+          await guild.members.fetchMe();
+
+        if (!bot.permissions.has(
+          PermissionFlagsBits.ManageRoles
+        )) {
+          return message.reply(
+            "The bot needs Manage Roles permission."
+          );
+        }
+
+        if (
+          target.roles.highest.position >=
+          bot.roles.highest.position
+        ) {
+          return message.reply(
+            "Move the bot role above the target member's roles."
+          );
+        }
+
+        const blacklisted = await ensureBlacklistRole(guild).catch(error => { console.error("[BLACKLIST ROLE]", error); return null; });
+        if (!blacklisted) return message.reply("Configured Blacklisted role 1574205064841662594 is unavailable. No role was created.");
+
+        if (
+          blacklisted.managed ||
+          blacklisted.position >=
+            bot.roles.highest.position
+        ) {
+          return message.reply(
+            "Move the Blacklisted role below the bot role."
+          );
+        }
+
+        if (
+          target.roles.cache.some(isBlacklistRole)
+        ) {
+          return message.reply(
+            "That member is already blacklisted."
+          );
+        }
+
+        const unremovable =
+          target.roles.cache.filter(
+            role =>
+              role.id !== guild.id &&
+              role.id !== blacklisted.id &&
+              (
+                role.managed ||
+                role.position >=
+                  bot.roles.highest.position
+              )
+          );
+
+        if (unremovable.size) {
+          return message.reply(
+            "Some member roles cannot be removed. " +
+            "Check the bot's role hierarchy."
+          );
+        }
+
+        // Save roles before changing Discord permissions; fail closed if storage fails.
+        const backup = blacklistBackupPath(guild.id, target.id);
+        fs.mkdirSync(path.dirname(backup), { recursive: true });
+        const temp = `${backup}.${process.pid}.tmp`;
+        fs.writeFileSync(temp, JSON.stringify({
+          guildId: guild.id, userId: target.id,
+          roles: target.roles.cache.filter(role => role.id !== guild.id && role.id !== blacklisted.id && !role.managed).map(role => role.id),
+          savedAt: new Date().toISOString(), moderatorId: actor.id
+        }, null, 2), { mode: 0o600 });
+        fs.renameSync(temp, backup);
+
+        await target.roles.set(
+          [blacklisted.id],
+          `Blacklisted by ${actor.user.tag}: ${clean.slice(0, 400)}`
+        );
+
+        let logged = false;
+        let dmed = false;
+
+        try {
+          const channel =
+            await guild.channels.fetch(
+              BLACKLIST_LOG_CHANNEL_ID
+            );
+
+          await channel.send({
+            embeds: [
+              makeBlacklistEmbed(
+                target,
+                actor,
+                clean
+              )
+            ],
+            allowedMentions: NONE
+          });
+
+          logged = true;
+
+        } catch (error) {
+          console.error(
+            "[BLACKLIST] Log:",
+            error
+          );
+        }
+
+        try {
+          await target.user.send({
+            embeds: [
+              makeBlacklistDMEmbed(guild, clean)
+            ],
+            allowedMentions: NONE
+          });
+
+          dmed = true;
+
+        } catch (error) {
+          console.error(
+            "[BLACKLIST] DM:",
+            error.message
+          );
+        }
+
+        await message.reply({
+          embeds: [
+            whiteEmbed(
+              "Blacklist Applied",
+
+              `**Member:** <@${target.id}>\n\n` +
+              `**Reason:** ${safeText(clean, 1000)}\n\n` +
+              "**Roles:** Replaced with Blacklisted role.\n" +
+              `**Log:** ${logged ? "Sent" : "Failed"}\n` +
+              `**DM:** ${dmed ? "Sent" : "Failed"}`
+            ).setTimestamp()
+          ],
+
+          allowedMentions: NONE
+        });
+
+      } finally {
+        locks.blacklist.delete(key);
+      }
+    }
+
+    // Persistent blacklist role backups. Set BLACKLIST_DATA_DIR to the mounted disk on Render.
+    function blacklistBackupPath(guildId, userId) {
+      return path.join(process.env.BLACKLIST_DATA_DIR || process.env.DATA_DIR || __dirname,
+        "blacklist-role-backups", guildId, `${userId}.json`);
+    }
+
+    async function handleUnblacklistCommand(message, targetId) {
+      const reply = content => message.reply({ content, allowedMentions: NONE });
+      const guild = message.guild;
+      const key = `${guild.id}:${targetId}`;
+      if (!canBlacklist(message.member)) return reply("Only Owner, Admin and Mod can unblacklist members.");
+      if (!lock(locks.blacklist, key)) return reply("A blacklist action is already processing.");
+      try {
+        const actor = await guild.members.fetch({ user: message.author.id, force: true });
+        const target = await guild.members.fetch({ user: targetId, force: true }).catch(() => null);
+        if (!target || target.user.bot || !canBlacklist(actor) || !canModerateTarget(actor, target)) {
+          return reply("Cannot unblacklist this member. Check staff permissions and role hierarchy.");
+        }
+        const blacklistRoles = target.roles.cache.filter(isBlacklistRole);
+        if (!blacklistRoles.size) return reply("That member is not blacklisted.");
+        const bot = await guild.members.fetchMe();
+        const verified = await guild.roles.fetch(CHUPPYS_ROLE_ID).catch(() => null);
+        if (!verified || verified.managed || !verified.editable) return reply("The verified Chuppy role is missing or above the bot role.");
+        if (!bot.permissions.has(PermissionFlagsBits.ManageRoles) || !target.manageable || blacklistRoles.some(role => !role.editable)) {
+          return reply("The bot needs Manage Roles and must be above the member and all Blacklisted roles.");
+        }
+        if (actor.id !== guild.ownerId && actor.roles.highest.comparePositionTo(verified) <= 0) return reply("Your role must be above the verified Chuppy role.");
+        // Do not restore historical staff or other saved roles; grant verified Chuppy access only.
+        const nonChuppyRoles = target.roles.cache.filter(role => role.id !== guild.id && ((NON_CHUPPY_ROLE_ID && role.id === NON_CHUPPY_ROLE_ID) || ["nonchuppy", "nonchuppys"].includes(role.name.normalize("NFKC").toLowerCase().replace(/[^a-z0-9]/g, ""))));
+        if (nonChuppyRoles.some(role => !role.editable)) return reply("Move the Non Chuppy role below the bot role.");
+        const removed = new Set([...blacklistRoles.keys(), ...nonChuppyRoles.keys()]);
+        const finalRoles = [...target.roles.cache.keys()].filter(id => id !== guild.id && !removed.has(id));
+        if (!finalRoles.includes(verified.id)) finalRoles.push(verified.id);
+        await target.roles.set(finalRoles, `Unblacklisted by ${actor.user.tag}`);
+        const confirmed = await guild.members.fetch({ user: targetId, force: true });
+        if (confirmed.roles.cache.some(isBlacklistRole) || !confirmed.roles.cache.has(verified.id) || [...nonChuppyRoles.keys()].some(id => confirmed.roles.cache.has(id))) return reply("Role change could not be confirmed. Check permissions or other moderation bots.");
+        const description = `**Member:** <@${target.id}>\n**User ID:** \`${target.id}\`\n\n**Unblacklisted By:** <@${actor.id}>\n\nThe member has had their Blacklisted role removed and their Verified Chuppy role restored.`;
+        const embed = whiteEmbed("Member Unblacklisted", description).setThumbnail(target.user.displayAvatarURL()).setTimestamp();
+        let logged = true;
+        try { const channel = await guild.channels.fetch(BLACKLIST_LOG_CHANNEL_ID); await channel.send({ embeds: [embed], allowedMentions: NONE }); }
+        catch (error) { logged = false; console.error("[UNBLACKLIST LOG]", error); }
+        await privateNotice(target.user, `You have been unblacklisted from ${guild.name} and given the verified Chuppy role.`);
+        return message.reply({ embeds: [EmbedBuilder.from(embed).setTitle("Blacklist Removed").setDescription(description + `\n\n**Log:** ${logged ? "Sent" : "Failed"}`)], allowedMentions: NONE });
+      } finally { locks.blacklist.delete(key); }
+    }
+
+    // Refresh the existing main server rules without reposting or rewriting the rules.
+    function isMainRulesEmbed(embed) {
+      return String(embed?.title || "").replace(/<a?:[A-Za-z0-9_]+:\d+>/g, "").trim().toLowerCase() === ".gg/chuppys rules";
+    }
+
+    function isChuppysFooterName(name) {
+      return /^(?:chuppys(?:-ticket|-vouch)?-footer|chuppys-vouch-brand|portfolio-footer)(?:[-_ ]\d+)?\.png$/i.test(String(name || ""));
+    }
+    function isRulesFooterImage(url) {
+      if (!url) return false;
+      if (PANEL_FOOTER_URL && url === PANEL_FOOTER_URL) return true;
+      if (String(url).startsWith("attachment://")) return isChuppysFooterName(String(url).slice(13));
+      try { return isChuppysFooterName(decodeURIComponent(new URL(url).pathname).split("/").pop()); }
+      catch { return false; }
+    }
+
+    async function handleMainRulesRefresh(message, raw) {
+      const notice = async content => {
+        const sent = await message.reply({ content, allowedMentions: NONE });
+        const timer = setTimeout(() => void sent.delete().catch(() => {}), 15000);
+        timer.unref?.();
+      };
+      if (GUILD_ID && message.guild.id !== GUILD_ID) return;
+      if (!canBlacklist(message.member)) return notice("Only Owner, Admin and Mod can refresh the server rules.");
+      if (message.channel.id !== RULES_CHANNEL_ID) return notice(`Run this command in <#${RULES_CHANNEL_ID}>.`);
+      const parsed = raw.match(/^,(?:rules|refreshrules)(?:\s+(\d{17,20}))?$/i);
+      if (!parsed) return notice("Usage: `,rules` or `,rules MESSAGE_ID`");
+      const channel = message.channel;
+      return queuePanelUpdate(channel.id, async () => {
+        let candidates;
+        if (parsed[1]) {
+          const target = await channel.messages.fetch({ message: parsed[1], force: true, cache: false }).catch(() => null);
+          candidates = target && target.author?.id === client.user.id && target.embeds.some(isMainRulesEmbed) ? [target] : [];
+        } else {
+          candidates = await findBotMessages(channel, m => m.embeds.some(isMainRulesEmbed), 50);
+        }
+        if (!candidates.length) return notice("I could not find my original .gg/chuppys rules embed. Copy its message ID and run `,rules MESSAGE_ID`. I will not create a duplicate or edit someone else's message.");
+        if (candidates.length !== 1) return notice("I found multiple rules messages. Copy the original message ID and run `,rules MESSAGE_ID` to choose the correct one.");
+        const target = candidates[0];
+        const matches = target.embeds.map((embed, index) => isMainRulesEmbed(embed) ? index : -1).filter(index => index !== -1);
+        if (matches.length !== 1) return notice("This message contains more than one matching rules embed. No changes were made.");
+        const index = matches[0];
+        const original = target.embeds[index];
+        const embed = restyleLegacyEmbed(original);
+        const local = fs.existsSync(PANEL_FOOTER_PATH);
+        if (!local && !/^https:\/\//i.test(PANEL_FOOTER_URL)) return notice("Upload chuppys-footer.png beside index.js and redeploy, then run ,rules again. No changes were made.");
+        // A classic embed has one image slot: don't destroy an unrelated rules image.
+        const image = original.image?.url;
+        if (image && !isRulesFooterImage(image) && !/discord(?:app)?\.(?:com|net)\/emojis\//i.test(image)) {
+          return notice("The rules embed already has a different image. I left it unchanged rather than replace its content.");
+        }
+        if (embed.data.footer?.text === BRAND) embed.setFooter(null);
+        embed.setImage(local ? `attachment://${PANEL_FOOTER_NAME}` : PANEL_FOOTER_URL);
+        const embeds = target.embeds.map((e, i) => i === index ? embed : EmbedBuilder.from(e));
+        // Keep all unrelated attachments; replace only the old shared footer.
+        const attachments = [...target.attachments.values()].filter(a => !isChuppysFooterName(a.name)).map(a => ({ id: a.id }));
+        await target.edit({
+          embeds, attachments,
+          ...(local ? { files: [{ attachment: PANEL_FOOTER_PATH, name: PANEL_FOOTER_NAME }] } : {}),
+          allowedMentions: NONE
+        });
+        return notice("Server rules refreshed. The original message and all rules were preserved.");
+      });
+    }
+
+    async function handleSellerRules(message) {
+      if (!canBlacklist(message.member)) return message.reply({ content: "Only Owner, Admin and Mod can post seller rules.", allowedMentions: NONE });
+      const embed = whiteEmbed("seller rules", [
+        "**1. Seller limits**",
+        "Do not exceed your assigned selling limit. Check your remaining limit before accepting or completing orders. If you are unsure, ask an admin or owner first.",
+        "**2. Strike policy**",
+        "Every instance of exceeding your limit results in one strike. Three strikes result in demotion.",
+        "**3. Tickets & customer service**",
+        "Attend tickets to the best of your abilities. Respond promptly, stay respectful, and follow through on orders. If you cannot help, notify another staff member so the ticket is not left unattended.",
+        "**4. Ask for help**",
+        "Help is always available. If you are unsure about an order, payment, limit, or procedure, ask staff before proceeding.",
+        "**5. Communication**",
+        "Keep open communication with admins and other staff. Report delays, issues, mistakes, and availability changes so admins can keep the owners informed.",
+        "**6. Accountability**",
+        "Be honest about transactions and any issues. Follow staff instructions and treat customers and fellow staff respectfully.",
+        "-# Thank you for helping keep .gg/chuppys organized and reliable."
+      ].join("\n\n"));
+      await upsertBotMessage(message.channel, m => m.embeds.some(e => e.title === "seller rules"), { embeds: [embed], allowedMentions: NONE }, 5);
+      await deleteCommandMessage(message);
+    }
+
+    // ============================================================
+    // SELF ROLE EMBEDS
+    // ============================================================
+
+    function makeRoleEmbed(type) {
+      const config =
+        ROLE_MENU_CONFIG[type];
+
+      if (!config) {
+        throw new Error(
+          `Unknown role panel: ${type}`
+        );
+      }
+
+      return whiteEmbed(
+        config.title,
+
+        config.roles
+          .map(id => `<@&${id}>`)
+          .join("\n\n") +
+
+        `\n\n${config.instruction}`
+      );
+    }
+
+    // ============================================================
+    // SELF ROLE DROPDOWNS
+    // ============================================================
+    //
+    // Dropdown options use text labels without decorative emojis.
+    //
+    // Pings: multiple selections
+    // Age: one selection
+    // Pronouns: multiple selections
+    // Time zone: one selection
+    //
+    // ============================================================
+
+    function makeRoleDropdown(type) {
+      const config =
+        ROLE_MENU_CONFIG[type];
+
+      if (!config) {
+        throw new Error(
+          `Unknown role dropdown: ${type}`
+        );
+      }
+
+      const options =
+        config.options.map(
+          ([label, value]) => ({
+            label,
+            value
+          })
+        );
+
+      const menu =
+        new StringSelectMenuBuilder()
+          .setCustomId(config.customId)
+          .setPlaceholder(config.placeholder)
+          .setMinValues(0)
+          .setMaxValues(
+            config.maxValues || options.length
+          )
+          .addOptions(options);
+
+      return new ActionRowBuilder()
+        .addComponents(menu);
+    }
+
+    // ============================================================
+    // IDENTIFY OLD AND NEW ROLE PANELS
+    // ============================================================
+
+    function normalizePanelTitle(value) {
+      return String(value || "")
+        .toLowerCase()
+        .replace(/[^a-z0-9]/g, "");
+    }
+
+    function isRolePanelMessage(message, type) {
+      if (
+        message.author?.id !== client.user.id
+      ) {
+        return false;
+      }
+
+      const config =
+        ROLE_MENU_CONFIG[type];
+
+      if (!config) {
+        return false;
+      }
+
+      const components =
+        message.components.flatMap(
+          row => row.components || []
+        );
+
+      // Exact dropdown ID.
+
+      if (
+        components.some(
+          component =>
+            component.customId === config.customId
+        )
+      ) {
+        return true;
+      }
+
+      // Identify older panels by their dropdown role values.
+
+      if (
+        components.some(component => {
+          const options = component.options || [];
+
+          return (
+            options.length > 0 &&
+            options.every(
+              option =>
+                config.roles.includes(option.value)
+            )
+          );
+        })
+      ) {
+        return true;
+      }
+
+      // Identify old styled titles.
+
+      const titles = {
+        pings: [
+          "pings",
+          "pingroles",
+          "selfroles"
+        ],
+
+        age: [
+          "age",
+          "ageroles"
+        ],
+
+        pronouns: [
+          "pronouns",
+          "pronounroles"
+        ],
+
+        zone: [
+          "zone",
+          "timezone",
+          "timezones",
+          "timezoneroles"
+        ]
+      };
+
+      return message.embeds.some(embed => {
+        const title =
+          normalizePanelTitle(embed.title);
+
+        const description =
+          embed.description || "";
+
+        const matchingRoles =
+          config.roles.filter(
+            id =>
+              description.includes(`<@&${id}>`)
+          );
+
+        return (
+          titles[type].includes(title) &&
+          matchingRoles.length > 0
+        );
+      });
+    }
+
+    // ============================================================
+    // DUPLICATE-SAFE ROLE PANEL
+    // ============================================================
+
+    async function postRolePanel(guild, type) {
+      const channel =
+        await guild.channels.fetch(
+          ROLES_CHANNEL_ID
+        );
+
+      if (!channel?.messages || !channel.send) {
+        throw new Error(
+          "The roles channel is unavailable."
+        );
+      }
+
+      return upsertBotMessage(
+        channel,
+
+        message =>
+          isRolePanelMessage(message, type),
+
+        {
+          content: "",
+
+          embeds: [
+            makeRoleEmbed(type)
+          ],
+
+          components: [
+            makeRoleDropdown(type)
+          ],
+
           allowedMentions: NONE
         },
 
         Infinity
       );
-
-    console.log(
-      `[BOOSTER PERKS] ${
-        result.updated ? "Updated" : "Posted"
-      } in ${channel.id}`
-    );
-
-    await deleteCommandMessage(message);
-
-  } finally {
-    locks.boosterPerks.delete(key);
-  }
-}
-
-// ============================================================
-// VERIFICATION PANEL
-// ============================================================
-
-function makeVerificationEmbed() {
-  return whiteEmbed(
-    "Verify to Access .gg/chuppys",
-    "Welcome! Complete these steps to gain access.\n\n" +
-    `**1.** Select your roles in <#${ROLES_CHANNEL_ID}>.\n` +
-    "**2.** Create a verification ticket.\n" +
-    "**3.** Answer the questions and wait for staff approval.\n\n" +
-    "-# Verification is manual. Do not open duplicate tickets or share private account information."
-  );
-}
-
-function makeVerificationButton() {
-  return new ActionRowBuilder().addComponents(
-    new ButtonBuilder()
-      .setCustomId(VERIFY_TICKET_BUTTON_ID)
-      .setLabel("Create Verification Ticket")
-      .setStyle(ButtonStyle.Secondary)
-  );
-}
-
-async function sendOrUpdateVerificationMessage() {
-  try {
-    const channel =
-      await client.channels.fetch(
-        VERIFY_CHANNEL_ID
-      );
-
-    if (!channel?.messages) {
-      throw new Error(
-        "Verification channel unavailable."
-      );
     }
 
-    await upsertBotMessage(
-      channel,
-
-      message =>
-        message.embeds.some(
-          embed =>
-            embed.title ===
-            "Verify to Access .gg/chuppys"
-        ) ||
-        message.components.some(
-          row =>
-            row.components.some(
-              component =>
-                [
-                  VERIFY_BUTTON_ID,
-                  VERIFY_TICKET_BUTTON_ID,
-                  VERIFY_SECURE_TICKET_BUTTON_ID
-                ].includes(component.customId)
-            )
-        ),
-
-      {
-        content: "",
-        embeds: [
-          makeVerificationEmbed()
-        ],
-        components: [
-          makeVerificationButton()
-        ],
-        allowedMentions: NONE
-      },
-
-      10
-    );
-
-    console.log(
-      "[VERIFY] Verification panel updated."
-    );
-
-  } catch (error) {
-    console.error(
-      "[VERIFY] Panel:",
-      error
-    );
-  }
-}
-
-// ============================================================
-// OFFICIAL VERIFICATION TICKET CHECK
-// ============================================================
-
-async function isOfficialVerificationTicket(channel) {
-  if (
-    !channel?.guild ||
-    channel.type !== ChannelType.GuildText
-  ) {
-    return false;
-  }
-
-  if (
-    !/^(?:closed-)?verification-\d+$/i.test(
-      channel.name
-    )
-  ) {
-    return false;
-  }
-
-  if (!channel.parentId) {
-    return false;
-  }
-
-  const parent =
-    await channel.guild.channels.fetch(
-      channel.parentId
-    ).catch(() => null);
-
-  if (
-    !parent ||
-    parent.type !== ChannelType.GuildCategory
-  ) {
-    return false;
-  }
-
-  if (VERIFICATION_TICKET_CATEGORY_ID) {
-    return (
-      parent.id ===
-      VERIFICATION_TICKET_CATEGORY_ID
-    );
-  }
-
-  const normalized =
-    parent.name
-      .toLowerCase()
-      .replace(/[^a-z0-9]/g, "");
-
-  const approvedNames = new Set([
-    "chuppysverification",
-    "verificationtickets",
-    "verificationticket",
-    "verification",
-    "verifytickets",
-    "verify"
-  ]);
-
-  return approvedNames.has(normalized);
-}
-
-// ============================================================
-// VERIFICATION TICKET OPENER
-// ============================================================
-
-async function verificationTicketOwnerId(channel) {
-  if (!(await isOfficialVerificationTicket(channel))) {
-    return null;
-  }
-
-  const numberMatch =
-    channel.name.match(
-      /verification-(\d+)$/i
-    );
-
-  if (!numberMatch) {
-    return null;
-  }
-
-  const expectedNumber =
-    Number(numberMatch[1]);
-
-  let before;
-
-  for (let page = 0; page < 10; page++) {
-    const messages =
-      await channel.messages.fetch({
-        limit: 100,
-        ...(before ? { before } : {})
-      });
-
-    if (!messages.size) {
-      break;
-    }
-
-    for (const message of messages.values()) {
-      if (message.author.id !== client.user.id) {
-        continue;
-      }
-
-      const hasControls =
-        message.components.some(
-          row =>
-            row.components.some(
-              component =>
-                [
-                  "chuppys_ticket_claim",
-                  "chuppys_ticket_close"
-                ].includes(component.customId) ||
-                String(
-                  component.customId || ""
-                ).startsWith("chuppys_ticket:")
-            )
-        );
-
-      if (!hasControls) {
-        continue;
-      }
-
-      for (const embed of message.embeds) {
-        const title =
-          String(embed.title || "");
-
-        if (!/verification\s+ticket/i.test(title)) {
-          continue;
-        }
-
-        const titleNumber =
-          title.match(/#\s*0*(\d+)/);
-
-        if (
-          !titleNumber ||
-          Number(titleNumber[1]) !== expectedNumber
-        ) {
-          continue;
-        }
-
-        const description =
-          String(embed.description || "");
-
-        const ownerMatch =
-          description.match(
-            /welcome\s*<@!?(\d{17,20})>/i
-          );
-
-        if (ownerMatch) {
-          return ownerMatch[1];
-        }
-      }
-    }
-
-    if (messages.size < 100) {
-      break;
-    }
-
-    before = messages.last().id;
-  }
-
-  return null;
-}
-
-// ============================================================
-// HIDE VERIFICATION COMMAND
-// ============================================================
-
-async function hideVerificationCommand(message) {
-  const bot =
-    await message.guild.members.fetchMe();
-
-  const permissions =
-    message.channel.permissionsFor(bot);
-
-  if (!permissions?.has(
-    PermissionFlagsBits.ManageMessages
-  )) {
-    await privateNotice(
-      message.author,
-      "Verification was not processed because " +
-      "the bot needs Manage Messages permission."
-    );
-
-    return false;
-  }
-
-  try {
-    await message.delete();
-    return true;
-
-  } catch (error) {
-    console.error(
-      "[VERIFY] Could not delete command:",
-      error
-    );
-
-    await privateNotice(
-      message.author,
-      "Verification was not processed because " +
-      "the command could not be hidden."
-    );
-
-    return false;
-  }
-}
-
-// ============================================================
-// MANUAL VERIFICATION
-// ============================================================
-
-async function approveVerification(message, targetId) {
-  if (!isVerificationStaff(message.member)) {
-    return;
-  }
-
-  const official =
-    await isOfficialVerificationTicket(
-      message.channel
-    );
-
-  if (!official) {
-    await privateNotice(
-      message.author,
-      "Verification approval only works " +
-      "inside an official verification ticket."
-    );
-
-    return;
-  }
-
-  const ticketOwnerId =
-    await verificationTicketOwnerId(
-      message.channel
-    );
-
-  if (!ticketOwnerId) {
-    await privateNotice(
-      message.author,
-      "I couldn't verify the owner of this ticket. " +
-      "Make sure the original ticket message still exists."
-    );
-
-    return;
-  }
-
-  if (ticketOwnerId !== targetId) {
-    await privateNotice(
-      message.author,
-      "You can only verify the member " +
-      "who opened this verification ticket."
-    );
-
-    return;
-  }
-
-  const key =
-    `${message.guild.id}:${targetId}`;
-
-  if (!lock(locks.verifyApprove, key)) {
-    return;
-  }
-
-  try {
-    const guild = message.guild;
-
-    const member =
-      await guild.members.fetch({
-        user: targetId,
-        force: true
-      }).catch(() => null);
-
-    if (!member) {
-      await privateNotice(
-        message.author,
-        "That member is no longer in the server."
-      );
-
-      return;
-    }
-
-    if (member.user.bot) {
-      return;
-    }
-
-    if (await isBlacklisted(member)) {
-      await privateNotice(
-        message.author,
-        "This member is blacklisted and cannot be verified."
-      );
-
-      return;
-    }
-
-    const nonChuppyRole = await findNonChuppyRole(guild);
-    const alreadyVerified = member.roles.cache.has(CHUPPYS_ROLE_ID);
-
-    if (alreadyVerified && !member.roles.cache.has(nonChuppyRole.id)) {
-      await privateNotice(message.author, "This member is already verified.");
-      return;
-    }
-
-    const bot =
-      await guild.members.fetchMe();
-
-    const verifiedRole =
-      guild.roles.cache.get(CHUPPYS_ROLE_ID) ||
-      await guild.roles.fetch(
-        CHUPPYS_ROLE_ID
-      ).catch(() => null);
-
-    if (!verifiedRole) {
-      await privateNotice(
-        message.author,
-        "The verified role could not be found."
-      );
-
-      return;
-    }
-
-    if (
-      !bot.permissions.has(
-        PermissionFlagsBits.ManageRoles
-      ) ||
-      !member.manageable ||
-      !nonChuppyRole.editable ||
-      !verifiedRole.editable
-    ) {
-      await privateNotice(
-        message.author,
-        "The bot needs Manage Roles permission " +
-        "and must be above the verified role."
-      );
-
-      return;
-    }
-
-    const verificationReason =
-      `Manually verified by ${message.author.tag} in ticket ${message.channel.id}`;
-
-    if (!alreadyVerified) {
-      await member.roles.add(CHUPPYS_ROLE_ID, verificationReason);
-    }
-    if (member.roles.cache.has(nonChuppyRole.id)) {
-      await member.roles.remove(nonChuppyRole.id, verificationReason);
-    }
-
-    const rulesUrl =
-      `https://discord.com/channels/` +
-      `${guild.id}/${RULES_CHANNEL_ID}`;
-
-    const embed = whiteEmbed(
-      "Verification Approved",
-
-      `**Member:** <@${member.id}>\n\n` +
-
-      `**Approved by:** <@${message.author.id}>\n\n` +
-
-      "Your verification has been approved!\n\n" +
-
-      "You now have access to **.gg/chuppys**.\n\n" +
-
-      "**SERVER RULES**\n" +
-      `Please review <#${RULES_CHANNEL_ID}>.\n\n` +
-
-      `[Click Here to Read the Rules](${rulesUrl})\n\n` +
-
-      "**SERVER ROLES**\n" +
-      `Please select your roles in <#${ROLES_CHANNEL_ID}>.\n\n` +
-
-      "Thank you for verifying! Welcome to Chuppy's!"
-    ).setTimestamp();
-
-    await message.channel.send({
-      content: `<@${member.id}>`,
-      embeds: [embed],
-
-      allowedMentions: {
-        parse: [],
-        users: [member.id]
-      }
-    });
-
-    console.log(
-      `[VERIFY] ${member.id} approved by ${message.author.id}`
-    );
-
-  } catch (error) {
-    console.error(
-      "[VERIFY] Approval failed:",
-      error
-    );
-
-    await privateNotice(
-      message.author,
-      "Verification failed. Check the bot's permissions."
-    );
-
-  } finally {
-    locks.verifyApprove.delete(key);
-  }
-}
-
-// ============================================================
-// SLASH COMMAND REGISTRATION
-// ============================================================
-
-async function registerQuestionCommand() {
-  if (!TOKEN || !GUILD_ID || !client.user) {
-    return;
-  }
-
-  const rest = new REST({
-    version: "10"
-  }).setToken(TOKEN);
-
-  const route =
-    Routes.applicationGuildCommands(
-      client.user.id,
-      GUILD_ID
-    );
-
-  try {
-    const existing =
-      await rest.get(route);
-
-    const commands = [
-      QUESTION_COMMAND,
-      SELLER_COMMAND,
-      REQUEST_COMMAND,
-      HELP_COMMAND,
-      CHUPPY_COMMAND,
-      ticketModule.command,
-      timerModule.command,
-      calculatorModule.command,
-      giveawayModule.command,
-      ...commissionModule.commands
-    ];
-
-    for (const definition of commands) {
-      const body =
-        definition.toJSON();
-
-      const found =
-        existing.find(
-          command =>
-            command.name === body.name
-        );
-
-      if (found) {
-        await rest.patch(
-          Routes.applicationGuildCommand(
-            client.user.id,
-            GUILD_ID,
-            found.id
-          ),
-          { body }
-        );
-
-      } else {
-        await rest.post(
-          route,
-          { body }
-        );
-      }
-
-      console.log(
-        `[COMMANDS] Registered /${body.name}`
-      );
-    }
-
-  } catch (error) {
-    console.error(
-      "[COMMANDS] Registration failed:",
-      error
-    );
-  }
-}
-
-// ============================================================
-// QUESTION PERMISSIONS
-// ============================================================
-
-function canReplyToQuestion(interaction) {
-  if (!interaction.inGuild()) {
-    return false;
-  }
-
-  const permissions =
-    interaction.memberPermissions;
-
-  if (
-    permissions?.has(
-      PermissionsBitField.Flags.Administrator
-    ) ||
-    permissions?.has(
-      PermissionsBitField.Flags.ManageGuild
-    ) ||
-    permissions?.has(
-      PermissionsBitField.Flags.ManageMessages
-    )
-  ) {
-    return true;
-  }
-
-  const roles =
-    interaction.member?.roles;
-
-  return Boolean(
-    roles?.cache?.has?.(
-      TICKET_SUPPORT_ROLE_ID
-    ) ||
-    (
-      Array.isArray(roles) &&
-      roles.includes(
-        TICKET_SUPPORT_ROLE_ID
-      )
-    )
-  );
-}
-
-// ============================================================
-// CLIENT PANEL
-// ============================================================
-
-function makeClientEmbed() {
-  return new EmbedBuilder()
-    .setColor(WHITE)
-    .setDescription(
-      "Thank you for shopping at **.gg/chuppys**!\n\n" +
-
-      "Please click the button below for the client role " +
-      "to be able to successfully submit a vouch."
-    )
-    .setFooter({
-      text: BRAND
-    });
-}
-
-async function sendBillClientEmbed(channel, nonce) {
-  return channel.send(panelFooterPayload({ embeds: [makeClientEmbed()], components: [makeClientButton()], allowedMentions: NONE, nonce, enforceNonce: true }));
-}
-
-function makeClientButton() {
-  return new ActionRowBuilder().addComponents(
-    new ButtonBuilder()
-      .setCustomId(CLIENT_BUTTON_ID)
-      .setLabel("client")
-      .setStyle(ButtonStyle.Secondary)
-  );
-}
-
-// ============================================================
-// VOUCH FORWARD HELPERS
-// ============================================================
-
-function isForward(message) {
-  const type =
-    message.reference?.type ??
-    message.messageReference?.type ??
-    -1;
-
-  return Number(type) === 1;
-}
-
-function getSnapshot(message) {
-  return (
-    message.messageSnapshots?.first?.() ||
-    [
-      ...(message.messageSnapshots?.values?.() || [])
-    ][0] ||
-    null
-  );
-}
-
-function getVouchData(message) {
-  return getSnapshot(message) || message;
-}
-
-function getEmbeds(message) {
-  const data = getVouchData(message);
-
-  return [
-    ...(data.embeds || [])
-  ];
-}
-
-function getAttachments(message) {
-  const data = getVouchData(message);
-
-  return [
-    ...(data.attachments?.values?.() || [])
-  ];
-}
-
-function getOriginalReference(message) {
-  const reference =
-    message.reference ||
-    message.messageReference;
-
-  if (!isForward(message)) {
-    return null;
-  }
-
-  const messageId =
-    reference?.messageId ||
-    reference?.message_id;
-
-  const channelId =
-    reference?.channelId ||
-    reference?.channel_id;
-
-  if (messageId && channelId) {
-    return `${channelId}:${messageId}`;
-  }
-
-  return null;
-}
-
-function getMoveOrigin(message) {
-  for (const embed of getEmbeds(message)) {
-    const footer =
-      embed.footer?.text || "";
-
-    const match = footer.match(
-      /CHUPPYS_VOUCH_ORIGIN:(\d{17,20}):(\d{17,20})/
-    );
-
-    if (match) {
-      return `${match[1]}:${match[2]}`;
-    }
-  }
-
-  return null;
-}
-
-function normalizedVouchText(value) {
-  return String(value || "")
-    .replace(
-      /CHUPPYS_VOUCH_ORIGIN:\d{17,20}:\d{17,20}/g,
-      ""
-    )
-    .replace(/\s+/g, " ")
-    .trim()
-    .toLowerCase();
-}
-
-function vouchFingerprint(message) {
-  const data =
-    getVouchData(message);
-
-  const embeds =
-    getEmbeds(message).map(embed => ({
-      title:
-        normalizedVouchText(embed.title),
-
-      description:
-        normalizedVouchText(embed.description),
-
-      fields:
-        (embed.fields || []).map(field => ({
-          name:
-            normalizedVouchText(field.name),
-
-          value:
-            normalizedVouchText(field.value)
-        })),
-
-      image:
-        embed.image?.url || ""
-    }));
-
-  const attachments =
-    getAttachments(message)
-      .map(
-        attachment =>
-          attachment.url ||
-          attachment.name ||
-          ""
-      )
-      .sort();
-
-  const content =
-    normalizedVouchText(data.content);
-
-  if (
-    !content &&
-    !embeds.length &&
-    !attachments.length
-  ) {
-    return null;
-  }
-
-  return createHash("sha256")
-    .update(JSON.stringify({
-      content,
-      embeds,
-      attachments
-    }))
-    .digest("hex");
-}
-
-function originalVouchKey(message) {
-  const movedOrigin =
-    getMoveOrigin(message);
-
-  if (movedOrigin) {
-    return movedOrigin;
-  }
-
-  const originalReference =
-    getOriginalReference(message);
-
-  if (originalReference) {
-    return originalReference;
-  }
-
-  if (isForward(message)) {
-    const fingerprint =
-      vouchFingerprint(message);
-
-    if (fingerprint) {
-      return `forward:${fingerprint}`;
-    }
-  }
-
-  return `${message.channel.id}:${message.id}`;
-}
-
-// ============================================================
-// VOUCH TYPE DETECTION
-// ============================================================
-
-function detectVouchType(message) {
-  const embeds =
-    getEmbeds(message);
-
-  for (const embed of embeds) {
-    const description =
-      embed.description || "";
-
-    const typeMatch =
-      description.match(
-        /\*\*vouch type:\*\*\s*([^\n]+)/i
-      );
-
-    if (typeMatch) {
-      const type =
-        typeMatch[1]
-          .replace(/<a?:\w+:\d+>/g, "")
-          .trim()
-          .toLowerCase();
-
-      if (/middleman|middle man/.test(type)) return "middleman";
-      if (/converter/.test(type)) {
-        return "converter";
-      }
-
-      if (/invite/.test(type)) {
-        return "invite";
-      }
-
-      if (/giveaway/.test(type)) {
-        return "giveaway";
-      }
-
-      if (/market|purchase|cash out/.test(type)) {
-        return "market";
-      }
-    }
-  }
-
-  const data =
-    getVouchData(message);
-
-  const text = [
-    data.content || "",
-
-    ...embeds.map(
-      embed =>
-        `${embed.title || ""}\n` +
-        `${embed.description || ""}`
-    )
-  ].join("\n").toLowerCase();
-
-  if (!/\bvouch(?:es|ed|ing)?\b/.test(text)) {
-    return null;
-  }
-
-  const types = [];
-  if (/middleman vouch|middle man vouch/.test(text)) types.push("middleman");
-
-  if (/converter|conversion fee/.test(text)) {
-    types.push("converter");
-  }
-
-  if (/invite challenge|invite vouch/.test(text)) {
-    types.push("invite");
-  }
-
-  if (/giveaway vouch|giveaway reward/.test(text)) {
-    types.push("giveaway");
-  }
-
-  if (
-    /market vouch|market purchase|market cash out/.test(text)
-  ) {
-    types.push("market");
-  }
-
-  return types.length === 1
-    ? types[0]
-    : null;
-}
-
-function looksLikeVouch(message) {
-  if (message.system) {
-    return false;
-  }
-
-  if (getMoveOrigin(message)) {
-    return true;
-  }
-
-  const embeds =
-    getEmbeds(message);
-
-  if (
-    embeds.some(embed =>
-      /^new vouch$/i.test(
-        (embed.title || "").trim()
-      )
-    )
-  ) {
-    return true;
-  }
-
-  if (detectVouchType(message)) {
-    return true;
-  }
-
-  const data =
-    getVouchData(message);
-
-  const text = [
-    data.content || "",
-
-    ...embeds.map(
-      embed =>
-        `${embed.title || ""}\n` +
-        `${embed.description || ""}`
-    )
-  ].join("\n");
-
-  return /\bvouch\b/i.test(text);
-}
-
-function vouchDestination(type, message) {
-  if (type === "middleman") return MIDDLEMAN_VOUCH_CHANNEL_ID;
-  if (type === "converter") {
-    return CONVERTER_VOUCH_CHANNEL_ID;
-  }
-
-  if (type === "giveaway") {
-    return GIVEAWAY_VOUCH_CHANNEL_ID;
-  }
-
-  if (type === "invite") {
-    return INVITE_VOUCH_CHANNEL_ID;
-  }
-
-  if (type === "market") {
-    const description =
-      getEmbeds(message)
-        .map(
-          embed => embed.description || ""
-        )
-        .join("\n");
-
-    const sellerId =
-      description.match(
-        /\*\*seller:\*\*\s*<@!?(\d{17,20})>/i
-      )?.[1];
-
-    if (PERSONAL_SELLER_IDS.includes(sellerId)) {
-      return PERSONAL_VOUCH_CHANNEL_ID;
-    }
-
-    if (sellerId) {
-      return VOUCH_CHANNEL_ID;
-    }
-  }
-
-  return null;
-}
-
-function buildMovedVouch(message) {
-  const data =
-    getVouchData(message);
-
-  const embeds =
-    getEmbeds(message);
-
-  const origin =
-    getMoveOrigin(message) ||
-    getOriginalReference(message) ||
-    `${message.channel.id}:${message.id}`;
-
-  const movedEmbeds =
-    embeds.slice(0, 10).map(original => {
-      const json =
-        typeof original.toJSON === "function"
-          ? original.toJSON()
-          : { ...original };
-
-      const previousFooter =
-        (json.footer?.text || "").replace(/<a?:[A-Za-z0-9_]+:\d+>/g, "").trim();
-
-      return restyleLegacyEmbed(json)
-        .setThumbnail(bunny.url("vouch"))
-        .setFooter({
-          text:
-            `${previousFooter ? previousFooter + " • " : ""}` +
-            `${VOUCH_ORIGIN_MARKER}:${origin}`
+    // ============================================================
+    // ROLE PANEL COMMAND
+    // ============================================================
+
+    async function handleRolePanelCommand(message, type) {
+      if (!canManageServer(message.member)) {
+        return message.reply({
+          content:
+            "You need Manage Server permission.",
+
+          allowedMentions: NONE
         });
-    });
+      }
 
-  if (!movedEmbeds.length) {
-    movedEmbeds.push(
-      new EmbedBuilder()
-        .setColor(WHITE)
-        .setTitle("NEW VOUCH")
-        .setThumbnail(bunny.url("vouch"))
-        .setDescription(
-          safeText(
-            data.content || "Vouch",
-            3500
-          )
-        )
-        .setFooter({
-          text:
-            `${VOUCH_ORIGIN_MARKER}:${origin}`
-        })
-        .setTimestamp()
-    );
-  }
+      const key =
+        `${message.guild.id}:${type}`;
 
-  const attachmentUrls =
-    getAttachments(message)
-      .map(attachment => attachment.url)
-      .filter(Boolean);
+      if (!lock(locks.role, key)) {
+        return;
+      }
 
-  return {
-    content: "",
-    embeds: movedEmbeds,
-    attachmentUrls,
-    origin
-  };
-}
-
-// ============================================================
-// VOUCH REACTION CLEANUP
-// ============================================================
-
-// Use the Chuppys bunny reaction on vouches.
-async function reactToVouch(message) {
-  if (!looksLikeVouch(message)) return;
-  try {
-    await message.react(bunny.id("vouch"));
-  } catch (error) {
-    console.error(`[VOUCH REACTION] ${message.id}:`, error.message);
-  }
-}
-
-// Staff can replace the bot's legacy reactions with the Chuppys bunny.
-const heartCleanupLocks = new Set();
-async function clearBotWhiteHearts(message) {
-  const guild = message.guild;
-  const reply = content => message.reply({ content, allowedMentions: NONE });
-  if (GUILD_ID && guild.id !== GUILD_ID) return;
-  if (!canBlacklist(message.member)) return reply("Only Owner, Admin and Mod can clear bot reactions.");
-  if (heartCleanupLocks.has(guild.id)) return reply("White-heart cleanup is already running.");
-  heartCleanupLocks.add(guild.id);
-  let removed = 0, restored = 0, scanned = 0, failed = 0;
-  try {
-    await reply("Replacing this bot's legacy vouch reactions with the Chuppys bunny.");
-    for (const id of new Set(VOUCH_SOURCE_CHANNEL_IDS)) {
       try {
-        const channel = await guild.channels.fetch(id);
-        if (!channel?.messages?.fetch) { failed++; continue; }
-        let before;
-        while (true) {
-          const batch = await channel.messages.fetch({ limit: 100, cache: false, ...(before ? { before } : {}) });
-          if (!batch.size) break;
-          for (const post of batch.values()) {
-            scanned++;
-            if (!looksLikeVouch(post)) continue;
-            if (!post.reactions.cache.some(r => r.me && r.emoji.id === bunny.id("vouch"))) {
-              try { await post.react(bunny.id("vouch")); restored++; }
-              catch (error) { failed++; console.warn("[VOUCH REACTION REFRESH]", post.id, error.message); continue; }
-            }
-            for (const reaction of post.reactions.cache.values()) {
-              if (!reaction.me || !looksLikeVouch(post) || reaction.emoji.id === bunny.id("vouch") || !(OLD_VOUCH_REACTION_IDS.has(reaction.emoji.id) || /mocha|bear/i.test(reaction.emoji.name || "") || (!reaction.emoji.id && reaction.emoji.name === String.fromCodePoint(0x1f90d)))) continue;
-              try {
-                await reaction.users.remove(client.user.id);
-                removed++;
-              }
-              catch (error) { failed++; console.warn("[HEART CLEANUP]", post.id, error.message); }
-            }
-          }
-          const next = batch.last()?.id;
-          if (batch.size < 100 || !next || next === before) break;
-          before = next;
-        }
-      } catch (error) { failed++; console.warn("[HEART CLEANUP]", id, error.message); }
-    }
-    await reply(`Vouch reaction refresh finished. Bunny reactions added: ${restored}. Old bot reactions removed: ${removed}. Messages checked: ${scanned}. Errors: ${failed}. Member reactions were left untouched.`);
-  } finally { heartCleanupLocks.delete(guild.id); }
-}
-
-// ============================================================
-// VOUCH ROUTING
-// ============================================================
-
-async function routeVouch(message) {
-  if (!AUTO_ROUTE_VOUCHES || !message.guild) {
-    return false;
-  }
-
-  if (
-    !VOUCH_SOURCE_CHANNEL_IDS.includes(
-      message.channel.id
-    )
-  ) {
-    return false;
-  }
-
-  if (!looksLikeVouch(message)) {
-    return false;
-  }
-
-  if (getMoveOrigin(message)) {
-    return false;
-  }
-
-  const type =
-    detectVouchType(message);
-
-  if (!type) {
-    return false;
-  }
-
-  const destinationId =
-    vouchDestination(type, message);
-
-  if (
-    !destinationId ||
-    destinationId === message.channel.id
-  ) {
-    return false;
-  }
-
-  if (routedMessages.has(message.id)) {
-    return false;
-  }
-
-  if (!lock(locks.vouchRoute, message.id)) {
-    return false;
-  }
-
-  try {
-    const destination =
-      await message.guild.channels.fetch(
-        destinationId
-      );
-
-    if (!destination?.send) {
-      throw new Error(
-        "Destination channel unavailable."
-      );
-    }
-
-    const bot =
-      await message.guild.members.fetchMe();
-
-    const sourcePermissions =
-      message.channel.permissionsFor(bot);
-
-    const destinationPermissions =
-      destination.permissionsFor(bot);
-
-    const canDelete =
-      message.author.id === client.user.id ||
-      sourcePermissions?.has(
-        PermissionFlagsBits.ManageMessages
-      );
-
-    if (!canDelete) {
-      console.warn(
-        "[VOUCH ROUTER] Missing Manage Messages."
-      );
-
-      return false;
-    }
-
-    if (
-      !destinationPermissions?.has([
-        PermissionFlagsBits.ViewChannel,
-        PermissionFlagsBits.SendMessages,
-        PermissionFlagsBits.EmbedLinks
-      ])
-    ) {
-      return false;
-    }
-
-    const payload =
-      buildMovedVouch(message);
-
-    if (
-      getAttachments(message).length !==
-      payload.attachmentUrls.length
-    ) {
-      return false;
-    }
-
-    const files =
-      payload.attachmentUrls.map(
-        (url, index) => ({
-          attachment: url,
-          name: `vouch-proof-${index + 1}`
-        })
-      );
-
-    if (
-      files.length &&
-      !destinationPermissions.has(
-        PermissionFlagsBits.AttachFiles
-      )
-    ) {
-      return false;
-    }
-
-    const recent =
-      await destination.messages.fetch({
-        limit: 100
-      });
-
-    const existingCopy =
-      recent.find(
-        candidate =>
-          getMoveOrigin(candidate) === payload.origin
-      );
-
-    if (existingCopy) {
-      await message.delete();
-
-      rememberEvent(
-        routedMessages,
-        message.id
-      );
-
-      scheduleVouchCounterUpdate();
-
-      return true;
-    }
-
-    const copied =
-      await destination.send({
-        content: payload.content,
-        embeds: payload.embeds,
-        files,
-        allowedMentions: NONE
-      });
-
-    try {
-      await message.delete();
-
-    } catch (error) {
-      console.error(
-        "[VOUCH ROUTER] Source deletion failed:",
-        error
-      );
-
-      rememberEvent(
-        routedMessages,
-        message.id
-      );
-
-      scheduleVouchCounterUpdate();
-
-      return true;
-    }
-
-    rememberEvent(
-      routedMessages,
-      message.id
-    );
-
-    console.log(
-      `[VOUCH ROUTER] ${type}: ` +
-      `${message.channel.id} -> ${destinationId}`
-    );
-
-    console.log(
-      `[VOUCH ROUTER] New message: ${copied.id}`
-    );
-
-    scheduleVouchCounterUpdate();
-
-    return true;
-
-  } catch (error) {
-    console.error(
-      "[VOUCH ROUTER] Failed:",
-      error
-    );
-
-    return false;
-
-  } finally {
-    locks.vouchRoute.delete(message.id);
-  }
-}
-
-// ============================================================
-// VOUCH RECORDS
-// ============================================================
-
-function makeVouchRecord(message) {
-  if (!looksLikeVouch(message)) {
-    return null;
-  }
-
-  const key =
-    originalVouchKey(message);
-
-  if (!key) {
-    return null;
-  }
-
-  return {
-    key,
-
-    fingerprint:
-      vouchFingerprint(message),
-
-    channelId:
-      message.channel.id,
-
-    forwarded:
-      isForward(message),
-
-    converterId: getEmbeds(message).map(embed => embed.description || "")
-      .join("\n").match(/^\*\*converter:\*\*\s*<@!?(\d{17,20})>/im)?.[1] || null,
-
-    created:
-      message.createdTimestamp
-  };
-}
-
-async function fetchChannelVouches(channelId) {
-  const channel =
-    await client.channels.fetch(channelId);
-
-  if (
-    !channel?.messages ||
-    !channel.isTextBased()
-  ) {
-    throw new Error(
-      `Vouch source channel ${channelId} unavailable.`
-    );
-  }
-
-  const results = [];
-  let before;
-
-  while (true) {
-    const messages =
-      await channel.messages.fetch({
-        limit: 100,
-        ...(before ? { before } : {})
-      });
-
-    if (!messages.size) {
-      break;
-    }
-
-    for (const message of messages.values()) {
-      if (message.system) {
-        continue;
-      }
-
-      const marketChannel = [
-        PERSONAL_VOUCH_CHANNEL_ID,
-        VOUCH_CHANNEL_ID
-      ].includes(channelId);
-
-      let record =
-        makeVouchRecord(message);
-
-      if (!record && marketChannel) {
-        if (
-          message.author?.bot ||
-          !(
-            message.content?.trim() ||
-            message.embeds?.length ||
-            message.attachments?.size
-          )
-        ) {
-          continue;
-        }
-
-        record = {
-          key:
-            `${channelId}:${message.id}`,
-
-          fingerprint:
-            vouchFingerprint(message),
-
-          channelId,
-
-          forwarded:
-            isForward(message),
-
-          created:
-            message.createdTimestamp
-        };
-      }
-
-      if (record) {
-        results.push(record);
-      }
-    }
-
-    if (messages.size < 100) {
-      break;
-    }
-
-    before = messages.last().id;
-  }
-
-  console.log(
-    `[VOUCH SCAN] ${channelId}: ${results.length} candidates`
-  );
-
-  return results;
-}
-
-function uniqueVouchRecords(records) {
-  const byKey = new Map();
-
-  const sorted =
-    [...records].sort(
-      (a, b) => a.created - b.created
-    );
-
-  for (const record of sorted) {
-    if (!byKey.has(record.key)) {
-      byKey.set(record.key, record);
-    }
-  }
-
-  const values =
-    [...byKey.values()];
-
-  const seenForwardFingerprints =
-    new Set();
-
-  return values.filter(record => {
-    if (
-      record.key.startsWith("forward:") &&
-      record.fingerprint
-    ) {
-      if (
-        seenForwardFingerprints.has(
-          record.fingerprint
-        )
-      ) {
-        return false;
-      }
-
-      seenForwardFingerprints.add(
-        record.fingerprint
-      );
-    }
-
-    return true;
-  });
-}
-
-function uniqueVouches(records) {
-  return uniqueVouchRecords(records).length;
-}
-
-// ============================================================
-// COUNTER CHANNEL CREATION
-// ============================================================
-
-async function findOrCreateCountChannel(
-  guild,
-  configuredId,
-  prefix
-) {
-  if (configuredId) {
-    const existing =
-      await guild.channels.fetch(
-        configuredId
-      ).catch(() => null);
-
-    if (existing) {
-      return existing;
-    }
-  }
-
-  await guild.channels.fetch();
-
-  const found =
-    guild.channels.cache.find(
-      channel =>
-        channel.parentId === COUNT_CATEGORY_ID &&
-        channel.name?.startsWith(prefix)
-    );
-
-  if (found) {
-    return found;
-  }
-
-  const original =
-    await guild.channels.fetch(
-      CHUPPY_COUNT_CHANNEL_ID
-    );
-
-  if (!original) {
-    throw new Error(
-      "Original Chuppy counter unavailable."
-    );
-  }
-
-  const category =
-    await guild.channels.fetch(
-      COUNT_CATEGORY_ID
-    );
-
-  if (
-    !category ||
-    category.type !== ChannelType.GuildCategory
-  ) {
-    throw new Error(
-      "Counter category unavailable."
-    );
-  }
-
-  const type =
-    original.type === ChannelType.GuildVoice
-      ? ChannelType.GuildVoice
-      : ChannelType.GuildText;
-
-  const permission =
-    type === ChannelType.GuildVoice
-      ? PermissionFlagsBits.Connect
-      : PermissionFlagsBits.SendMessages;
-
-  const created =
-    await guild.channels.create({
-      name: `${prefix}0`,
-      type,
-      parent: COUNT_CATEGORY_ID,
-
-      permissionOverwrites: [
-        {
-          id: guild.id,
-          deny: [permission]
-        }
-      ],
-
-      reason:
-        "Chuppys automatic vouch counter"
-    });
-
-  console.log(
-    `[VOUCH COUNTER] Created ${created.id}`
-  );
-
-  return created;
-}
-
-// ============================================================
-// COUNTER RENAMING
-// ============================================================
-
-async function renameCounterChannel(channel, name) {
-  if (
-    !channel ||
-    typeof channel.setName !== "function"
-  ) {
-    throw new Error(
-      "Counter channel unavailable."
-    );
-  }
-
-  if (channel.name !== name) {
-    await channel.setName(
-      name,
-      "Chuppys automatic vouch recount"
-    );
-  }
-}
-
-// ============================================================
-// COUNTER ORDER
-// ============================================================
-
-async function orderVouchCounters(
-  guild,
-  personal,
-  invite,
-  giveaway,
-  converter,
-  server
-) {
-  const counters = [
-    personal,
-    invite,
-    giveaway,
-    converter,
-    server
-  ];
-
-  for (const channel of [
-    invite,
-    giveaway,
-    converter
-  ]) {
-    if (
-      channel.parentId !== COUNT_CATEGORY_ID
-    ) {
-      await channel.setParent(
-        COUNT_CATEGORY_ID,
-        {
-          lockPermissions: false
-        }
-      );
-    }
-  }
-
-  const refreshed =
-    await Promise.all(
-      counters.map(
-        channel =>
-          guild.channels.fetch(channel.id)
-      )
-    );
-
-  if (
-    !refreshed.every(
-      channel =>
-        channel.parentId === COUNT_CATEGORY_ID
-    )
-  ) {
-    console.warn(
-      "[VOUCH COUNTER] Original counter locations preserved."
-    );
-
-    return;
-  }
-
-  const alreadyOrdered =
-    refreshed.every(
-      (channel, index) =>
-        index === 0 ||
-        refreshed[index - 1].position <
-          channel.position
-    );
-
-  if (alreadyOrdered) {
-    return;
-  }
-
-  const base =
-    refreshed[0].position;
-
-  await guild.channels.setPositions(
-    refreshed.map(
-      (channel, index) => ({
-        channel: channel.id,
-        position: base + index
-      })
-    )
-  );
-}
-
-// ============================================================
-// RECOUNT VOUCHES
-// ============================================================
-
-async function recountAllVouches() {
-  if (vouchCounterUpdateRunning) {
-    vouchCounterRecountRequested = true;
-    return;
-  }
-
-  vouchCounterUpdateRunning = true;
-
-  try {
-    const guild =
-      client.guilds.cache.get(GUILD_ID) ||
-      await client.guilds.fetch(GUILD_ID);
-
-    const [
-      personalMessages,
-      marketMessages,
-      inviteMessages,
-      giveawayMessages,
-      converterMessages,
-      middlemanMessages
-    ] = await Promise.all([
-      fetchChannelVouches(
-        PERSONAL_VOUCH_CHANNEL_ID
-      ),
-
-      fetchChannelVouches(
-        VOUCH_CHANNEL_ID
-      ),
-
-      fetchChannelVouches(
-        INVITE_VOUCH_CHANNEL_ID
-      ),
-
-      fetchChannelVouches(
-        GIVEAWAY_VOUCH_CHANNEL_ID
-      ),
-
-      fetchChannelVouches(
-        CONVERTER_VOUCH_CHANNEL_ID
-      ),
-      fetchChannelVouches(MIDDLEMAN_VOUCH_CHANNEL_ID)
-    ]);
-
-    const personalCount =
-      uniqueVouches(personalMessages);
-
-    const marketCount =
-      uniqueVouches(marketMessages);
-
-    const inviteCount =
-      uniqueVouches(inviteMessages);
-
-    const giveawayCount =
-      uniqueVouches(giveawayMessages);
-
-    const converterCount =
-      uniqueVouches(converterMessages);
-
-    const chuppyTotal =
-      uniqueVouches([
-        ...personalMessages,
-        ...inviteMessages,
-        ...giveawayMessages,
-        ...converterMessages.filter(record => record.converterId !== NAT_CONVERTER_ID),
-        ...middlemanMessages
-      ]);
-
-    const serverTotal =
-      uniqueVouches([
-        ...personalMessages,
-        ...marketMessages,
-        ...inviteMessages,
-        ...giveawayMessages,
-        ...converterMessages,
-        ...middlemanMessages
-      ]);
-
-    const personalCounter =
-      await guild.channels.fetch(
-        CHUPPY_COUNT_CHANNEL_ID
-      );
-
-    const serverCounter =
-      await guild.channels.fetch(
-        SERVER_COUNT_CHANNEL_ID
-      );
-
-    if (!personalCounter || !serverCounter) {
-      throw new Error(
-        "Original counter channels missing."
-      );
-    }
-
-    const inviteCounter =
-      await findOrCreateCountChannel(
-        guild,
-        INVITE_COUNT_CHANNEL_ID,
-        COUNT_NAMES.invite
-      );
-
-    const giveawayCounter =
-      await findOrCreateCountChannel(
-        guild,
-        GIVEAWAY_COUNT_CHANNEL_ID,
-        COUNT_NAMES.giveaway
-      );
-
-    const converterCounter =
-      await findOrCreateCountChannel(
-        guild,
-        CONVERTER_COUNT_CHANNEL_ID,
-        COUNT_NAMES.converter
-      );
-
-    const updates =
-      await Promise.allSettled([
-        renameCounterChannel(
-          personalCounter,
-          `${COUNT_NAMES.personal}${chuppyTotal}`
-        ),
-
-        renameCounterChannel(
-          inviteCounter,
-          `${COUNT_NAMES.invite}${inviteCount}`
-        ),
-
-        renameCounterChannel(
-          giveawayCounter,
-          `${COUNT_NAMES.giveaway}${giveawayCount}`
-        ),
-
-        renameCounterChannel(
-          converterCounter,
-          `${COUNT_NAMES.converter}${converterCount}`
-        ),
-
-        renameCounterChannel(
-          serverCounter,
-          `${COUNT_NAMES.server}${serverTotal}`
-        )
-      ]);
-
-    for (const result of updates) {
-      if (result.status === "rejected") {
-        console.error(
-          "[VOUCH COUNTER] Rename failed:",
-          result.reason
-        );
-      }
-    }
-
-    await orderVouchCounters(
-      guild,
-      personalCounter,
-      inviteCounter,
-      giveawayCounter,
-      converterCounter,
-      serverCounter
-    ).catch(console.error);
-
-    counterCache = {
-      personal: personalCount,
-      market: marketCount,
-      invite: inviteCount,
-      giveaway: giveawayCount,
-      converter: converterCount,
-      middleman: uniqueVouches(middlemanMessages),
-      chuppyTotal,
-      serverTotal,
-
-      checkedAt:
-        new Date().toISOString()
-    };
-
-    console.log(
-      "[VOUCH COUNTER] Recount:",
-      counterCache
-    );
-
-  } catch (error) {
-    console.error(
-      "[VOUCH COUNTER] Recount failed:",
-      error
-    );
-
-  } finally {
-    vouchCounterUpdateRunning = false;
-
-    if (vouchCounterRecountRequested) {
-      vouchCounterRecountRequested = false;
-
-      scheduleVouchCounterUpdate();
-    }
-  }
-}
-
-function scheduleVouchCounterUpdate() {
-  clearTimeout(vouchCounterTimer);
-
-  vouchCounterTimer = setTimeout(() => {
-    void recountAllVouches();
-  }, 3500);
-}
-
-// ============================================================
-// VOUCH TUTORIAL SETTINGS
-// ============================================================
-
-const VOUCH_COMMAND_BOX =
-  "`/vouch`";
-
-const VOUCH_TUTORIAL_CHANNELS = Object.freeze({
-  personal: VOUCH_TUTORIAL_CHANNEL_ID,
-  market: VOUCH_TUTORIAL_CHANNEL_ID,
-  invite: INVITE_VOUCH_TUTORIAL_CHANNEL_ID,
-  giveaway: GIVEAWAY_VOUCH_TUTORIAL_CHANNEL_ID,
-  middleman: MIDDLEMAN_VOUCH_TUTORIAL_CHANNEL_ID,
-  converter: CONVERTER_VOUCH_TUTORIAL_CHANNEL_ID
-});
-
-// ============================================================
-// VOUCH TUTORIAL DEFINITIONS
-// ============================================================
-
-const VOUCH_TUTORIALS = {
-  middleman: {
-    title: "HOW TO VOUCH — MIDDLEMAN",
-    command: "/vouch middleman",
-    description: "**1.** Run the command above in the server.\n" +
-      "**2.** Select minitwxn or twxn and enter what was traded.\n" +
-      "**3.** Rate 1–5, attach screenshot proof and submit. Feedback is optional.\n\n" +
-      `**Vouches:** <#${MIDDLEMAN_VOUCH_CHANNEL_ID}>\n` +
-      "Only vouch after your trade is complete. No duplicates.",
-    images: []
-  },
-  personal: {
-    title: "HOW TO VOUCH — CHUPPYS MARKET",
-    command: "/vouch market",
-    description: "**1.** Run this command in your original purchase or cashout ticket.\n" +
-      "**2.** Choose Purchase or Cash Out, select minitwxn or twxn, and enter your items.\n" +
-      "**3.** Rate 1–5, attach screenshot proof and submit. Leave bill blank unless choosing a specific completed bill.\n\n" +
-      `**Vouches:** <#${PERSONAL_VOUCH_CHANNEL_ID}>\n` +
-      "Only vouch after completion. No duplicates.",
-    images: []
-  },
-  market: {
-    title: "HOW TO VOUCH — MARKET SELLERS",
-    command: "/vouch market",
-    description: "**1.** Run this command in your original purchase or cashout ticket.\n" +
-      "**2.** Choose Purchase or Cash Out, select your seller, and enter your items.\n" +
-      "**3.** Rate 1–5, attach screenshot proof and submit. Leave bill blank unless choosing a specific completed bill.\n\n" +
-      `**Vouches:** <#${VOUCH_CHANNEL_ID}>\n` +
-      "Only vouch after completion. No duplicates.",
-    images: []
-  },
-  invite: {
-    title: "HOW TO VOUCH — INVITE CHALLENGE",
-    command: "/vouch invite",
-    description: "**1.** Run the command above in the server.\n" +
-      "**2.** Select minitwxn or twxn after receiving your invite reward.\n" +
-      "**3.** Rate 1–5, attach screenshot proof and submit.\n\n" +
-      `**Vouches:** <#${INVITE_VOUCH_CHANNEL_ID}>\n` +
-      "Only vouch after completion. No duplicates.",
-    images: []
-  },
-  giveaway: {
-    title: "HOW TO VOUCH — GIVEAWAY",
-    command: "/vouch giveaway",
-    description: "**1.** Run the command above in the server.\n" +
-      "**2.** Select your giveaway host after receiving your prize.\n" +
-      "**3.** Rate 1–5, attach screenshot proof and submit.\n\n" +
-      `**Vouches:** <#${GIVEAWAY_VOUCH_CHANNEL_ID}>\n` +
-      "Only vouch after completion. No duplicates.",
-    images: []
-  },
-  converter: {
-    title: "HOW TO VOUCH — CONVERTER FEES",
-    command: "/vouch converter",
-    description: "**1.** Run the command above in the server.\n" +
-      "**2.** Select minitwxn or twxn and enter the conversion details and fee.\n" +
-      "**3.** Rate 1–5, attach screenshot proof and submit.\n\n" +
-      `**Vouches:** <#${CONVERTER_VOUCH_CHANNEL_ID}>\n` +
-      "Only vouch after completion. No duplicates.",
-    images: []
-  },
-};
-
-// ============================================================
-// VOUCH TUTORIAL COMMANDS
-// ============================================================
-
-const VOUCH_TUTORIAL_COMMANDS = Object.freeze({
-  "!vouchtut": "all",
-  "!personalvouchtut": "personal",
-  "!marketvouchtut": "market",
-  "!invitevouchtut": "invite",
-  "!giveawayvouchtut": "giveaway",
-  "!middlemanvouchtut": "middleman",
-  "!convertervouchtut": "converter"
-});
-
-function makeVouchTutorialEmbed(type) {
-  const tutorial =
-    VOUCH_TUTORIALS[type];
-
-  if (!tutorial) {
-    throw new Error(
-      "Invalid vouch tutorial type."
-    );
-  }
-
-  return new EmbedBuilder()
-    .setColor(WHITE)
-    .setTitle(tutorial.title)
-    .setThumbnail(bunny.url("tutorial"))
-    .setDescription("```\n" + tutorial.command + "\n```\n" + tutorial.description)
-    .setFooter({
-      text: BRAND
-    });
-}
-
-function makeVouchTutorialImageEmbeds(type) {
-  const tutorial =
-    VOUCH_TUTORIALS[type];
-
-  if (!tutorial) {
-    return [];
-  }
-
-  const labels = [
-    "STEP 1 — USE /VOUCH",
-    "EXAMPLE OF A COMPLETED VOUCH",
-    "SUCCESSFULLY SUBMITTED"
-  ];
-
-  return tutorial.images
-    .filter(Boolean)
-    .slice(0, 9)
-    .map((url, index) =>
-      new EmbedBuilder()
-        .setColor(WHITE)
-        .setDescription(
-          `**${labels[index] || "VOUCH EXAMPLE"}**`
-        )
-        .setImage(url)
-    );
-}
-
-function getVouchTutorialChannelId(type) {
-  const channelId =
-    VOUCH_TUTORIAL_CHANNELS[type];
-
-  if (!channelId) {
-    throw new Error(
-      `No tutorial channel configured for ${type}.`
-    );
-  }
-
-  return channelId;
-}
-
-async function sendSingleVouchTutorial(guild, type) {
-  const tutorial =
-    VOUCH_TUTORIALS[type];
-
-  if (!tutorial) {
-    throw new Error(
-      "Unknown vouch tutorial."
-    );
-  }
-
-  const channelId =
-    getVouchTutorialChannelId(type);
-
-  const channel =
-    await guild.channels.fetch(channelId);
-
-  if (!channel?.send || !channel?.messages) {
-    throw new Error(
-      `Tutorial channel ${channelId} unavailable.`
-    );
-  }
-
-  const embeds = [
-    makeVouchTutorialEmbed(type),
-    ...makeVouchTutorialImageEmbeds(type)
-  ];
-
-  const result =
-    await upsertBotMessage(
-      channel,
-
-      message =>
-        message.embeds.some(
-          existing =>
-            existing.title === tutorial.title
-        ),
-
-      {
-        content: "",
-        embeds,
-        components: [],
-        allowedMentions: NONE
-      },
-
-      10
-    );
-
-  return {
-    ...result,
-    channelId,
-    type
-  };
-}
-
-async function sendVouchTutorial(guild) {
-  const types = [
-    "personal",
-    "market",
-    "invite",
-    "giveaway",
-    "converter",
-    "middleman"
-  ];
-
-  const results = [];
-
-  for (const type of types) {
-    try {
-      const result =
-        await sendSingleVouchTutorial(
-          guild,
-          type
-        );
-
-      results.push({
-        type,
-        channelId: result.channelId,
-        success: true,
-        updated: result.updated
-      });
-
-    } catch (error) {
-      console.error(
-        `[VOUCH TUTORIAL] ${type}:`,
-        error
-      );
-
-      results.push({
-        type,
-        success: false,
-        error: error.message
-      });
-    }
-  }
-
-  return results;
-}
-
-// Refresh only recognized reusable panels, in place. Never modify orders or logs.
-const REFRESH_TICKET_PANEL_ID = "1530811385678790716";
-const REFRESH_TICKET_MENU_IDS = new Set(["chuppys_ticket_select", "chuppys_ticket_category", "chuppys_tickets", "ticket_select", "ticket_category", "ticket_open", "ticket_create"]);
-const REFRESH_ANNOUNCEMENT_CHANNELS = new Set([WELCOME_CHANNEL_ID, GOODBYE_CHANNEL_ID, BOOST_ANNOUNCEMENT_CHANNEL_ID]);
-const REFRESH_FIXED_CHANNELS = new Set([...REFRESH_ANNOUNCEMENT_CHANNELS, RULES_CHANNEL_ID, VERIFY_CHANNEL_ID, ROLES_CHANNEL_ID, RANKED_ROLES_CHANNEL_ID, BOOSTER_PERKS_CHANNEL_ID, NITRO_CHANNEL_ID, DECOR_CHANNEL_ID, BOOSTIES_CHANNEL_ID, SELLERS_CHANNEL_ID, STAFF_CHANNEL_ID, ROBUX_CASHOUT_CHANNEL_ID, REFRESH_TICKET_PANEL_ID, ...Object.values(VOUCH_TUTORIAL_CHANNELS)]);
-const REFRESH_SKIP_CHANNELS = new Set([LOYAL_TUTORIAL_CHANNEL_ID, BLACKLIST_LOG_CHANNEL_ID, QUESTION_CHANNEL_ID, REQUEST_CHANNEL_ID, "1570913954333728808", "1571112668037644388", ...VOUCH_SOURCE_CHANNEL_IDS]);
-const REFRESH_TITLES = new Set(["seller rules", ".gg/chuppys ranked roles", ".gg/chuppys promoter information", ".gg/chuppys partnership", ".gg/chuppys moderator responsibilities", "cashing out robux", "robux cash out", "robux cashout", "request to be unblacklisted", "payment methods", "dman payment methods", "vynx payment methods", "schedule", "fast pass", "prices"]);
-function refreshComponentIds(message) {
-  return (message.components || []).flatMap(row => (row.components || []).map(c => c.customId || c.custom_id));
-}
-function refreshPanelKind(message, embed) {
-  const title = String(embed.title || "").replace(/<a?:\w+:\d+>/g, "").trim().toLowerCase();
-  const desc = String(embed.description || "").replace(/<a?:\w+:\d+>/g, "");
-  const ids = refreshComponentIds(message);
-  const ch = message.channelId || message.channel?.id;
-  if (ch === WELCOME_CHANNEL_ID && title === "welcome to .gg/chuppys") return "welcome";
-  if (ch === GOODBYE_CHANNEL_ID && title === "goodbye") return "leave";
-  if (ch === BOOST_ANNOUNCEMENT_CHANNEL_ID && title === "thank you for boosting .gg/chuppys!") return "boost";
-  if (ch === RULES_CHANNEL_ID && isMainRulesEmbed(embed)) return "rules";
-  if (ch === VERIFY_CHANNEL_ID && (title === "verify to access .gg/chuppys" || ids.some(id => [VERIFY_BUTTON_ID, VERIFY_TICKET_BUTTON_ID, VERIFY_SECURE_TICKET_BUTTON_ID].includes(id)))) return "verify";
-  if (ch === ROLES_CHANNEL_ID) {
-    for (const type of Object.keys(ROLE_MENU_CONFIG)) if (isRolePanelMessage(message, type)) return `role:${type}`;
-  }
-  if (ch === REFRESH_TICKET_PANEL_ID && ids.some(id => REFRESH_TICKET_MENU_IDS.has(id))) return "ticket";
-  for (const [type, tutorial] of Object.entries(VOUCH_TUTORIALS)) {
-    if (ch === VOUCH_TUTORIAL_CHANNELS[type] && title === tutorial.title.toLowerCase()) return `tutorial:${type}`;
-  }
-  if (ids.includes(CLIENT_BUTTON_ID) && desc.includes("Please click the button below for the client role")) return "client";
-  if (ids.includes(UNBLACKLIST_BUTTON_ID) || title === UNBLACKLIST_PANEL_TITLE.toLowerCase()) return "appeal";
-  if (ch === BOOSTER_PERKS_CHANNEL_ID && normalizePanelTitle(title) === normalizePanelTitle(BOOSTER_PERKS_TITLE)) return "info";
-  if (REFRESH_TITLES.has(title)) return "info";
-  if ((ch === NITRO_CHANNEL_ID && /^\s*# NITRO\b/i.test(desc)) || (ch === DECOR_CHANNEL_ID && /^\s*# DECOR\b/i.test(desc)) || (ch === BOOSTIES_CHANNEL_ID && /^\s*# (?:1|3) MONTHS?\b/i.test(desc)) || (ch === SELLERS_CHANNEL_ID && /^\s*# \.gg\/chuppys sellers\b/i.test(desc)) || (ch === STAFF_CHANNEL_ID && /^\s*# \.gg\/chuppys staff\b/i.test(desc)) || /^\*\*Interested in selling at \.gg\/chuppys\*\*/i.test(desc)) return "info";
-  if (title === "queue" && desc.startsWith("**Noted**") && desc.includes("**Completed**")) return "info";
-  return null;
-}
-function refreshPanelComponents(rows) {
-  // Preserve custom IDs, role options, links, disabled state and selection limits.
-  return grayButtonComponents(rows.map(row => {
-    const data = typeof row.toJSON === "function" ? row.toJSON() : JSON.parse(JSON.stringify(row));
-    for (const component of data.components || []) {
-      // Emoji-only buttons must retain their emoji so they remain valid.
-      if (component.label || component.type !== 2) delete component.emoji;
-      for (const option of component.options || []) delete option.emoji;
-    }
-    return data;
-  }));
-}
-// Match existing Discord CDN and media URLs even when their signed queries differ.
-function sameWelcomeImage(a, b) {
-  if (!a || !b) return false;
-  if (a === b) return true;
-  try {
-    const x = new URL(a), y = new URL(b);
-    const discord = host => /^(?:cdn|media)\.discordapp\.(?:com|net)$/i.test(host);
-    return x.pathname === y.pathname && (x.hostname === y.hostname || (discord(x.hostname) && discord(y.hostname)));
-  } catch { return false; }
-}
-function buildWelcomeRefreshEdit(post, index, restyle = false) {
-  const old = post.embeds[index];
-  const embed = restyle ? restyleLegacyEmbed(old) : EmbedBuilder.from(old);
-  const description = welcomeChannelLinks(old.description || "Welcome to Chuppys!");
-  embed.setDescription(description).setFooter(null);
-  const oldImage = old.image?.url;
-  const attachments = [...post.attachments.values()];
-  const matchesImage = (a, url) => sameWelcomeImage(a.url, url) || url === `attachment://${a.name}`;
-  const isFooter = url => isRulesFooterImage(url) || sameWelcomeImage(url, oldImage);
-  // Only discard image-only duplicates of the welcome graphic; keep other embeds.
-  const otherEmbeds = post.embeds.filter((e, i) => i !== index && !(
-    e.image?.url && isFooter(e.image.url) && !e.title && !e.description &&
-    !e.author && !e.footer && !e.thumbnail && !e.fields?.length
-  ));
-  const footerAttachments = attachments.filter(a => isChuppysFooterName(a.name) || matchesImage(a, oldImage) || sameWelcomeImage(a.url,PANEL_FOOTER_URL));
-  const keep = attachments.filter(a => !footerAttachments.includes(a) || otherEmbeds.some(e => matchesImage(a,e.image?.url) || matchesImage(a,e.thumbnail?.url)));
-  const hosted = /^https:\/\//i.test(PANEL_FOOTER_URL) && !attachments.some(a => matchesImage(a,PANEL_FOOTER_URL));
-  const local = fs.existsSync(PANEL_FOOTER_PATH);
-  let files;
-  if (hosted) {
-    embed.setImage(PANEL_FOOTER_URL);
-  } else if (local && (footerAttachments.length || !oldImage)) {
-    // Replace legacy loose/duplicate footer attachments with one freshly bound file.
-    let name = PANEL_FOOTER_NAME;
-    if (keep.some(a => a.name === name)) name = `chuppys-footer-${post.id}.png`;
-    embed.setImage(`attachment://${name}`);
-    files = [{attachment:PANEL_FOOTER_PATH,name}];
-  } else if (footerAttachments.length) {
-    const existing = footerAttachments.find(a => matchesImage(a,oldImage)) || footerAttachments[0];
-    if (!keep.includes(existing)) keep.push(existing);
-    embed.setImage(`attachment://${existing.name}`);
-  } else if (oldImage) {
-    embed.setImage(oldImage);
-  } else if (local) {
-    embed.setImage(`attachment://${PANEL_FOOTER_NAME}`);
-    files = [{attachment:PANEL_FOOTER_PATH,name:PANEL_FOOTER_NAME}];
-  }
-  const mention = String(post.content || "").match(/<@!?(\d{17,20})>/) || description.match(/<@!?(\d{17,20})>/);
-  const content = mention ? `<@${mention[1]}>` : post.content || "";
-  const embeds = [embed,...otherEmbeds.map(e => EmbedBuilder.from(e))];
-  const changed = restyle || !!files || content !== post.content || description !== old.description || !!old.footer || embed.data.image?.url !== oldImage || keep.length !== attachments.length || embeds.length !== post.embeds.length || index !== 0;
-  if (!changed) return null;
-  return {content,embeds,attachments:keep.map(a => ({id:a.id})),...(files ? {files} : {}),allowedMentions:NONE};
-}
-
-function buildRefreshPanelEdit(message) {
-  if (message.author?.id !== client.user.id || !message.embeds?.length) return null;
-  // Current supported panels use one main embed. Keep auxiliary media embeds unchanged.
-  const matches = message.embeds.map((embed, index) => ({index, kind: refreshPanelKind(message, embed)})).filter(x => x.kind);
-  if (!matches.length) return null;
-  // In ambiguous old multi-panel messages, leave the message alone rather than overwrite the wrong panel.
-  if (matches.length !== 1) throw new Error("Multiple recognized panels share one message; refresh those individually.");
-  const {index, kind} = matches[0];
-  if (kind === "welcome") {
-    const payload = buildWelcomeRefreshEdit(message,index,true);
-    return payload ? {kind,payload} : null;
-  }
-  const isAnnouncement = ["welcome", "leave", "boost"].includes(kind);
-  const old = message.embeds[index];
-  let embed = restyleLegacyEmbed(old);
-  let components = refreshPanelComponents(message.components || []);
-  if (kind === "verify") { embed = makeVerificationEmbed(); components = [makeVerificationButton()]; }
-  else if (kind.startsWith("role:")) { const type = kind.slice(5); embed = makeRoleEmbed(type); components = [makeRoleDropdown(type)]; }
-  else if (kind.startsWith("tutorial:")) { embed = makeVouchTutorialEmbed(kind.slice(9)); }
-  else if (kind === "client") { embed = makeClientEmbed(); components = [makeClientButton()]; }
-  // Do not replace meaningful images. A decorative emoji image may be removed.
-  applyConfirmedThumbnail(embed);
-  if (kind === "ticket") embed.setThumbnail(bunny.url("ticket"));
-  if (message.channel.id === SELLERS_CHANNEL_ID && /^# \.gg\/chuppys sellers\s*$/i.test(String(old.description || "").split("\n")[0].trim())) embed.setThumbnail(bunny.url("seller"));
-  const oldImage = old.image?.url;
-  const emojiImage = /discord(?:app)?\.(?:com|net)\/emojis\//i.test(oldImage || "");
-  const usefulImage = oldImage && !isRulesFooterImage(oldImage) && !emojiImage;
-  if (usefulImage) embed.setImage(oldImage);
-  else if (embed.data.image) embed.setImage(null);
-  if (embed.data.footer?.text === BRAND || embed.data.footer?.text === `${BRAND} • Verification` || embed.data.footer?.text === ".gg/chuppys tickets") embed.setFooter(null);
-  const local = fs.existsSync(PANEL_FOOTER_PATH);
-  const url = local ? `attachment://${PANEL_FOOTER_NAME}` : PANEL_FOOTER_URL;
-  const addFooter = !usefulImage && (local || /^https:\/\//i.test(url));
-  const allOtherEmbeds = message.embeds.filter((_, i) => i !== index);
-  // Preserve footer attachments referenced by a different embed. In that rare case use the existing URL.
-  const sharedFooter = allOtherEmbeds.some(e => isRulesFooterImage(e.image?.url) || isRulesFooterImage(e.thumbnail?.url));
-  const attachments = [...message.attachments.values()].filter(a => sharedFooter || !isChuppysFooterName(a.name)).map(a => ({id:a.id}));
-  let files;
-  if (addFooter) {
-    if (isAnnouncement && [BRAND, message.guild?.name].includes(embed.data.footer?.text)) embed.setFooter(null);
-    const existing = [...message.attachments.values()].find(a => isChuppysFooterName(a.name));
-    if (sharedFooter && existing) embed.setImage(`attachment://${existing.name}`);
-    else { embed.setImage(url); if (local) files = [{attachment:PANEL_FOOTER_PATH,name:PANEL_FOOTER_NAME}]; }
-  } else if (!usefulImage && isRulesFooterImage(oldImage)) {
-    // No replacement artwork available: preserve existing footer instead of dropping it.
-    embed.setImage(oldImage);
-    for (const a of message.attachments.values()) if (isChuppysFooterName(a.name) && !attachments.some(x => x.id === a.id)) attachments.push({id:a.id});
-  }
-  const payload = {embeds: message.embeds.map((e,i) => i === index ? embed : EmbedBuilder.from(e)), components, attachments, allowedMentions:NONE, ...(files ? {files} : {})};
-  // Remove only the old standalone tutorial command box, now contained in the embed.
-  if (kind.startsWith("tutorial:") && /^\s*```(?:\w+)?\s*\/vouch\s+\w+\s*```\s*$/i.test(message.content || "")) payload.content = "";
-  return {kind,payload};
-}
-// Refresh question cards only; the question footer contains the DM recipient ID.
-// Never change that metadata, the original question, images or existing custom IDs.
-function buildQuestionRefreshEdit(post) {
-  if (post.author?.id !== client.user.id || post.channelId !== QUESTION_CHANNEL_ID) return null;
-  const embeds = post.embeds || [];
-  const first = embeds[0];
-  if (!first || !/^question from\s+\S/i.test(String(first.title || '').trim())) return null;
-  const rows = (post.components || []).map(row => row.toJSON());
-  const ids = rows.flatMap(row => (row.components || []).map(c => c.custom_id || ''));
-  const hasQuestionControl = ids.some(id => id === 'question_ticket' || /^question_reply(?::\d{17,20})?$/.test(id));
-  const hasRecipient = /Question User ID:\s*\d{17,20}\b/.test(first.footer?.text || '');
-  if (!hasRecipient && !hasQuestionControl) return null;
-  const thumbnail = bunny.url('question');
-  const oldId = String(first.thumbnail?.url || '').match(/\/emojis\/(\d+)\./)?.[1];
-  const data = first.toJSON();
-  let changed = data.color !== WHITE || oldId !== bunny.id('question');
-  data.color = WHITE;
-  if (oldId !== bunny.id('question')) data.thumbnail = {url: thumbnail};
-  for (const row of rows) {
-    for (const component of row.components || []) {
-      if (component.type !== 2 || !(component.custom_id === 'question_ticket' || /^question_reply(?::\d{17,20})?$/.test(component.custom_id || ''))) continue;
-      if (component.style !== ButtonStyle.Secondary) { component.style = ButtonStyle.Secondary; changed = true; }
-      if (component.emoji && component.label) { delete component.emoji; changed = true; }
-    }
-  }
-  if (!changed) return {changed:false};
-  return {changed:true,payload:{embeds:[new EmbedBuilder(data),...embeds.slice(1).map(e => EmbedBuilder.from(e))],components:rows,allowedMentions:NONE}};
-}
-
-async function refreshQuestionHistory(guild) {
-  const key = `questions-refresh:${guild.id}`;
-  if (!lock(locks.role,key)) throw Error('A question refresh is already running.');
-  const result = {updated:0,skipped:0,failed:0,scanned:0,errors:[]};
-  try {
-    const channel = await guild.channels.fetch(QUESTION_CHANNEL_ID);
-    if (!channel?.messages?.fetch) throw Error('Questions channel unavailable.');
-    const bot = guild.members.me || await guild.members.fetchMe();
-    if (!channel.permissionsFor(bot)?.has([PermissionFlagsBits.ViewChannel,PermissionFlagsBits.ReadMessageHistory])) throw Error('Missing View Channel or Read Message History in questions.');
-    let before;
-    while (true) {
-      const page = await channel.messages.fetch({limit:100,cache:false,...(before?{before}:{})});
-      if (!page.size) break;
-      const ordered = [...page.values()].sort((a,b) => BigInt(a.id)>BigInt(b.id)?-1:1);
-      for (const post of ordered) {
-        result.scanned++;
-        try {
-          const edit = buildQuestionRefreshEdit(post);
-          if (!edit) continue;
-          if (!edit.changed) { result.skipped++; continue; }
-          await post.edit(edit.payload);
-          result.updated++;
-        } catch (error) {
-          result.failed++;
-          console.warn('[QUESTION REFRESH]',post.id,error.message);
-          if (result.errors.length<5) result.errors.push(`${post.url}: ${safeText(error.message,120)}`);
-        }
-      }
-      const next = ordered[ordered.length-1].id;
-      if (before && BigInt(next)>=BigInt(before)) throw Error('Question history pagination did not advance.');
-      before = next;
-      if (page.size<100) break;
-    }
-    return result;
-  } finally { locks.role.delete(key); }
-}
-
-async function handleRefreshQuestions(message) {
-  if (GUILD_ID && message.guild.id !== GUILD_ID) return;
-  if (!canBlacklist(message.member)) return message.reply({content:'Only Owner, Admin and Mod can refresh questions.',allowedMentions:NONE});
-  const report = await message.channel.send({content:'Refreshing existing questions…',allowedMentions:NONE});
-  try {
-    const r = await refreshQuestionHistory(message.guild);
-    return await report.edit({content:`**Question refresh complete**\nUpdated: ${r.updated} • Already current: ${r.skipped} • Failed: ${r.failed}\nScanned ${r.scanned} messages in <#${QUESTION_CHANNEL_ID}>.${r.errors.length?'\n'+r.errors.join('\n'):''}`.slice(0,2000),allowedMentions:NONE});
-  } catch (error) {
-    console.error('[QUESTION REFRESH]',error);
-    return report.edit({content:`Question refresh stopped: ${safeText(error.message,300)}. Run the command again to retry.`,allowedMentions:NONE}).catch(()=>{});
-  }
-}
-
-// Refresh welcome layout in place; remove duplicate branding without repinging.
-async function handleRefreshWelcome(message) {
-  if (GUILD_ID && message.guild.id !== GUILD_ID) return;
-  if (!canBlacklist(message.member)) return message.reply({content:"Only Owner, Admin and Mod can refresh welcomes.",allowedMentions:NONE});
-  const key = `welcome-refresh:${message.guild.id}`;
-  if (!lock(locks.role,key)) return message.reply({content:"A welcome refresh is already running.",allowedMentions:NONE});
-  let report, updated = 0, unchanged = 0, failed = 0;
-  try {
-    report = await message.channel.send({content:"Refreshing existing welcome messages…",allowedMentions:NONE});
-    const channel = await message.guild.channels.fetch(WELCOME_CHANNEL_ID);
-    if (!channel?.messages?.fetch) throw Error("Welcome channel unavailable.");
-    const bot = message.guild.members.me || await message.guild.members.fetchMe();
-    if (!channel.permissionsFor(bot)?.has([PermissionFlagsBits.ViewChannel,PermissionFlagsBits.ReadMessageHistory])) throw Error("Missing View Channel or Read Message History in welcome.");
-    await queuePanelUpdate(channel.id, async () => {
-      let before;
-      while (true) {
-        const batch = await channel.messages.fetch({limit:100,cache:false,...(before?{before}:{})});
-        if (!batch.size) break;
-        const ordered = [...batch.values()].sort((a,b) => BigInt(a.id)>BigInt(b.id)?-1:1);
-        for (const post of ordered) {
-          if (post.author?.id !== client.user.id) continue;
-          const matches = post.embeds.map((e,i) => ({e,i})).filter(({e}) => refreshPanelKind(post,e) === "welcome");
-          if (matches.length !== 1) continue;
-          const {i} = matches[0];
-          try {
-            const payload = buildWelcomeRefreshEdit(post,i);
-            if (!payload) { unchanged++; continue; }
-            await post.edit(payload);
-            updated++;
-          } catch(error) { failed++; console.warn("[WELCOME REFRESH]",post.id,error.message); }
-        }
-        const next = ordered[ordered.length-1].id;
-        if (before && BigInt(next)>=BigInt(before)) throw Error("Welcome history pagination did not advance.");
-        before = next;
-        if (batch.size < 100) break;
-      }
-    });
-    await report.edit({content:`**Welcome refresh complete**\nUpdated: ${updated} • Already current: ${unchanged} • Failed: ${failed}`,allowedMentions:NONE});
-  } catch(error) {
-    console.error("[WELCOME REFRESH]",error);
-    const content = `Welcome refresh stopped: ${safeText(error.message,300)}. Updated: ${updated}.`;
-    if (report) await report.edit({content,allowedMentions:NONE}).catch(()=>{});
-    else await message.reply({content,allowedMentions:NONE}).catch(()=>{});
-  } finally { locks.role.delete(key); }
-}
-
-async function handleRefreshAll(message) {
-  if (!canBlacklist(message.member)) return message.reply({content:"Only Owner, Admin and Mod can refresh all panels.",allowedMentions:NONE});
-  if (GUILD_ID && message.guild.id !== GUILD_ID) return;
-  const key = `refresh-all:${message.guild.id}`;
-  if (!lock(locks.role,key)) return message.reply({content:"A refresh is already running.",allowedMentions:NONE});
-  let report;
-  const summary = {updated:0, failed:0, scanned:0, kinds:new Map(), errors:[]};
-  try {
-    report = await message.channel.send({content:"Refreshing Chuppys panels, tutorials, recent announcements, active giveaways and open tickets…",allowedMentions:NONE});
-    const channels = await message.guild.channels.fetch();
-    const candidates = [...channels.values()].filter(ch => [ChannelType.GuildText, ChannelType.GuildAnnouncement].includes(ch?.type) && ch.messages?.fetch && !REFRESH_SKIP_CHANNELS.has(ch.id) && (REFRESH_FIXED_CHANNELS.has(ch.id) || !/^(?:closed-)?(?:purchase|purchasing|cashout|cash-out|verification|unblacklist|giveaway|support|partnership)-\d+(?:-vouched)?$/i.test(ch.name || "") && !/(?:archive|transcript|ticket.logs|private.data)/i.test(`${ch.name} ${ch.parent?.name || ""}`)));
-    candidates.sort((a,b) => Number(REFRESH_FIXED_CHANNELS.has(b.id)) - Number(REFRESH_FIXED_CHANNELS.has(a.id)));
-    for (const channel of candidates) {
-      try {
-        const bot = message.guild.members.me;
-        if (bot && !channel.permissionsFor(bot)?.has([PermissionFlagsBits.ViewChannel,PermissionFlagsBits.ReadMessageHistory])) continue;
-        await queuePanelUpdate(channel.id, async () => {
-          // Deep scan for old rules, up to 1000 messages in known panel channels, 100 elsewhere.
-          const pages = channel.id === RULES_CHANNEL_ID ? 50 : REFRESH_ANNOUNCEMENT_CHANNELS.has(channel.id) ? 1 : REFRESH_FIXED_CHANNELS.has(channel.id) ? 10 : 1;
-          const messages = await findBotMessages(channel,m => m.embeds?.some(e => refreshPanelKind(m,e)),pages);
-          for (const target of messages) {
-            try {
-              const edit = buildRefreshPanelEdit(target);
-              if (!edit) continue;
-              await target.edit(edit.payload);
-              summary.updated++;
-              summary.kinds.set(edit.kind,(summary.kinds.get(edit.kind)||0)+1);
-            } catch(error) { summary.failed++; if(summary.errors.length<8) summary.errors.push(`${channel.name}: ${safeText(error.message,120)}`); }
-          }
-        });
-        summary.scanned++;
-      } catch(error) { summary.failed++; if(summary.errors.length<8) summary.errors.push(`${channel.name}: ${safeText(error.message,120)}`); }
-    }
-    // Refresh recent bot-authored reminders and staff auto-replies without resending or pinging.
-    for (const channel of channels.values()) {
-      if (![ChannelType.GuildText, ChannelType.GuildAnnouncement].includes(channel?.type) || !channel.messages?.fetch || REFRESH_SKIP_CHANNELS.has(channel.id) || /(?:archive|transcript|ticket.logs|private.data)/i.test(`${channel.name} ${channel.parent?.name || ""}`) || /^closed-/i.test(channel.name || "")) continue;
-      try {
-        const bot=message.guild.members.me;
-        if (bot && !channel.permissionsFor(bot)?.has([PermissionFlagsBits.ViewChannel,PermissionFlagsBits.ReadMessageHistory])) continue;
-        const posts=await channel.messages.fetch({limit:100,cache:false});
-        for (const post of posts.values()) {
-          if (post.author?.id!==client.user.id) continue;
-          let changed=false;
-          const embeds=post.embeds.map(old=>{
-            const title=String(old.title||"").toLowerCase();
-            const autoReply=!old.title && /will be right with you/i.test(old.description||"");
-            const key=title.startsWith("reminder to vouch")?"vouchreminder":title==="ticket reminder"?"ticketreminder":null;
-            if(!key&&!autoReply)return EmbedBuilder.from(old);
-            const data=old.toJSON();
-            if(key){data.color=WHITE;data.thumbnail={url:bunny.url(key)};changed=true;}
-            if(autoReply){const description=String(data.description||"").replace(/<a?:zvpocong:\d+>|:zvpocong:/gi,bunny.tag("chuppy"));if(description!==data.description){data.description=description;data.color=WHITE;changed=true;}}
-            return new EmbedBuilder(data);
-          });
-          if(changed){try{await post.edit({embeds,allowedMentions:NONE});summary.updated++;}catch(error){summary.failed++;if(summary.errors.length<8)summary.errors.push(`${channel.name}: ${safeText(error.message,120)}`);}}
-        }
-      }catch(error){summary.failed++;if(summary.errors.length<8)summary.errors.push(`${channel.name}: ${safeText(error.message,120)}`);}
-    }
-    // Use the modules' own locks and saved state for active controls. Never replay a command or reset state.
-    const moduleResults = [];
-    for (const [label, run] of [
-      ["Questions", () => refreshQuestionHistory(message.guild)],
-      ["Loyal Chuppy tutorial", async () => { const r=await upsertLoyalTutorial(message.guild); return {updated:1,skipped:0,failed:0}; }],
-      ["Active giveaways", typeof giveawayRuntime.refreshStyling === "function" ? () => giveawayRuntime.refreshStyling(message.guild.id) : null],
-      ["Open ticket controls", typeof ticketModule.refreshStyling === "function" ? () => ticketModule.refreshStyling(message.guild) : null]
-    ]) {
-      if (!run) { moduleResults.push(`${label}: update module first`); continue; }
-      try {
-        const r = await run();
-        moduleResults.push(`${label}: ${r.updated} updated, ${r.skipped} skipped, ${r.failed} failed`);
-        summary.updated += r.updated; summary.failed += r.failed;
-      } catch(error) { summary.failed++; moduleResults.push(`${label}: failed (${safeText(error.message,100)})`); }
-    }
-    try {
-      await report.edit({content:"Panels refreshed. Now refreshing vouch embeds and bunny reactions…",allowedMentions:NONE});
-      const result = await require("./vouch").refreshGuildVouches(message.guild);
-      moduleResults.push(result.text);
-      summary.updated += result.updated; summary.failed += result.failed;
-    } catch(error) { summary.failed++; moduleResults.push(`Vouches: ${safeText(error.message,150)}`); }
-    const missing = ["rules","verify","ticket",...Object.keys(ROLE_MENU_CONFIG).map(t=>`role:${t}`),...Object.keys(VOUCH_TUTORIALS).map(t=>`tutorial:${t}`)].filter(t=>!summary.kinds.has(t));
-    await report.edit({content:(`**Chuppys refresh complete**\nUpdated: ${summary.updated} existing messages • Channels scanned: ${summary.scanned} • Errors: ${summary.failed}\n${missing.length?`Not updated: ${missing.join(", ")}\n`:""}${moduleResults.join("\n")}${summary.errors.length?`\n${summary.errors.join("\n")}\n`:""}\nLoyal tutorial created if missing; other recognized panels and vouches edited in place. Recent announcements and reminders styled without repinging. Bills, commission orders and ticket archives were not changed. Use \`!vouchtut\` to post missing tutorials.`).slice(0,2000),allowedMentions:NONE});
-  } catch(error) { console.error("[REFRESH ALL]",error); const content=`Refresh stopped: ${safeText(error.message,350)}. ${summary.updated} existing messages updated.`; if(report) await report.edit({content,allowedMentions:NONE}).catch(()=>{}); else await message.reply({content,allowedMentions:NONE}).catch(()=>{}); }
-  finally { locks.role.delete(key); }
-}
-
-async function handleVouchTutorialCommand(message, type) {
-  if (!canManageServer(message.member)) {
-    return message.reply(
-      "You need Manage Server permission."
-    );
-  }
-
-  const key =
-    `${message.guild.id}:vouch-tutorials`;
-
-  if (!lock(locks.vouchTutorial, key)) {
-    return;
-  }
-
-  try {
-    if (type === "all") {
-      const results =
-        await sendVouchTutorial(
-          message.guild
-        );
-
-      const successful =
-        results.filter(r => r.success);
-
-      const failed =
-        results.filter(r => !r.success);
-
-      const details =
-        successful.map(
-          r =>
-            `**${r.type}:** <#${r.channelId}>`
-        );
-
-      if (failed.length) {
-        details.push(
-          "",
-          "**Failed:**",
-          ...failed.map(
-            r =>
-              `${r.type}: ${safeText(r.error, 150)}`
-          )
-        );
-      }
-
-      return message.reply({
-        content:
-          `**${successful.length}/${Object.keys(VOUCH_TUTORIALS).length} tutorials updated.**\n\n` +
-          details.join("\n"),
-
-        allowedMentions: NONE
-      });
-    }
-
-    const result =
-      await sendSingleVouchTutorial(
-        message.guild,
-        type
-      );
-
-    return message.reply({
-      content:
-        `The **${type}** tutorial was ` +
-        `${result.updated ? "updated" : "posted"} ` +
-        `in <#${result.channelId}>!`,
-
-      allowedMentions: NONE
-    });
-
-  } finally {
-    locks.vouchTutorial.delete(key);
-  }
-}
-
-// ============================================================
-// VOUCH REMINDERS
-// ============================================================
-
-const VOUCH_REMINDER_TYPES = Object.freeze({
-  r: "market",
-  rmarket: "market",
-  rinv: "invite",
-  rgive: "giveaway",
-  rconv: "converter",
-  rmm: "middleman",
-  rall: "all"
-});
-
-function makeVouchReminder(type) {
-  const details = {
-    market: ["Market", VOUCH_TUTORIAL_CHANNEL_ID, "Choose your seller and transaction type."],
-    invite: ["Invite Challenge", INVITE_VOUCH_TUTORIAL_CHANNEL_ID, "Select your host after receiving your reward."],
-    giveaway: ["Giveaway", GIVEAWAY_VOUCH_TUTORIAL_CHANNEL_ID, "Select your giveaway host after receiving your prize."],
-    converter: ["Converter Fees", CONVERTER_VOUCH_TUTORIAL_CHANNEL_ID, "Select your converter and enter the conversion details and fee."],
-    middleman: ["Middleman", MIDDLEMAN_VOUCH_TUTORIAL_CHANNEL_ID, "Choose minitwxn or twxn and enter what was traded."]
-  };
-  const box = category => "```\n/vouch " + category + "\n```";
-  if (type === "all") {
-    const list = Object.entries(details).map(([key, [title, channel]]) => `**${title}** — <#${channel}>\n${box(key)}`).join("\n\n");
-    return whiteEmbed("Reminder to Vouch — .gg/chuppys", "Please choose the correct command after your transaction or reward is complete.\n\n" + list + "\n\nRate 1–5, attach screenshot proof and submit. No duplicate or fake vouches.");
-  }
-  const info = details[type];
-  if (!info) throw new Error(`Unknown reminder type: ${type}`);
-  const [title, tutorial, instruction] = info;
-  return whiteEmbed(`Reminder to Vouch — ${title}`, `${box(type)}\n${instruction}\n\nRate 1–5, attach screenshot proof and submit.\n\n**Tutorial:** <#${tutorial}>` + (type === "market" ? `\n**Quick Vouch:** <#${QUICK_VOUCH_CHANNEL_ID}>\n\nPlease vouch within the 2-day grace period.` : "\n\nOnly vouch once completed."));
-}
-
-// Staff-triggered ticket reminder; explicit recipient avoids guessing ticket ownership.
-const ticketReminderCooldowns = new Map();
-async function handleTicketReminder(message, raw) {
-  const reply = content => message.reply({ content, allowedMentions: NONE });
-  if (!isVerificationStaff(message.member) && !isTicketSupport(message.member)) {
-    return reply("Only authorized staff can send ticket reminders.");
-  }
-  const match = raw.match(/^,(?:ticketremind|remind)\s+<@!?(\d{17,20})>(?:\s+([\s\S]+))?$/i);
-  if (!match) return reply("Usage: `,ticketremind @user [optional message]`");
-  const target = await message.guild.members.fetch(match[1]).catch(() => null);
-  if (!target || target.user.bot) return reply("Please select a valid member.");
-  const channel = message.channel;
-  // Verify a ticket using the existing bot's ticket controls or verification helper.
-  let ticket = await isOfficialVerificationTicket(channel).catch(() => false);
-  if (!ticket && channel.messages?.fetch) {
-    let before;
-    for (let page = 0; page < 10 && !ticket; page++) {
-      const messages = await channel.messages.fetch({ limit: 100, ...(before ? { before } : {}) }).catch(() => null);
-      if (!messages?.size) break;
-      ticket = messages.some(m => m.author.id === client.user.id && m.components.some(row => row.components.some(c => /^(?:chuppys_ticket_(?:claim|close)|chuppys_ticket:)/.test(c.customId || ""))));
-      if (messages.size < 100) break;
-      before = messages.last().id;
-    }
-  }
-  if (!ticket) return reply("Please use this command inside a recognized ticket.");
-  if (!channel.permissionsFor(target)?.has(PermissionFlagsBits.ViewChannel)) return reply("That member cannot view this ticket.");
-  const key = `${channel.id}:${target.id}`;
-  const now = Date.now();
-  for (const [k, t] of ticketReminderCooldowns) if (now - t >= 60000) ticketReminderCooldowns.delete(k);
-  if (ticketReminderCooldowns.has(key)) return reply("A reminder was just sent. Please wait one minute.");
-  ticketReminderCooldowns.set(key, now);
-  const note = match[2]?.trim() ? safeText(match[2].trim(), 1200) : "Please respond to your open ticket when you have a chance so our staff can assist you.";
-  const embed = whiteEmbed("Ticket Reminder", `${note}\n\n[Return to your ticket](https://discord.com/channels/${message.guild.id}/${channel.id})\n\nThank you for your patience!`).setTimestamp();
-  try {
-    await channel.send({ content: `<@${target.id}>`, embeds: [embed], allowedMentions: { parse: [], users: [target.id] } });
-  } catch (error) {
-    ticketReminderCooldowns.delete(key);
-    throw error;
-  }
-  cancelBuyerReminder(channel.id);
-  try {
-    await target.send({ embeds: [embed], allowedMentions: NONE });
-  } catch (error) {
-    console.warn("[TICKET REMINDER] DM failed:", error.code || error.message);
-    return;
-  }
-  cancelBuyerReminder(channel.id);
-  return;
-}
-
-
-// Automatic ticket reminders: one per unanswered staff conversation.
-// Recover recent unanswered conversations after a Render restart using ticket history.
-const buyerReminderWait = 30 * 60 * 1000;
-const buyerReminderRecoveryWindow = 24 * 60 * 60 * 1000;
-const buyerReminderStates = new Map();
-const buyerReminderQueues = new Map();
-function cancelBuyerReminder(id) {
-  const state = buyerReminderStates.get(id);
-  if (state?.timer) clearTimeout(state.timer);
-  buyerReminderStates.delete(id);
-}
-function isPurchaseReminderChannel(channel) {
-  return channel?.type === ChannelType.GuildText &&
-    /^(?:purchase|purchasing|cashout|cash-out|support|giveaway|partnership|verification|unblacklist)-\d+(?:-vouched)?$/i.test(channel.name || "") &&
-    (!GUILD_ID || channel.guild?.id === GUILD_ID);
-}
-async function reminderTicketState(channel) {
-  if (!isPurchaseReminderChannel(channel)) return null;
-  if (typeof ticketModule.getVouchTicket !== "function") throw Error("Update tickets.js: getVouchTicket is missing.");
-  const state = await ticketModule.getVouchTicket(channel);
-  return state?.status === "open" && !state.deleted && state.channelId === channel.id && /^\d{17,20}$/.test(state.ownerId || "") ? state : null;
-}
-function reminderStaff(member, ticket) {
-  if (!member || member.id === ticket.ownerId || member.user?.bot) return false;
-  return isVerificationStaff(member) || isTicketSupport(member) ||
-    (["purchase", "cashout"].includes(ticket.type) && member.roles?.cache?.has(SELLER_ROLE_ID));
-}
-function queueBuyerReminder(id, fn) {
-  const task = (buyerReminderQueues.get(id) || Promise.resolve()).catch(() => {}).then(fn)
-    .catch(error => console.warn("[AUTO TICKET REMINDER]", id, error.message));
-  buyerReminderQueues.set(id, task);
-  void task.finally(() => { if (buyerReminderQueues.get(id) === task) buyerReminderQueues.delete(id); });
-  return task;
-}
-function armBuyerReminder(channelId, state, delay) {
-  if (state.timer) clearTimeout(state.timer);
-  state.timer = setTimeout(() => void queueBuyerReminder(channelId, () => deliverBuyerReminder(channelId, state)), Math.max(0, delay));
-  state.timer.unref?.();
-}
-function beginBuyerReminder(channelId, buyerId, message) {
-  const state = {buyerId, messageId:message.id, startedAt:message.createdTimestamp, sent:false};
-  buyerReminderStates.set(channelId,state);
-  armBuyerReminder(channelId,state,state.startedAt + buyerReminderWait - Date.now());
-}
-function reminderHistoryBoundary(message, buyerId) {
-  if (message.author.id === buyerId) return true;
-  if (message.author.id !== client.user.id) return false;
-  return message.embeds.some(e => {
-    const title = String(e.title || "").toLowerCase();
-    return title === "ticket closed" || title === "ticket reopened" ||
-      (title === "ticket reminder" && message.mentions.users.has(buyerId));
-  });
-}
-async function deliverBuyerReminder(channelId, state) {
-  if (buyerReminderStates.get(channelId) !== state || state.sent) return;
-  try {
-    const channel = await client.channels.fetch(channelId, {force:true});
-    const ticket = await reminderTicketState(channel);
-    if (!ticket || ticket.ownerId !== state.buyerId) return cancelBuyerReminder(channelId);
-    const buyer = await channel.guild.members.fetch(state.buyerId);
-    if (buyer.user.bot || !channel.permissionsFor(buyer)?.has([PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages])) return cancelBuyerReminder(channelId);
-    // A recent owner reply, earlier reminder, or close/reopen cancels this countdown.
-    // Skip rather than guessing when the history window no longer contains the anchor.
-    const recent = await channel.messages.fetch({limit:100,cache:false});
-    if (!recent.has(state.messageId) || recent.some(m => BigInt(m.id)>BigInt(state.messageId) && reminderHistoryBoundary(m,state.buyerId))) return cancelBuyerReminder(channelId);
-    if (buyerReminderStates.get(channelId) !== state || state.sent) return;
-    const embed = whiteEmbed("Ticket Reminder", `Please respond to your open ticket when you have a chance so our staff can assist you.\n\n[Return to your ticket](https://discord.com/channels/${channel.guild.id}/${channel.id})\n\nThank you for your patience!`).setTimestamp();
-    await channel.send({content:`<@${buyer.id}>`,embeds:[embed],allowedMentions:{parse:[],users:[buyer.id]}});
-    state.sent = true;
-    console.log("[AUTO TICKET REMINDER] Sent",channelId,buyer.id);
-    await buyer.send({embeds:[embed],allowedMentions:NONE}).catch(error => console.warn("[AUTO TICKET REMINDER] DM failed:",error.code || error.message));
-  } catch(error) {
-    console.warn("[AUTO TICKET REMINDER] Delivery failed:",channelId,error.code || error.message);
-    if (buyerReminderStates.get(channelId)!==state || state.sent) return;
-    if ([10003,10007,10008,50001,50013].includes(Number(error.code))) return cancelBuyerReminder(channelId);
-    if (Date.now()-state.startedAt > buyerReminderRecoveryWindow) return cancelBuyerReminder(channelId);
-    armBuyerReminder(channelId,state,5*60*1000);
-  }
-}
-client.on(Events.MessageCreate, message => {
-  if (!message.guild || message.author.bot || !isPurchaseReminderChannel(message.channel)) return;
-  const id=message.channel.id;
-  if (buyerReminderStates.get(id)?.buyerId===message.author.id) cancelBuyerReminder(id);
-  if (/^[,!/]/.test(message.content.trim())) {
-    if (/^,(?:close|delete)(?:\s|$)/i.test(message.content.trim()) && (isVerificationStaff(message.member) || isTicketSupport(message.member) || message.member?.roles?.cache?.has(SELLER_ROLE_ID))) cancelBuyerReminder(id);
-    return;
-  }
-  // Only the actual opener's response cancels a reminder; eligible staff start it.
-  if (!isVerificationStaff(message.member) && !isTicketSupport(message.member) && !message.member?.roles?.cache?.has(SELLER_ROLE_ID)) return;
-  void queueBuyerReminder(id,async()=>{
-    const existing=buyerReminderStates.get(id);
-    if (existing?.buyerId===message.author.id) return cancelBuyerReminder(id);
-    if (existing) return;
-    const ticket=await reminderTicketState(message.channel);
-    if (!ticket || !reminderStaff(message.member,ticket)) return;
-    beginBuyerReminder(id,ticket.ownerId,message);
-  });
-});
-client.on(Events.ChannelDelete, channel => cancelBuyerReminder(channel.id));
-client.on(Events.ChannelUpdate, (oldChannel,newChannel) => {
-  if (!isPurchaseReminderChannel(newChannel)) cancelBuyerReminder(newChannel.id);
-});
-// Restore recent pending reminders without repeatedly pinging existing conversations.
-client.once(Events.ClientReady, () => {
-  void (async()=>{
-    if (!GUILD_ID) return;
-    const guild=await client.guilds.fetch(GUILD_ID);
-    const channels=await guild.channels.fetch();
-    let recovered=0;
-    for (const channel of channels.values()) {
-      if (!isPurchaseReminderChannel(channel)) continue;
-      await queueBuyerReminder(channel.id,async()=>{
-        if (buyerReminderStates.has(channel.id)) return;
-        const ticket=await reminderTicketState(channel);
-        if (!ticket) return;
-        const messages=await channel.messages.fetch({limit:100,cache:false});
-        const ordered=[...messages.values()].sort((a,b)=>BigInt(a.id)<BigInt(b.id)?1:-1);
-        let candidate=null, boundary=messages.size<100, alreadyReminded=false;
-        for (const m of ordered) {
-          if (reminderHistoryBoundary(m,ticket.ownerId)) {
-            boundary=true;
-            // A previous reminder remains the last response in this conversation.
-            alreadyReminded=m.author.id===client.user.id && m.embeds.some(e=>String(e.title||"").toLowerCase()==="ticket reminder");
-            break;
-          }
-          if (Date.now()-m.createdTimestamp>buyerReminderRecoveryWindow) { boundary=true;break; }
-          if (m.author.bot || /^[,!/]/.test(m.content.trim())) continue;
-          const member=m.member || await guild.members.fetch(m.author.id).catch(()=>null);
-          if (reminderStaff(member,ticket)) candidate=m;
-        }
-        if (!candidate || !boundary || alreadyReminded || buyerReminderStates.has(channel.id)) return;
-        beginBuyerReminder(channel.id,ticket.ownerId,candidate);recovered++;
-      });
-    }
-    console.log(`[AUTO TICKET REMINDER] Restored ${recovered} recent pending reminders.`);
-  })().catch(error=>console.warn("[AUTO TICKET REMINDER] Recovery:",error.message));
-});
-
-async function sendVouchReminder(message, target, type) {
-  await message.channel.send(panelFooterPayload({
-    content: `<@${target.id}>`,
-
-    embeds: [
-      makeVouchReminder(type)
-    ],
-
-    allowedMentions: {
-      parse: [],
-      users: [target.id]
-    }
-  }));
-}
-
-// ============================================================
-// HELP EMBED
-// ============================================================
-
-function canUseHelp(interaction) {
-  if (!interaction.inGuild() || interaction.guildId !== GUILD_ID) return false;
-  if (isVerificationStaff(interaction.member)) return true;
-  // Optional additional staff roles, configured as comma-separated IDs in Render.
-  const ids = (process.env.HELP_STAFF_ROLE_IDS || "").split(",").map(x => x.trim()).filter(Boolean);
-  return ids.some(id => interaction.member?.roles?.cache?.has(id));
-}
-
-function makeHelpEmbeds(registered = []) {
-  const groups = [
-    ["General Commands", ["/help", "/question", "/request", "/vouch", "/chuppy bill", "/chuppy request", ",pay", ",dman", ",vynx", ",boom", ",afk [reason]", ",client", ",verify"]],
-    ["Commissions", ["/schedule", "/fastpass", "/prices", "/portfolio", "/queue add", "/queue list", "/queue panel"]],
-    ["Giveaways", [",winner @user", "/giveaway start", "/giveaway end", "/giveaway reroll", "/giveaway cancel", "/giveaway list", "/giveaway refresh"]],
-    ["Utilities", ["/timer create", "/timer list", "/timer cancel", "/calculator"]],
-    ["Vouch Tutorial Commands", Object.keys(VOUCH_TUTORIAL_COMMANDS)],
-    ["Panel & Vouch Maintenance", [",refreshall", ",fixemojis", ",refreshquestions", ",refreshwelcome", "/refreshvouches", ",clearvouchhearts", ",loyaltut"]],
-    ["Vouch Reminder Commands", [",r @user r", ",r @user rmarket", ",r @user rinv", ",r @user rgive", ",r @user rconv", ",r @user rmm", ",r @user rall"]],
-    ["Moderation & verification", [",r @user b reason", ",r @user ub", ",r @user c", ",appealpanel", ",unblacklistpanel", ",vclose", ",vcancel"]],
-    ["Self Role Commands", [...Object.keys(ROLE_COMMANDS), ",refreshroles", ",fixroles", "!ranked"]],
-    ["Booster perks", [...BOOSTER_PERKS_COMMANDS, ",testboost"]],
-    ["Ticket Reminders", [",ticketremind @user [message]", ",remind @user [message]"]],
-    ["Tickets (handled by tickets.js)", ["/ticketpanel", ",claim", ",forceclaim", ",close", ",reopen", ",delete", ",recoverlogs", ",savelog"]],
-    ["Transactions", [",add @user amount", ",add @user amount purchase", ",add @user amount cashout", ",history @user", ",removep @user amount", ",removec @user amount"]],
-    ["Support & applications", [",partner", ",mod", ",seller", ",sellerrules", ",rules", ",promoter", "/seller", ",r @user seller"]],
-    ["Services", [",nitro", "!nitro", ",decor", "!decor", ",boosties", "!boosties", ",sellers", "!sellers", ",staff", "!staff", "!robuxcashout"]],
-    ["Testing", ["!testwelcome", "!testgoodbye"]]
-  ];
-  // Discover slash commands, including module subcommands, from this bot only.
-  const slash = new Set(["/vouch", "/help", "/question", "/request", "/chuppy bill", "/chuppy request", "/ticketpanel"]);
-  const registeredDescriptions = {};
-  function walk(prefix, options, description) {
-    const children = (options || []).filter(o => o.type === 1 || o.type === 2);
-    if (!children.length) { slash.add(prefix); registeredDescriptions[prefix] = description; return; }
-    for (const child of children) walk(`${prefix} ${child.name}`, child.options, child.description);
-  }
-  for (const c of registered) if (c.type === 1) walk(`/${c.name}`, c.options, c.description);
-  const listed = new Set(groups.flatMap(([, commands]) => commands));
-  const extra = [...slash].filter(x => !listed.has(x)).sort();
-  if (extra.length) groups.push(["Vouch & other registered slash commands", extra]);
-  const descriptions = {
-    ",refreshall": "Refresh panels, questions, tutorials, announcements, vouches, bunny reactions, open tickets and active giveaways",
-    ",fixemojis": "Same as refreshall", ",refreshwelcome": "Fix welcome layout, remove duplicate footers and refresh channel links", ",refreshquestions": "Restyle existing questions without changing reply or ticket buttons", ",loyaltut": "Post or refresh Loyal Chuppy server tag tutorial",
-    ",rules": "Refresh the original server rules embed in place",
-    "/seller": "Add a seller or update their limit on the seller list", ",r @user seller": "Assign seller role and announce; add test to preview",
-    ",sellerrules": "Post seller rules and strike policy", ",r @user ub": "Remove blacklist and grant verified Chuppy role",
-    "/schedule": "Post commission working hours", "/fastpass": "Post fast pass options", "/prices": "Post commission prices", "/portfolio": "Showcase commission features and pictures",
-    "/queue add": "Add a commission order", "/queue list": "View active orders", "/queue panel": "Post queue information",
-    "/giveaway start": "Start a giveaway", "/giveaway end": "End a giveaway early", "/giveaway reroll": "Replace one selected winner or reroll all", "/giveaway cancel": "Cancel a giveaway", "/giveaway list": "View active giveaways",
-    "!ranked": "Post ranked roles", "!robuxcashout": "Post Robux cash-out information",
-    "/help": "Command menu", "/question": "Ask a question", "/request": "Request stock",
-    "/vouch": "Submit a vouch", "/chuppy bill": "Create a customer bill", "/chuppy request": "Request a custom payment without stock",
-    ",pay": "Payment methods", ",dman": "Dman payment methods", ",vynx": "Vynx payment methods", ",boom": "Boom message",
-    ",afk [reason]": "Set AFK", ",client": "Client role panel", ",verify": "Verification welcome embed",
-    "/timer create": "Create a reminder", "/timer list": "View your timers",
-    "/timer cancel": "Cancel your timer", "/calculator": "Calculate a math expression",
-    ",add @user amount": "Record spending", ",add @user amount purchase": "Record purchase",
-    ",add @user amount cashout": "Record cash-out", ",history @user": "Transaction history",
-    ",removep @user amount": "Remove purchase amount", ",removec @user amount": "Remove cash-out amount",
-    "!vouchtut": "Update all tutorials", "!personalvouchtut": "Chuppys Market",
-    "!marketvouchtut": "Regular Market", "!invitevouchtut": "Invite Challenge",
-    "!giveawayvouchtut": "Giveaway", "!convertervouchtut": "Converter Fees", "!middlemanvouchtut": "Middleman",
-    ",r @user r": "Market", ",r @user rmarket": "Market", ",r @user rinv": "Invite",
-    ",r @user rgive": "Giveaway", ",r @user rconv": "Converter", ",r @user rmm": "Middleman", ",r @user rall": "All categories",
-    ",r @user b reason": "Blacklist member", ",r @user c": "Give Chuppy and remove Non Chuppy role",
-    ",appealpanel": "Appeal panel", ",unblacklistpanel": "Unblacklist request panel",
-    ",vclose": "Close verification ticket", ",vcancel": "Cancel verification ticket",
-    ",refreshroles": "Refresh role panels", ",fixroles": "Repair role panels", "!ranked": "Ranked roles",
-    ",winner @user": "Assign winner role",
-    ",testboost": "Test boost message", "/ticketpanel": "Open ticket panel",
-    ",ticketremind @user [message]": "Send ticket and DM reminder", ",remind @user [message]": "Send ticket and DM reminder",
-    ",claim": "Claim ticket", ",forceclaim": "Force claim ticket", ",close": "Close ticket",
-    ",reopen": "Reopen ticket", ",delete": "Delete ticket", ",recoverlogs": "Recover logs", ",savelog": "Save log",
-    ",partner": "Partnership information", ",mod": "Moderator information", ",seller": "Seller information",
-    ",promoter": "Promoter information", "!testwelcome": "Test welcome", "!testgoodbye": "Test goodbye"
-  };
-  const sections = [];
-  for (const [name, commands] of groups) {
-    let section = `**${name}**`;
-    for (const command of commands) {
-      const detail = descriptions[command] || registeredDescriptions[command] ||
-        (ROLE_COMMANDS[command] ? `Post ${ROLE_COMMANDS[command]} role panel` :
-          BOOSTER_PERKS_COMMANDS.includes(command) ? "Post booster perks" :
-          /^[,!](nitro|decor|boosties|digital|sellers|staff)$/.test(command) ? `Post ${command.slice(1)} information` : "Run this command");
-      const line = `\`\`\`\n${command}\n\`\`\`\n-# ${detail}\n`;
-      if (section.length + line.length + 1 > 3500) {
-        sections.push(section);
-        section = `**${name} (continued)**`;
-      }
-      section += "\n" + line;
-    }
-    sections.push(section);
-  }
-  const pages = [];
-  let body = "Here is a list of available commands.";
-  for (const section of sections) {
-    if (body.length + section.length + 2 > 3900) {
-      pages.push(body);
-      body = "";
-    }
-    body += (body ? "\n\n" : "") + section;
-  }
-  if (body) pages.push(body);
-  return pages.map((description, i) => new EmbedBuilder()
-    .setColor(WHITE)
-    .setTitle(i === 0 ? ".gg/chuppys Bot Commands" : ".gg/chuppys Bot Commands (continued)")
-    .setThumbnail(bunny.url("help"))
-    .setDescription(description)
-    .setFooter({text: BRAND}));
-}
-
-// ============================================================
-// PROMOTER EMBED
-// ============================================================
-
-function makePromoterEmbed() {
-  return whiteEmbed(
-    ".gg/chuppys promoter information",
-
-    "**Interested in becoming a .gg/chuppys promoter?**\n\n" +
-
-    "**Promoter Responsibilities**\n" +
-    "• Actively advertise and promote .gg/chuppys.\n" +
-    "• Help bring genuine new members into the server.\n" +
-    "• Share the server with your audience.\n" +
-    "• Help the community grow and attract customers.\n" +
-    "• Represent Chuppys positively.\n" +
-    "• Follow platform rules and avoid spam.\n\n" +
-
-    "**Promoter Application Questions**\n\n" +
-
-    "1. Do you have a following base? " +
-    "How many followers and on which platform?\n\n" +
-
-    "2. How many invites do you think you will gain monthly?\n\n" +
-
-    "**Payment Information**\n\n" +
-
-    "Promoters are paid **monthly**. " +
-    "Details will be discussed with management."
-  );
-}
-
-// ============================================================
-// PAYMENT METHODS
-// ============================================================
-
-function paymentMethods() {
-  return [
-    {
-      name: "Cash App",
-      details: "$twxnsrevenge",
-      url: "https://cash.app/$twxnsrevenge"
-    },
-
-    {
-      name: "PayPal",
-      details: "PayPal.me/twxnsrevenge",
-      url: "https://paypal.me/twxnsrevenge"
-    },
-
-    {
-      name: "Venmo",
-      details: "@chuppys",
-      url: "https://venmo.com/u/chuppys"
-    },
-
-    {
-      name: "Chime",
-      details: "chuppysss",
-      url:
-        "https://app.chime.com/link/qr?u=chuppysss"
-    },
-
-    {
-      name: "Apple Pay",
-      details: "929-554-5969",
-      url: ""
-    },
-
-    {
-      name: "Zelle",
-      details: "631-401-8951",
-      url: ""
-    },
-
-    ...EXTRA_PAYMENT_METHODS.filter(
-      method => method.name.trim()
-    )
-  ];
-}
-
-function validPaymentUrl(value) {
-  try {
-    return new URL(value).protocol === "https:";
-
-  } catch {
-    return false;
-  }
-}
-
-function makePaymentEmbed() {
-  const embed = whiteEmbed(
-    "Payment Methods",
-
-    "Choose a payment method below.\n\n" +
-    "Please confirm payment details before sending."
-  );
-
-  for (const method of paymentMethods()) {
-    embed.addFields({
-      name:
-        method.name.slice(0, 256),
-
-      value:
-        `\`${String(method.details || "Ask staff")
-          .replace(/`/g, "")
-          .slice(0, 1000)}\``
-    });
-  }
-
-  return embed;
-}
-
-function makePaymentButtons() {
-  const buttons =
-    paymentMethods()
-      .filter(
-        method => validPaymentUrl(method.url)
-      )
-      .slice(0, 5)
-      .map(
-        method =>
-          new ButtonBuilder()
-            .setLabel(
-              method.name.slice(0, 80)
-            )
-            .setStyle(ButtonStyle.Link)
-            .setURL(method.url)
-      );
-
-  return buttons.length
-    ? [
-        new ActionRowBuilder().addComponents(
-          buttons
-        )
-      ]
-    : [];
-}
-
-async function sendPaymentEmbed(channel, nonce) {
-  if (!channel?.send) {
-    throw new Error("Payment channel unavailable.");
-  }
-
-  const sent = await channel.send(panelFooterPayload({
-    embeds: [makePaymentEmbed()],
-    components: makePaymentButtons(),
-    ...(nonce ? { nonce, enforceNonce: true } : {}),
-    allowedMentions: NONE
-  }));
-
-  console.log(`[PAY] Payment embed sent: ${sent.id}`);
-  return sent;
-}
-
-// ============================================================
-// DMAN SELLER PAYMENT METHODS
-// ============================================================
-
-async function sendDmanPaymentEmbed(channel) {
-  const embed = whiteEmbed(
-    "Dman Payment Methods",
-    "Choose a payment method below.\n\n" +
-    "Please send a screenshot of your receipt after payment."
-  ).addFields(
-    { name: "Cash App", value: "`$WhosDman`\nUse an accurate payment note (food or groceries only if applicable)." },
-    { name: "PayPal", value: "`PayPal.me/DennisBajao`\nPayPal balance only. Use an accurate note and friends & family only for purchases." },
-    { name: "Zelle", value: "`cali4dj@gmail.com`" }
-  );
-  const buttons = new ActionRowBuilder().addComponents(
-    new ButtonBuilder().setLabel("Cash App").setStyle(ButtonStyle.Link).setURL("https://cash.app/$WhosDman"),
-    new ButtonBuilder().setLabel("PayPal").setStyle(ButtonStyle.Link).setURL("https://www.paypal.me/DennisBajao")
-  );
-  return channel.send(panelFooterPayload({ embeds: [embed], components: [buttons], allowedMentions: NONE }));
-}
-
-// ============================================================
-// VYNX SELLER PAYMENT METHODS
-// ============================================================
-
-async function sendVynxPaymentEmbed(channel) {
-  const embed = whiteEmbed(
-    "Vynx Payment Methods",
-    "Choose a payment method below.\n\n" +
-    "Please send a screenshot of your receipt after payment."
-  ).addFields(
-    { name: "Apple Pay", value: "`806-702-0248`" },
-    { name: "Cash App", value: "`$MarcusScott77`" },
-    { name: "Chime", value: "`Skyler-Martinez-18`" }
-  );
-  const buttons = new ActionRowBuilder().addComponents(
-    new ButtonBuilder().setLabel("Cash App").setStyle(ButtonStyle.Link).setURL("https://cash.app/$MarcusScott77")
-  );
-  return channel.send(panelFooterPayload({ embeds: [embed], components: [buttons], allowedMentions: NONE }));
-}
-
-// ============================================================
-// SERVICE UPDATER
-// ============================================================
-
-async function updateServiceMessage(
-  channel,
-  embed,
-  serviceName
-) {
-  if (!channel?.messages) {
-    throw new Error(
-      `${serviceName} channel unavailable.`
-    );
-  }
-
-  return upsertBotMessage(
-    channel,
-
-    message =>
-      message.embeds.some(existing => {
-        const description =
-          existing.description || "";
-
-        if (serviceName.toLowerCase() === "decor") {
-          return description.toLowerCase().includes("# decor") || description.toLowerCase().includes("jays digital shop • decors");
-        }
-
-        if (serviceName.toLowerCase() === "nitro") {
-          return description.toLowerCase().includes("nitro");
-        }
-        if (serviceName === "Digital") {
-          return description.toLowerCase().includes("jays digital shop");
-        }
-        return (
-          description.toLowerCase().includes("1 month boost") ||
-          description.toLowerCase().includes("3 month boost")
-        );
-      }),
-
-    {
-      content: "",
-      embeds: [embed],
-      components: [],
-      allowedMentions: NONE
-    },
-
-    10
-  );
-}
-
-// ============================================================
-// DECOR
-// ============================================================
-
-async function sendDecorServices(channel) {
-  const embed = new EmbedBuilder()
-    .setColor(WHITE)
-    .setDescription(
-      `# jays digital shop • decors ${SERVICE_EMOJI}\n\n` +
-      "*original price • our price*\n\n" +
-      "$4.99 • **$1.90**\n" +
-      "$5.99 • **$2.50**\n" +
-      "$6.99 • **$3.00**\n" +
-      "$8.99 • **$4.00**\n" +
-      "$9.99 • **$5.00**\n" +
-      "$10.99 • **$6.00**\n" +
-      "$11.99 • **$6.25**\n" +
-      "$12.99 • **$6.50**\n" +
-      "$15.99 • **$8.00**\n" +
-      "$17.99 • **$9.00**\n" +
-      "$21.99 • **$11.00**\n" +
-      "$22.99 • **$11.50**\n\n" +
-      "All legally purchased and sent the same day!\n\n" +
-      `${PAYMENT_METHODS_TEXT}\n\n` +
-      "**jays digital shop**"
-    );
-  return updateServiceMessage(channel, embed, "DECOR");
-}
-
-// ============================================================
-// NITRO
-// ============================================================
-
-async function sendNitroServices(channel) {
-  const embed =
-    new EmbedBuilder()
-      .setColor(WHITE)
-      .setDescription(
-        `# jays digital shop • nitro ${SERVICE_EMOJI}\n\n` +
-
-        "**1 Month + No War — $6.00**\n\n" +
-
-        "**1 Month + War — $8.00**\n\n" +
-
-        `${PAYMENT_METHODS_TEXT}\n\n` +
-
-        "**jays digital shop**"
-      );
-
-  return updateServiceMessage(
-    channel,
-    embed,
-    "Nitro"
-  );
-}
-
-// ============================================================
-// BOOSTIES
-// ============================================================
-
-async function sendBoostiesServices(channel) {
-  const one = [
-    [2, "$0.60"],
-    [4, "$1.20"],
-    [6, "$1.80"],
-    [8, "$2.40"],
-    [10, "$3.00"],
-    [12, "$3.60"],
-    [14, "$4.20"],
-    [16, "$4.80"],
-    [18, "$5.40"],
-    [20, "$6.00"],
-    [30, "$9.00"]
-  ];
-
-  const three = [
-    [2, "$1.00"],
-    [4, "$2.00"],
-    [6, "$3.00"],
-    [8, "$4.00"],
-    [10, "$5.00"],
-    [12, "$6.00"],
-    [14, "$7.00"],
-    [16, "$8.00"],
-    [18, "$9.00"],
-    [20, "$10.00"],
-    [30, "$15.00"]
-  ];
-
-  const lines =
-    list =>
-      list.map(
-        ([count, price]) =>
-          `${BOOST_EMOJI} **${count} • ${price}**`
-      ).join("\n");
-
-  const embed =
-    new EmbedBuilder()
-      .setColor(WHITE)
-      .setDescription(
-        `# jays digital shop • 1 month boost ${BOOST_EMOJI}\n\n` +
-
-        `${lines(one)}\n\n` +
-
-        `# jays digital shop • 3 month boost ${BOOST_EMOJI}\n\n` +
-
-        `${lines(three)}\n\n` +
-
-        `${PAYMENT_METHODS_TEXT}\n\n` +
-
-        "**jays digital shop**"
-      );
-
-  return updateServiceMessage(
-    channel,
-    embed,
-    "Boosties"
-  );
-}
-
-// ============================================================
-// JAYS DIGITAL SHOP
-// ============================================================
-
-async function sendDigitalShop(channel) {
-  const sections = [
-    ["max lifetime", ["max lifetime — $0.58", "max full access lifetime — $3.78"]],
-    ["crunchyroll lifetime", ["mega fan member, full access — $7.40", "mega fan private slot — $1.64"]],
-    ["dazn lifetime", ["random — $1.07", "fútbol es — $1.40", "motor es — $1.81", "total es — $5.12", "premium es — $3.70"]],
-    ["disney + lifetime", ["only disney + — $0.15", "disney + & hulu — $0.25", "disney + & hulu & espn + — $1.07", "disney + premium — $7.66"]],
-    ["youtube premium", ["youtube premium full access lifetime — $4.69", "youtube family owner — $7.40"]],
-    ["capcut lifetime", ["capcut lifetime — $1.57", "capcut full access lifetime — $4.60"]],
-    ["gemini plus link", ["gemini plus — 12 months — $11.49"]],
-    ["spotify premium", ["spotify autopay, full access — $4.11", "spotify key, lifetime warranty — $9.85"]],
-    ["additional services", ["apple tv — $4.11", "ufc lifetime — $1.40", "movistar+ es lifetime — $2.47", "uber eats discounts — $5.75", "steam lifetime — $0.09", "expressvpn lifetime — $0.15", "amc+ lifetime — $0.15", "atresplayer lifetime — $0.15", "fivem ready account full access — $0.42", "cyberghost vpn lifetime — $1.07", "canva pro — 3 years — $4.92", "lovable lite full access — 12 months — $13.14"]]
-  ];
-  const description = sections.map(([heading, items]) =>
-    `**${heading}**\n${items.map(item => `• ${item}`).join("\n")}`
-  ).join("\n\n");
-  const embed = new EmbedBuilder()
-    .setColor(WHITE)
-    .setTitle("jays digital shop")
-    .setDescription(`${description}\n\n${PAYMENT_METHODS_TEXT}`)
-    .setFooter({ text: "jays digital shop • open a ticket for services" });
-  const row = new ActionRowBuilder().addComponents(
-    new ButtonBuilder()
-      .setCustomId("jays_digital_service_ticket")
-      .setLabel("buy / service ticket")
-      .setStyle(ButtonStyle.Secondary)
-  );
-  return upsertBotMessage(channel, message =>
-    message.embeds.some(existing => (existing.title || "").toLowerCase() === "jays digital shop"),
-    { content: "", embeds: [embed], components: [row], allowedMentions: NONE },
-    10
-  );
-}
-
-async function openDigitalServiceTicket(interaction) {
-  const guild = interaction.guild;
-  if (!guild || !interaction.member) {
-    return interaction.reply({ content: "Please open this from inside the server.", flags: EPHEMERAL });
-  }
-  await interaction.deferReply({ flags: EPHEMERAL });
-  const categoryName = "chuppy services";
-  await guild.channels.fetch();
-  let category = guild.channels.cache.find(channel =>
-    channel.type === ChannelType.GuildCategory && channel.name.toLowerCase() === categoryName
-  );
-  if (!category) {
-    category = await guild.channels.create({ name: categoryName, type: ChannelType.GuildCategory });
-  }
-  const existing = guild.channels.cache.find(channel =>
-    channel.type === ChannelType.GuildText && channel.parentId === category.id &&
-    channel.topic === `jays digital shop service ticket | ${interaction.user.id}`
-  );
-  if (existing) {
-    return interaction.editReply({ content: `You already have an open service ticket: <#${existing.id}>` });
-  }
-  const safeName = interaction.user.username.toLowerCase().replace(/[^a-z0-9-]/g, "-").replace(/-+/g, "-").slice(0, 18) || "customer";
-  const channel = await guild.channels.create({
-    name: `service-${safeName}`.slice(0, 90),
-    type: ChannelType.GuildText,
-    parent: category.id,
-    topic: `jays digital shop service ticket | ${interaction.user.id}`,
-    permissionOverwrites: [
-      { id: guild.roles.everyone.id, deny: [PermissionFlagsBits.ViewChannel] },
-      { id: interaction.user.id, allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.ReadMessageHistory, PermissionFlagsBits.AttachFiles] },
-      { id: client.user.id, allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.ReadMessageHistory, PermissionFlagsBits.ManageChannels] },
-      ...[...new Set([...VERIFICATION_STAFF_ROLE_IDS, SELLER_ROLE_ID])].filter(Boolean).map(id => ({ id, allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.ReadMessageHistory] }))
-    ]
-  });
-  const ticketEmbed = new EmbedBuilder()
-    .setColor(WHITE)
-    .setTitle("jays digital shop • service ticket")
-    .setDescription(`Welcome <@${interaction.user.id}>!\n\nTell Jay which service you want to purchase and include any required details. Staff will assist you here.\n\n**Accepted payment methods**\nApple Pay • Venmo • Cash App • Chime • PayPal • Zelle`);
-  await channel.send({ content: `<@${interaction.user.id}>`, embeds: [ticketEmbed], allowedMentions: { parse: [], users: [interaction.user.id] } });
-  return interaction.editReply({ content: `Your service ticket is ready: <#${channel.id}>` });
-}
-
-// ============================================================
-// SELLERS EMBED
-// ============================================================
-
-const DEFAULT_SELLER_ROWS = [
-    ["1490962480963260466", "seller", "no limit"],
-    ["1530733554869473320", "seller", "no limit"],
-    ["1079241163455873074", "seller", "no limit"],
-    ["1398772218359451668", "seller", "no limit"],
-    ["1473335012769267807", "seller", "$350"],
-    ["607007033891225601", "seller", "$350"],
-    ["1484688432470036628", "seller", "$200"],
-    ["1457452077918847199", "seller", "$75"],
-    ["979242820093227089", "seller", "$20"]
-];
-
-const SELLER_COMMAND = new SlashCommandBuilder()
-  .setName("seller")
-  .setDescription("Add a seller or update their limit on the seller list")
-  .addUserOption(o => o.setName("user").setDescription("Seller to list").setRequired(true))
-  .addStringOption(o => o.setName("limit").setDescription("Selling limit, for example $350 or no limit").setRequired(true).setMaxLength(40));
-const sellerRosterLocks = new Set();
-const sellerOnboardingLocks = new Set();
-// A failed announcement can be retried without granting the role again.
-const sellerAnnouncementPending = new Set();
-function canManageSellers(member) {
-  return Boolean(member?.guild && (member.id === member.guild.ownerId ||
-    [OWNER_ROLE_ID, ADMIN_ROLE_ID].some(id => member.roles.cache.has(id))));
-}
-function sellerRosterFile(guildId) {
-  return path.join(process.env.SELLER_DATA_DIR || process.env.DATA_DIR || process.env.BLACKLIST_DATA_DIR || __dirname,
-    "seller-roster-" + guildId + ".json");
-}
-function normalizeSellerLimit(value) {
-  const v = String(value || "").trim();
-  if (/^no limit$/i.test(v)) return "no limit";
-  if (!/^\$?\d{1,12}(?:\.\d{1,2})?$/.test(v) || Number(v.replace("$", "")) <= 0) {
-    throw Error("Enter a positive dollar limit, such as $350, or no limit.");
-  }
-  return "$" + v.replace(/^\$/, "");
-}
-function validateSellerRows(rows) {
-  if (!Array.isArray(rows) || rows.some(row => !Array.isArray(row) || row.length !== 3 ||
-    !/^\d{17,20}$/.test(row[0]) || row[1] !== "seller" || typeof row[2] !== "string") ||
-    new Set(rows.map(row => row[0])).size !== rows.length) throw Error("Invalid seller roster data; restore the saved roster.");
-  for (const row of rows) normalizeSellerLimit(row[2]);
-  return rows;
-}
-function loadSellerRows(guildId) {
-  const file = sellerRosterFile(guildId);
-  return fs.existsSync(file) ? validateSellerRows(JSON.parse(fs.readFileSync(file, "utf8"))) : DEFAULT_SELLER_ROWS.map(row => [...row]);
-}
-function saveSellerRows(guildId, rows) {
-  validateSellerRows(rows);
-  const file = sellerRosterFile(guildId), temp = file + ".tmp";
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  const fd = fs.openSync(temp, "w");
-  try { fs.writeFileSync(fd, JSON.stringify(rows, null, 2)); fs.fsyncSync(fd); }
-  finally { fs.closeSync(fd); }
-  fs.renameSync(temp, file);
-}
-async function handleSellerListCommand(interaction) {
-  if (!interaction.inGuild() || interaction.guildId !== GUILD_ID || !canManageSellers(interaction.member)) {
-    return interaction.reply(ephemeral("Only the owner and admins can manage the seller list."));
-  }
-  const guild = interaction.guild, key = guild.id;
-  if (sellerRosterLocks.has(key)) return interaction.reply(ephemeral("A seller update is already processing."));
-  sellerRosterLocks.add(key);
-  try {
-    await interaction.deferReply({ flags: EPHEMERAL });
-    const actor = await guild.members.fetch({user:interaction.user.id,force:true});
-    if (!canManageSellers(actor)) return interaction.editReply("You no longer have permission.");
-    const user = interaction.options.getUser("user", true);
-    const target = await guild.members.fetch({user:user.id,force:true}).catch(() => null);
-    if (!target || user.bot || await isBlacklisted(target)) return interaction.editReply("Choose a current member who is not blacklisted or a bot.");
-    const limit = normalizeSellerLimit(interaction.options.getString("limit", true));
-    const rows = loadSellerRows(guild.id);
-    const existing = rows.find(row => row[0] === user.id);
-    if (existing) existing[2] = limit;
-    else rows.push([user.id, "seller", limit]);
-    const embed = makeSellersEmbed(rows);
-    if (embed.data.description.length > 4096) throw Error("The seller list is full. No change was saved.");
-    saveSellerRows(guild.id, rows);
-    try {
-      await sendEmbedToChannel(guild, SELLERS_CHANNEL_ID, embed, "Sellers");
-    } catch (error) {
-      console.error("[SELLER LIST PANEL]", error);
-      return interaction.editReply("Seller saved, but the panel could not be updated. Check channel permissions and run ,sellers to retry.");
-    }
-    return interaction.editReply({content:`${existing ? "Updated" : "Added"} <@${user.id}> on the seller list with limit **${limit}**.\n<#${SELLERS_CHANNEL_ID}>`,allowedMentions:NONE});
-  } catch (error) {
-    console.error("[SELLER LIST]",error);
-    const response = {content:safeText(error.message || "Seller update failed."),allowedMentions:NONE};
-    if (interaction.deferred) return interaction.editReply(response);
-    return interaction.reply({...response,flags:EPHEMERAL});
-  } finally { sellerRosterLocks.delete(key); }
-}
-function makeSellerWelcomePayload(target, preview = false) {
-  const embed = new EmbedBuilder().setColor(WHITE).setTitle("New Chuppy Seller")
-    .setDescription(`Thank you <@${target.id}> for choosing to sell at **${BRAND}**!`)
-    .setThumbnail(bunny.url("seller")).setTimestamp();
-  return announcementFooterPayload({content:preview ? "Seller announcement preview — no roles changed or pings sent." : `<@${target.id}>`,embeds:[embed],allowedMentions:preview ? {parse:[],repliedUser:false} : {parse:[],users:[target.id],repliedUser:false}});
-}
-async function handleSellerRoleCommand(message, targetId, preview = false) {
-  const reply = content => message.reply({content,allowedMentions:NONE});
-  const guild = message.guild;
-  if (guild.id !== GUILD_ID || !canManageSellers(message.member)) return reply("Only the owner and admins can assign the seller role or preview announcements.");
-  const key = guild.id + ":" + targetId;
-  if (sellerOnboardingLocks.has(key)) return reply("This seller is already being processed.");
-  sellerOnboardingLocks.add(key);
-  try {
-    const actor = await guild.members.fetch({user:message.author.id,force:true});
-    if (!canManageSellers(actor)) return reply("You no longer have permission to manage sellers.");
-    const target = await guild.members.fetch({user:targetId,force:true}).catch(() => null);
-    if (!target || target.user.bot) return reply("Choose a current server member, not a bot.");
-    if (await isBlacklisted(target)) return reply("That member is blacklisted. Unblacklist them first.");
-    // Preview is safe for owners, admins, existing sellers and the caller.
-    if (preview) return await message.channel.send(makeSellerWelcomePayload(target, true));
-    const role = await guild.roles.fetch(SELLER_ROLE_ID).catch(() => null);
-    if (!role || role.managed || role.id === guild.id) return reply("The configured seller role is missing or cannot be assigned.");
-    const alreadySeller = target.roles.cache.has(role.id);
-    if (alreadySeller && !sellerAnnouncementPending.has(key)) return reply("That member already has the seller role. To test the welcome embed, use `,r @user seller test`.");
-    const bot = await guild.members.fetchMe();
-    // Granting a role is not blacklist moderation. Check the role itself and
-    // keep Discord's member hierarchy guard for real role changes only.
-    if (!alreadySeller) {
-      if (!bot.permissions.has(PermissionFlagsBits.ManageRoles)) return reply("I need the Manage Roles permission.");
-      if (!role.editable) return reply("Move my highest bot role above the seller role in Server Settings > Roles.");
-      if (!target.manageable) return reply("Discord's role hierarchy prevents me from managing that member. Test with `,r @user seller test` or use a regular member below my bot role.");
-      if (actor.id !== guild.ownerId && actor.roles.highest.comparePositionTo(role) <= 0) return reply("Your highest role must be above the seller role.");
-    }
-    const channel = await guild.channels.fetch(SELLER_ANNOUNCEMENT_CHANNEL_ID).catch(() => null);
-    if (!channel || channel.guildId !== guild.id || ![ChannelType.GuildText,ChannelType.GuildAnnouncement].includes(channel.type) ||
-       !channel.permissionsFor(bot)?.has([PermissionFlagsBits.ViewChannel,PermissionFlagsBits.SendMessages,PermissionFlagsBits.EmbedLinks])) {
-      return reply("I cannot post in the seller announcement channel. Check my channel permissions before assigning the role.");
-    }
-    if (!alreadySeller) {
-      try { await target.roles.add(role, `Seller role assigned by ${actor.user.tag}`); }
-      catch (error) { console.error("[SELLER ROLE]", error); return reply("Discord rejected the role assignment. Check Manage Roles and role hierarchy."); }
-      sellerAnnouncementPending.add(key);
-    }
-    try {
-      await channel.send(makeSellerWelcomePayload(target));
-      sellerAnnouncementPending.delete(key);
-    } catch (error) {
-      console.error("[SELLER ANNOUNCEMENT]", error);
-      return reply("Seller role assigned, but the announcement failed. Fix channel permissions and retry this command before restarting the bot.");
-    }
-    return reply(`Seller role assigned and announcement sent to <#${channel.id}>. Use /seller to add their limit to the seller list.`);
-  } finally { sellerOnboardingLocks.delete(key); }
-}
-
-function makeSellersEmbed(sellers = loadSellerRows(GUILD_ID)) {
-  const lines = [
-    "# .gg/chuppys sellers",
-    ""
-  ];
-
-  for (const [id, role, limit] of sellers) {
-    lines.push(
-      `**<@${id}>**`,
-      `Role: ${role}`,
-      `Limit: ${limit}`,
-      `ID: ${id}`,
-      ""
-    );
-  }
-
-  lines.push(
-    "-# my sellers are prohibited from dm’ing you, " +
-    "if for whatever reason they do please open a support ticket."
-  );
-
-  return new EmbedBuilder()
-    .setColor(WHITE)
-    .setThumbnail(bunny.url("seller"))
-    .setDescription(lines.join("\n"));
-}
-
-// ============================================================
-// STAFF EMBED
-// ============================================================
-
-function makeStaffEmbed() {
-  const staff = [
-    ["1530733554869473320", "owner | seller | staff", "no limit"],
-    ["1490962480963260466", "owner | seller | staff", "no limit"],
-    ["1381473377696350238", "senior admin | staff"],
-    ["727673410737668107", "senior admin | staff"],
-    ["1079241163455873074", "admin | staff"],
-    ["1398772218359451668", "admin | staff"],
-    ["941559349808091167", "senior mod | staff"],
-    ["1225580455600853136", "senior mod | staff"],
-    ["1494112860341670020", "mod | staff"]
-  ];
-
-  const lines = [
-    "# .gg/chuppys staff",
-    ""
-  ];
-
-  for (const [id, role, limit] of staff) {
-    lines.push(
-      `**<@${id}>**`,
-      `Role: ${role}`
-    );
-
-    if (limit) {
-      lines.push(
-        `Limit: ${limit}`
-      );
-    }
-
-    lines.push(
-      `ID: ${id}`,
-      ""
-    );
-  }
-
-  return new EmbedBuilder()
-    .setColor(WHITE)
-    .setDescription(lines.join("\n"));
-}
-
-// ============================================================
-// MOD RESPONSIBILITIES
-// ============================================================
-
-function makeModEmbed() {
-  return whiteEmbed(
-    ".gg/chuppys moderator responsibilities",
-
-    "**Server Moderation**\n" +
-    "• Keep the server organized, safe and welcoming.\n" +
-    "• Monitor chats and apply rules fairly.\n" +
-    "• Prevent spam, harassment, scams and inappropriate behavior.\n\n" +
-
-    "**Ticket Assistance**\n" +
-    "• Respond promptly to member tickets.\n" +
-    "• Escalate difficult situations to an owner.\n\n" +
-
-    "**Member Assistance**\n" +
-    "• Explain server systems and assist with verification.\n" +
-    "• Treat members with respect.\n\n" +
-
-    "**Seller & Transaction Safety**\n" +
-    "• Help explain the vouch process.\n" +
-    "• Take scam reports seriously.\n\n" +
-
-    "**Staff Expectations**\n" +
-    "• Remain active and professional.\n" +
-    "• Do not abuse permissions or share private staff discussions.\n" +
-    "• Avoid arguments and be fair.\n\n" +
-
-    "**Important Rules**\n" +
-    "• Never use staff status for personal benefit.\n" +
-    "• Do not threaten members with permissions.\n" +
-    "• Contact an owner when unsure.\n\n" +
-
-    "-# Thank you for keeping .gg/chuppys safe."
-  );
-}
-
-// ============================================================
-// DUPLICATE-SAFE EMBED SENDER
-// ============================================================
-
-async function sendEmbedToChannel(
-  guild,
-  id,
-  embed,
-  label
-) {
-  const channel =
-    await guild.channels.fetch(id);
-
-  if (!channel?.send || !channel?.messages) {
-    throw new Error(
-      `${label} channel unavailable.`
-    );
-  }
-
-  const data =
-    embed.toJSON();
-
-  const firstLine =
-    String(data.description || "")
-      .split("\n")[0]
-      .trim();
-
-  const result =
-    await upsertBotMessage(
-      channel,
-
-      message =>
-        message.embeds.some(existing => {
-          if (data.title) {
-            return existing.title === data.title;
-          }
-
-          return (
-            firstLine.length > 0 &&
-            String(existing.description || "")
-              .split("\n")[0]
-              .trim() === firstLine
-          );
-        }),
-
-      {
-        content: "",
-        embeds: [embed],
-        components: [],
-        allowedMentions: NONE
-      },
-
-      10
-    );
-
-  return result.message;
-}
-
-// ============================================================
-// ROBUX CASHOUT
-// ============================================================
-
-async function sendRobuxCashoutEmbed(channel) {
-  if (!channel?.messages) {
-    throw new Error(
-      "Robux Cash Out channel unavailable."
-    );
-  }
-
-  const embed =
-    new EmbedBuilder()
-      .setColor(WHITE)
-      .setTitle("Cashing Out Robux")
-      .setThumbnail(bunny.url("stock"))
-      .setDescription(
-        "RATES\n\n" +
-
-        "**Below 10k**\n3/k\n\n" +
-
-        "**Above 10k**\n3.5/k\n\n" +
-
-        "-# make a cash out ticket now !! " +
-        "make sure u ping me in tickets"
-      )
-      .setFooter({
-        text: BRAND
-      });
-
-  return upsertBotMessage(
-    channel,
-
-    message =>
-      message.embeds.some(
-        existing =>
-          (existing.title || "").startsWith(
-            "Cashing Out Robux"
-          ) ||
-          (existing.title || "").startsWith(
-            "Robux Cash out"
-          )
-      ),
-
-    {
-      content: "",
-      embeds: [embed],
-      allowedMentions: NONE
-    },
-
-    10
-  );
-}
-
-// ============================================================
-// RANKED ROLES
-// ============================================================
-
-async function sendRankedRoles(guild) {
-  const embed = whiteEmbed(
-    ".gg/chuppys ranked roles",
-
-    RANKED_ROLE_IDS.map(
-      (id, index) =>
-        `**${index + 1}.** <@&${id}>`
-    ).join("\n\n")
-  );
-
-  return sendEmbedToChannel(
-    guild,
-    RANKED_ROLES_CHANNEL_ID,
-    embed,
-    "Ranked roles"
-  );
-}
-
-// ============================================================
-// AFK
-// ============================================================
-
-async function handleAFK(message) {
-  const key =
-    `${message.guild.id}:${message.author.id}`;
-
-  const match =
-    message.content.trim().match(
-      /^,afk(?:\s+([\s\S]*))?$/i
-    );
-
-  if (match) {
-    const reason =
-      (match[1] || "No reason provided.")
-        .trim()
-        .slice(0, 500) ||
-      "No reason provided.";
-
-    afkUsers.set(
-      key,
-      {
-        reason,
-        since: Date.now()
-      }
-    );
-
-    await message.reply({
-      embeds: [whiteEmbed("AFK", `${message.author}, you're now AFK!\n**Reason:** ${reason}`).setFooter(null)],
-
-      allowedMentions: NONE
-    });
-
-    return true;
-  }
-
-  if (afkUsers.has(key)) {
-    afkUsers.delete(key);
-
-    await message.channel.send({
-      embeds: [whiteEmbed("AFK Removed", `Welcome back, ${message.author}! Your AFK status has been removed.`).setFooter(null)],
-
-      allowedMentions: NONE
-    });
-  }
-
-  for (const [id, user] of message.mentions.users) {
-    if (
-      user.bot ||
-      id === message.author.id
-    ) {
-      continue;
-    }
-
-    const info =
-      afkUsers.get(
-        `${message.guild.id}:${id}`
-      );
-
-    if (info) {
-      await message.channel.send({
-        embeds: [whiteEmbed("AFK Notice", `**${user.username} is currently AFK.**\n**Reason:** ${info.reason}`).setFooter(null)],
-
-        allowedMentions: NONE
-      });
-    }
-  }
-
-  return false;
-}
-
-// ============================================================
-// READY
-// ============================================================
-
-client.once(
-  Events.ClientReady,
-
-  async readyClient => {
-    console.log(
-      `[READY] Logged in as ${readyClient.user.tag}`
-    );
-
-    console.log(
-      `[READY] Process ID: ${process.pid}`
-    );
-
-    console.log(
-      `[READY] Render instance: ${
-        process.env.RENDER_INSTANCE_ID || "local"
-      }`
-    );
-
-    readyClient.user.setActivity(
-      BRAND,
-      {
-        type: ActivityType.Watching
-      }
-    );
-
-    console.log(
-      `[READY] TikTok module: ${
-        tiktokModuleLoaded
-          ? "Initialized"
-          : "Unavailable"
-      }`
-    );
-
-    const tasks = [
-      registerQuestionCommand(),
-      recountAllVouches(),
-      sendOrUpdateVerificationMessage()
-    ];
-
-    const results =
-      await Promise.allSettled(tasks);
-
-    for (const result of results) {
-      if (result.status === "rejected") {
-        console.error(
-          "[READY] Task failed:",
-          result.reason
-        );
-      }
-    }
-
-    setInterval(() => {
-      if (client.isReady()) {
-        scheduleVouchCounterUpdate();
-      }
-    }, 5 * 60 * 1000);
-
-    console.log(
-      "[READY] Ticket module loaded."
-    );
-
-    console.log(
-      "[READY] Vouch module loaded."
-    );
-
-    console.log(
-      "[READY] Transactions module loaded."
-    );
-
-    console.log(
-      "[READY] Fast ,verify command enabled."
-    );
-
-    console.log(
-      `[READY] Rules channel: ${RULES_CHANNEL_ID}`
-    );
-
-    console.log(
-      "[READY] Manual verification approval enabled."
-    );
-
-    console.log(
-      "[READY] Verification creation handled by tickets.js."
-    );
-
-    console.log(
-      "[READY] No automatic verification."
-    );
-
-    console.log(
-      "[READY] Vouch tutorial commands enabled."
-    );
-
-    console.log(
-      "[READY] Vouch reminders enabled."
-    );
-
-    console.log(
-      "[READY] Vouch counters enabled."
-    );
-
-    console.log(
-      "[READY] Scammer Ping self role enabled."
-    );
-
-    console.log(
-      "[READY] Time zone roles enabled."
-    );
-
-    console.log(
-      "[READY] Plain role dropdowns enabled."
-    );
-
-    console.log(
-      "[READY] Beige panels and single decorative footers enabled."
-    );
-
-    console.log(
-      "[READY] Booster perks command enabled."
-    );
-
-    console.log(
-      "[READY] Duplicate message protection enabled."
-    );
-
-    console.log(
-      "[READY] Duplicate interaction protection enabled."
-    );
-
-    console.log(
-      "[READY] ,refreshroles command enabled."
-    );
-
-    console.log(
-      `[READY] Automatic vouch routing: ${AUTO_ROUTE_VOUCHES}`
-    );
-  }
-);
-
-// ============================================================
-// PURCHASE BILL EMBEDS AND CUSTOMER CONFIRMATION
-// ============================================================
-
-function makeBillButtons(customerId, disabled = false) {
-  return new ActionRowBuilder().addComponents(
-    new ButtonBuilder()
-      .setCustomId(`${BILL_BUTTON_PREFIX}yes:${customerId}`)
-      .setLabel("Yes")
-      .setStyle(ButtonStyle.Secondary)
-      .setDisabled(disabled),
-    new ButtonBuilder()
-      .setCustomId(`${BILL_BUTTON_PREFIX}no:${customerId}`)
-      .setLabel("No")
-      .setStyle(ButtonStyle.Secondary)
-      .setDisabled(disabled)
-  );
-}
-
-// Request payment buttons reveal only the selected method in a private response.
-// Encode the customer and stable method key in each button so they survive restarts.
-const REQUEST_PAYMENT_PREFIX = "chuppys_requestpay:";
-
-function requestPaymentKey(method) {
-  return createHash("sha256").update(String(method.name)).digest("hex").slice(0, 24);
-}
-
-function makeRequestPaymentButtons(customerId) {
-  const methods = paymentMethods();
-  const rows = [];
-  for (let offset = 0; offset < methods.length; offset += 3) {
-    rows.push(new ActionRowBuilder().addComponents(
-      methods.slice(offset, offset + 3).map(method => new ButtonBuilder()
-        .setCustomId(`${REQUEST_PAYMENT_PREFIX}${customerId}:${requestPaymentKey(method)}`)
-        .setLabel(method.name.slice(0, 80))
-        .setStyle(ButtonStyle.Secondary))
-    ));
-  }
-  return rows;
-}
-
-async function handleRequestPaymentButton(interaction) {
-  const match = interaction.customId.match(/^chuppys_requestpay:(\d{17,20}):([a-f0-9]{24})$/);
-  if (!match || !interaction.inGuild() || interaction.guildId !== GUILD_ID ||
-      interaction.message?.author?.id !== client.user.id) {
-    return interaction.reply(ephemeral("This payment request is unavailable."));
-  }
-  const [, customerId, methodKey] = match;
-  if (interaction.user.id !== customerId) {
-    return interaction.reply(ephemeral("Only the customer this request was sent to can view the payment details."));
-  }
-  const method = paymentMethods().find(item => requestPaymentKey(item) === methodKey);
-  if (!method) return interaction.reply(ephemeral("This payment method is no longer available. Please ask staff for a new request."));
-  const details = String(method.details || "Ask staff").replace(/[`\r\n]/g, " ").slice(0, 1000);
-  const embed = whiteEmbed(method.name.slice(0, 256),
-    "**Payment details**\n" + `\`${details}\`\n\n` +
-    "Send the amount shown in your payment request. Please confirm the recipient before sending and share a screenshot of your receipt in your ticket for staff to verify."
-  ).setThumbnail(bunny.url("bill")).setFooter(null);
-  const components = validPaymentUrl(method.url) ? [new ActionRowBuilder().addComponents(
-    new ButtonBuilder().setLabel("Open " + method.name.slice(0, 75)).setStyle(ButtonStyle.Link).setURL(method.url)
-  )] : [];
-  return interaction.reply({embeds: [embed], components, flags: EPHEMERAL, allowedMentions: NONE});
-}
-
-// A custom payment request is informational only: no inventory, checkout,
-// spending history or payment verification is modified by this command.
-async function handleChuppyRequest(interaction) {
-  if (!interaction.inGuild() || interaction.guildId !== GUILD_ID) {
-    return interaction.reply(ephemeral("This command only works in Chuppys."));
-  }
-  if (!isVerificationStaff(interaction.member) &&
-      !interaction.memberPermissions?.has(PermissionFlagsBits.ManageGuild)) {
-    return interaction.reply(ephemeral("Only authorized staff can request payments."));
-  }
-
-  const customer = interaction.options.getUser("customer", true);
-  const amount = interaction.options.getNumber("amount", true);
-  const reason = (interaction.options.getString("reason") || "").trim();
-  if (customer.bot || customer.id === interaction.user.id) {
-    return interaction.reply(ephemeral("Select a real customer other than yourself."));
-  }
-  if (!Number.isFinite(amount) || amount < 0.01 || amount > 1000000 ||
-      Math.abs(amount * 100 - Math.round(amount * 100)) > 0.000001) {
-    return interaction.reply(ephemeral("Enter a positive USD amount with no more than two decimal places."));
-  }
-
-  await interaction.deferReply({ flags: EPHEMERAL });
-  const member = await interaction.guild.members.fetch(customer.id).catch(() => null);
-  const channel = interaction.channel;
-  if (!member || !channel?.send || !channel.permissionsFor?.(member)?.has(PermissionFlagsBits.ViewChannel)) {
-    return interaction.editReply("The selected customer must be able to see this channel.");
-  }
-
-  const price = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" }).format(amount);
-  const embed = whiteEmbed(
-    "ᆞ› chuppy request ꒰ ꒱",
-    `Payment requested from <@${customer.id}>.\n\n` +
-    `**Amount due:** ${price} USD\n` +
-    (reason ? `**For:** ${safeText(reason, 1000)}\n` : "") +
-    "\nSelect a payment method below to privately view its payment details. " +
-    "Please send a screenshot of your receipt after paying so staff can verify it."
-  ).setThumbnail(bunny.url("bill")).setFooter(null);
-
-  // Use a hosted footer if configured; no standalone attachment above the embed.
-  if (/^https:\/\//i.test(PANEL_FOOTER_URL)) embed.setImage(PANEL_FOOTER_URL);
-  const sent = await channel.send({
-    content: `<@${customer.id}>`,
-    embeds: [embed],
-    components: makeRequestPaymentButtons(customer.id),
-    allowedMentions: { parse: [], users: [customer.id], repliedUser: false }
-  });
-  return interaction.editReply(`Payment request sent: ${sent.url}`);
-}
-
-async function handleChuppyBill(interaction) {
-  if (!interaction.inGuild() || interaction.guildId !== GUILD_ID) {
-    return interaction.reply(ephemeral("This command only works in Chuppys."));
-  }
-
-  if (!isVerificationStaff(interaction.member) &&
-      !interaction.memberPermissions?.has(PermissionFlagsBits.ManageGuild)) {
-    return interaction.reply(ephemeral("Only authorized staff can create bills."));
-  }
-
-  const inventory = interaction.options.getString("inventory", true);
-  const transaction = interaction.options.getString("transaction") || (inventory.startsWith("cashout") ? "cashout" : "purchase");
-  if ((transaction === "cashout") !== inventory.startsWith("cashout")) return interaction.reply(ephemeral("Transaction and inventory category must match."));
-  const customer = interaction.options.getUser("customer", true);
-  const total = interaction.options.getNumber("total", true);
-  const items = interaction.options.getString("items", true).trim();
-  const payment = interaction.options.getString("payment", true);
-  const roblox = interaction.options.getString("roblox", true).trim();
-
-  if (customer.bot || customer.id === interaction.user.id) {
-    return interaction.reply(ephemeral("Select a real customer other than yourself."));
-  }
-
-  if (!items || !/^[A-Za-z0-9_]{1,20}$/.test(roblox)) {
-    return interaction.reply(ephemeral("Enter the items and a valid Roblox username."));
-  }
-
-  if (!Number.isFinite(total) || total < 0.01 || total > 1000000 ||
-      Math.abs(total * 100 - Math.round(total * 100)) > 0.000001) {
-    return interaction.reply(ephemeral("Enter a positive USD total with no more than two decimal places."));
-  }
-
-  await interaction.deferReply({ flags: EPHEMERAL });
-
-  const member = await interaction.guild.members.fetch(customer.id).catch(() => null);
-  if (!member || !interaction.channel?.permissionsFor(member)?.has(PermissionFlagsBits.ViewChannel)) {
-    return interaction.editReply("The selected customer must be able to see this channel.");
-  }
-
-  const price = new Intl.NumberFormat("en-US", {
-    style: "currency", currency: "USD"
-  }).format(total);
-
-  const embed = whiteEmbed(
-    "ᆞ› chuppy bill ꒰ ꒱",
-    "Please review your transaction information below.\n\n" +
-    "**Is all this information correct?**\nIf so, press **Yes**. Otherwise, press **No**."
-  )
-    .addFields(
-      { name: "Customer", value: `<@${customer.id}>` },
-      { name: "Roblox Username", value: `\`${roblox}\`` },
-      { name: "Transaction", value: transaction === "cashout" ? "Cash-out" : "Purchase" },
-      { name: "Items", value: safeText(items, 1000) },
-      { name: "Total", value: price, inline: true },
-      { name: "Payment Method", value: payment, inline: true },
-      { name: "Status", value: "Awaiting customer confirmation" }
-    )
-    .setTimestamp();
-
-  const billMessage = await interaction.channel.send({
-    content: `<@${customer.id}>`,
-    embeds: [embed],
-    components: [makeBillButtons(customer.id)],
-    allowedMentions: { parse: [], users: [customer.id], repliedUser: false }
-  });
-
-  await billFlow.register(billMessage, { sellerId: interaction.user.id, customerId: customer.id, total, items, transaction, payment, roblox, inventory });
-  return interaction.editReply("Your bill was sent to the customer.");
-}
-
-async function handleBillResponse(interaction) {
-  const match = interaction.customId.match(/^chuppys_bill:(yes|no):(\d{17,20})$/);
-
-  if (!match || !interaction.inGuild() || interaction.guildId !== GUILD_ID ||
-      interaction.message.author.id !== client.user.id) {
-    return interaction.reply(ephemeral("Invalid bill."));
-  }
-
-  const [, answer, customerId] = match;
-
-  if (interaction.user.id !== customerId) {
-    return interaction.reply(ephemeral("Only the selected customer can answer this bill."));
-  }
-
-  const key = interaction.message.id;
-  if (!lock(billResponseLocks, key)) {
-    return interaction.reply(ephemeral("This bill is already being processed."));
-  }
-
-  try {
-    await interaction.deferUpdate();
-
-    // Fetch the current message so completed bills remain locked after a restart.
-    const message = await interaction.channel.messages.fetch({
-      message: key, force: true, cache: false
-    });
-    const original = message.embeds[0];
-    const pending = original?.fields?.some(field =>
-      field.name === "Status" && field.value === "Awaiting customer confirmation"
-    );
-    const activeButton = message.components.some(row => row.components.some(component =>
-      component.customId === interaction.customId && !component.disabled
-    ));
-
-    if (!pending || !activeButton) {
-      return interaction.followUp(ephemeral("This bill has already been answered."));
-    }
-
-    const confirmed = answer === "yes";
-    const embed = restyleLegacyEmbed(original)
-      .setFields(original.fields.map(field => field.name === "Status" ? {
-        name: "Status",
-        value: confirmed ? `Confirmed by <@${customerId}>` : `Correction requested by <@${customerId}>`
-      } : field))
-      .setDescription(confirmed
-        ? "**All transaction information has been confirmed.**\nPlease send proof of payment. The seller will be asked to verify it in 60 seconds."
-        : "**The customer says some information is incorrect.**\nPlease let staff know what needs to be changed. A new bill must be issued.");
-
-    if (confirmed) await billFlow.accept(message);
-    await message.edit({
-      embeds: [embed],
-      components: [makeBillButtons(customerId, true)],
-      allowedMentions: NONE
-    });
-
-  } catch (error) {
-    console.error("[BILL RESPONSE]", error);
-    if (interaction.deferred || interaction.replied) {
-      await interaction.followUp(ephemeral("Could not update the bill. Please contact staff or try again.")).catch(console.error);
-    } else {
-      await interaction.reply(ephemeral("Could not update the bill. Please try again.")).catch(console.error);
-    }
-  } finally {
-    billResponseLocks.delete(key);
-  }
-}
-
-// ============================================================
-// INTERACTION HANDLER
-// ============================================================
-
-client.on(
-  Events.InteractionCreate,
-
-  async interaction => {
-
-    // Jay's Digital Shop service-ticket button.
-    if (interaction.isButton() && interaction.customId === "jays_digital_service_ticket") {
-      try {
-        return await openDigitalServiceTicket(interaction);
-      } catch (error) {
-        console.error("[DIGITAL SERVICE TICKET]", error);
-        const payload = { content: "I couldn't create your service ticket. Please contact staff.", flags: EPHEMERAL };
-        if (interaction.deferred || interaction.replied) return interaction.followUp(payload).catch(() => {});
-        return interaction.reply(payload).catch(() => {});
-      }
-    }
-
-    // Ticket module interactions.
-
-    if (
-      interaction.isButton() &&
-      (
-        interaction.customId.startsWith(
-          "chuppys_ticket_"
-        ) ||
-        interaction.customId.startsWith(
-          "chuppys_ticket:"
-        ) ||
-        interaction.customId ===
-          VERIFY_TICKET_BUTTON_ID ||
-        interaction.customId ===
-          UNBLACKLIST_BUTTON_ID
-      )
-    ) {
-      return;
-    }
-
-    if (
-      interaction.isChatInputCommand() &&
-      [
-        "ticketpanel",
-        "vouch"
-      ].includes(interaction.commandName)
-    ) {
-      return;
-    }
-
-    if (
-      interaction.isStringSelectMenu() &&
-      [
-        "chuppys_ticket_select",
-        "chuppys_ticket_category",
-        "chuppys_tickets",
-        "ticket_select",
-        "ticket_category",
-        "ticket_open",
-        "ticket_create"
-      ].includes(interaction.customId)
-    ) {
-      return;
-    }
-
-    if (
-      interaction.isModalSubmit() &&
-      (
-        interaction.customId.startsWith(
-          "chuppys_ticket_form:"
-        ) ||
-        interaction.customId.startsWith(
-          "chuppys_ticket_close_modal:"
-        )
-      )
-    ) {
-      return;
-    }
-
-    // Prevent repeated handling of the same interaction.
-
-    if (!rememberEvent(
-      processedInteractions,
-      interaction.id
-    )) {
-      return;
-    }
-
-    try {
-
-      if (interaction.isChatInputCommand() && interaction.commandName === "seller") {
-        return await handleSellerListCommand(interaction);
-      }
-      if ((interaction.isChatInputCommand() && commissionModule.names.has(interaction.commandName)) || (interaction.isButton() && interaction.customId.startsWith(commissionModule.PREFIX))) {
-        return await commissionRuntime.handle(interaction);
-      }
-      if ((interaction.isChatInputCommand() && interaction.commandName === "giveaway") || (interaction.isButton() && interaction.customId.startsWith("chuppys_giveaway:"))) {
-        return await giveawayRuntime.handle(interaction);
-      }
-      if (interaction.isChatInputCommand() && interaction.commandName === "timer") {
-        return await timerRuntime.handle(interaction);
-      }
-      if (interaction.isChatInputCommand() && interaction.commandName === "calculator") {
-        return await calculatorModule.handle(interaction);
-      }
-
-      // Purchase bill command and buttons.
-      if (interaction.isChatInputCommand() && interaction.commandName === "chuppy") {
-        if (interaction.options.getSubcommand() === "bill") {
-          return await handleChuppyBill(interaction);
-        }
-        if (interaction.options.getSubcommand() === "request") {
-          return await handleChuppyRequest(interaction);
-        }
-      }
-
-      if (interaction.isButton() && interaction.customId.startsWith(REQUEST_PAYMENT_PREFIX)) {
-        return await handleRequestPaymentButton(interaction);
-      }
-
-      if (interaction.isButton() && interaction.customId.startsWith("chuppys_checkout:")) {
-        return await billFlow.respond(interaction);
-      }
-      if (interaction.isButton() && interaction.customId.startsWith(BILL_BUTTON_PREFIX)) {
-        return await handleBillResponse(interaction);
-      }
-
-      // Old automatic verification button.
-
-      if (
-        interaction.isButton() &&
-        interaction.customId === VERIFY_BUTTON_ID
-      ) {
-        return interaction.reply(
-          ephemeral(
-            "Automatic verification is disabled.\n\n" +
-            `Visit <#${VERIFY_CHANNEL_ID}> ` +
-            "and create a verification ticket."
-          )
-        );
-      }
-
-      // Old verification button.
-
-      if (
-        interaction.isButton() &&
-        interaction.customId === VERIFY_SECURE_TICKET_BUTTON_ID
-      ) {
-        return interaction.reply(
-          ephemeral(
-            "This verification panel has been updated.\n\n" +
-            `Visit <#${VERIFY_CHANNEL_ID}> ` +
-            "and use the current verification ticket button."
-          )
-        );
-      }
-
-      // Self role selection.
-
-      if (interaction.isStringSelectMenu()) {
-        const type =
-          Object.keys(ROLE_MENU_CONFIG).find(
-            key =>
-              ROLE_MENU_CONFIG[key].customId ===
-              interaction.customId
-          );
-
-        if (type) {
-          return await handleRoleSelection(
-            interaction,
+        const result =
+          await postRolePanel(
+            message.guild,
             type
           );
-        }
-      }
 
-      // /help
-
-      if (
-        interaction.isChatInputCommand() &&
-        interaction.commandName === "help"
-      ) {
-        if (!canUseHelp(interaction)) {
-          return interaction.reply(ephemeral("Only Chuppys staff and higher can use /help."));
-        }
-        await interaction.deferReply({ flags: EPHEMERAL });
-        const [guildCommands, globalCommands] = await Promise.all([
-          interaction.guild.commands.fetch().catch(() => new Map()),
-          client.application.commands.fetch().catch(() => new Map())
-        ]);
-        const pages = makeHelpEmbeds([...guildCommands.values(), ...globalCommands.values()]);
-        // One embed per private message avoids Discord's combined 6000-character limit.
-        await interaction.editReply({ embeds: [pages[0]], allowedMentions: NONE });
-        for (const page of pages.slice(1)) {
-          await interaction.followUp({ embeds: [page], flags: EPHEMERAL, allowedMentions: NONE });
-        }
-        return;
-      }
-
-      // /request
-
-      if (
-        interaction.isChatInputCommand() &&
-        interaction.commandName === "request"
-      ) {
-        if (
-          interaction.channelId !==
-          REQUEST_CHANNEL_ID
-        ) {
-          return interaction.reply(
-            ephemeral(
-              `Please use /request in <#${REQUEST_CHANNEL_ID}>.`
-            )
-          );
-        }
-
-        const category =
-          interaction.options.getString(
-            "category",
-            true
-          );
-
-        const items =
-          interaction.options.getString(
-            "items",
-            true
-          ).trim();
-
-        if (!items) {
-          return interaction.reply(
-            ephemeral(
-              "Please enter the requested items."
-            )
-          );
-        }
-
-        await interaction.deferReply({
-          flags: EPHEMERAL
-        });
-
-        const embed = whiteEmbed(
-          `${category} Request`,
-
-          `**Requested by:** <@${interaction.user.id}>\n\n` +
-          `**Category:** ${category}\n\n` +
-
-          "**What they'd like Chuppys to stock up on:**\n" +
-          safeText(items)
-        )
-          .setTimestamp();
-
-        const channel =
-          await client.channels.fetch(
-            REQUEST_CHANNEL_ID
-          );
-
-        await channel.send({
-          embeds: [embed],
-          allowedMentions: NONE
-        });
-
-        return interaction.editReply(
-          `Your **${category}** request has been submitted!`
+        console.log(
+          `[ROLE PANEL] ${type} ${
+            result.updated ? "updated" : "posted"
+          }: ${result.message.id}`
         );
+
+        // Do not send a public confirmation.
+        // Delete the original command after success.
+
+        await deleteCommandMessage(message);
+
+      } finally {
+        locks.role.delete(key);
       }
+    }
 
-      // Client role button.
+    // ============================================================
+    // REFRESH ALL FOUR ROLE PANELS
+    // ============================================================
+    //
+    // Command:
+    // ,refreshroles
+    //
+    // Updates pings, age, pronouns and time zones.
+    // Removes matching duplicate messages.
+    //
+    // ============================================================
 
-      if (
-        interaction.isButton() &&
-        interaction.customId === CLIENT_BUTTON_ID
-      ) {
-        if (!interaction.inGuild()) {
-          return interaction.reply(
-            ephemeral(
-              "This button only works in the server."
-            )
-          );
-        }
+    async function refreshAllRolePanels(guild) {
+      const types = [
+        "pings",
+        "age",
+        "pronouns",
+        "zone"
+      ];
 
-        await interaction.deferReply({
-          flags: EPHEMERAL
-        });
+      const results = [];
 
+      for (const type of types) {
         const key =
-          `${interaction.guildId}:${interaction.user.id}`;
+          `${guild.id}:${type}`;
 
-        if (!lock(locks.roleSelect, key)) {
-          return interaction.editReply(
-            "Your previous role selection is still processing."
-          );
+        if (!lock(locks.role, key)) {
+          continue;
         }
 
         try {
-          const member =
-            await interaction.guild.members.fetch({
-              user: interaction.user.id,
-              force: true
-            });
+          const result =
+            await postRolePanel(guild, type);
 
-          if (await isBlacklisted(member)) {
-            return interaction.editReply(
-              "You cannot claim the client role while blacklisted."
-            );
-          }
-
-          if (
-            !member.roles.cache.has(
-              CHUPPYS_ROLE_ID
-            )
-          ) {
-            return interaction.editReply(
-              "You must complete staff-approved verification " +
-              `in <#${VERIFY_CHANNEL_ID}> before claiming the client role.`
-            );
-          }
-
-          if (
-            member.roles.cache.has(
-              CLIENT_ROLE_ID
-            )
-          ) {
-            return interaction.editReply(
-              "You already have the client role!"
-            );
-          }
-
-          await member.roles.add(
-            CLIENT_ROLE_ID,
-            "Verified member claimed the Chuppys client role."
-          );
-
-          return interaction.editReply(
-            `You've received the client role! ` +
-            "You can now submit your vouch."
-          );
-
-        } finally {
-          locks.roleSelect.delete(key);
-        }
-      }
-
-      // /question
-
-      if (
-        interaction.isChatInputCommand() &&
-        interaction.commandName === "question"
-      ) {
-        if (
-          interaction.channelId !==
-          QUESTION_CHANNEL_ID
-        ) {
-          return interaction.reply(
-            ephemeral(
-              `Please use /question in <#${QUESTION_CHANNEL_ID}>.`
-            )
-          );
-        }
-
-        const questionText =
-          interaction.options.getString(
-            "question",
-            true
-          );
-
-        const picture =
-          interaction.options.getAttachment(
-            "picture"
-          );
-
-        if (
-          picture &&
-          !picture.contentType?.startsWith("image/")
-        ) {
-          return interaction.reply(
-            ephemeral(
-              "The picture must be an image."
-            )
-          );
-        }
-
-        await interaction.deferReply({
-          flags: EPHEMERAL
-        });
-
-        const embed = whiteEmbed(
-          `Question from ${interaction.user.username}`,
-
-          `**Question**\n${safeText(questionText)}`
-        )
-          .setFooter({
-            text:
-              `${BRAND} • Question User ID: ${interaction.user.id}`
-          })
-          .setTimestamp();
-
-        if (picture) {
-          embed.setImage(picture.url);
-        }
-
-        const buttons =
-          new ActionRowBuilder().addComponents(
-            new ButtonBuilder()
-              .setCustomId("question_ticket")
-              .setLabel("Make a Support Ticket")
-              .setStyle(ButtonStyle.Secondary),
-
-            new ButtonBuilder()
-              .setCustomId("question_reply")
-              .setLabel("Reply to Question")
-              .setStyle(ButtonStyle.Secondary)
-          );
-
-        await interaction.channel.send({
-          embeds: [embed],
-          components: [buttons],
-          allowedMentions: NONE
-        });
-
-        return interaction.editReply(
-          "Your question has been submitted!"
-        );
-      }
-
-      // Question ticket button.
-
-      if (
-        interaction.isButton() &&
-        interaction.customId === "question_ticket"
-      ) {
-        const embed =
-          new EmbedBuilder()
-            .setColor(WHITE)
-            .setDescription(
-              "This question requires a support ticket.\n\n" +
-
-              `Please make one in <#${QUESTION_TICKET_CHANNEL_ID}> ` +
-              "using the ticket dropdown menu.\n\n" +
-
-              `Our <@&${TICKET_SUPPORT_ROLE_ID}> team ` +
-              "will assist you there.\n\n" +
-
-              "Thank you!"
-            )
-            .setFooter({
-              text: BRAND
-            });
-
-        return interaction.reply({
-          embeds: [embed],
-          flags: EPHEMERAL,
-          allowedMentions: NONE
-        });
-      }
-
-      // Question reply button.
-
-      if (
-        interaction.isButton() &&
-        interaction.customId.startsWith("question_reply")
-      ) {
-        if (!canReplyToQuestion(interaction)) {
-          return interaction.reply(
-            ephemeral(
-              "Only Ticket Support and moderators can reply."
-            )
-          );
-        }
-
-        const footer =
-          interaction.message?.embeds?.[0]
-            ?.footer?.text || "";
-
-        const userId =
-          footer.match(
-            /Question User ID:\s*(\d{17,20})/
-          )?.[1] ||
-          interaction.customId.match(
-            /^question_reply:(\d{17,20})$/
-          )?.[1] ||
-          null;
-
-        const suffix =
-          userId
-            ? `${userId}:${interaction.message.id}`
-            : interaction.message.id;
-
-        const modal =
-          new ModalBuilder()
-            .setCustomId(
-              `question_reply_modal:${suffix}`
-            )
-            .setTitle("Reply to Question");
-
-        const input =
-          new TextInputBuilder()
-            .setCustomId("question_reply_text")
-            .setLabel("Your response")
-            .setPlaceholder("Write your response...")
-            .setStyle(TextInputStyle.Paragraph)
-            .setRequired(true)
-            .setMaxLength(2000);
-
-        modal.addComponents(
-          new ActionRowBuilder()
-            .addComponents(input)
-        );
-
-        return interaction.showModal(modal);
-      }
-
-      // Question reply modal.
-
-      if (
-        interaction.isModalSubmit() &&
-        interaction.customId.startsWith(
-          "question_reply_modal:"
-        )
-      ) {
-        if (!canReplyToQuestion(interaction)) {
-          return interaction.reply(
-            ephemeral(
-              "You cannot reply to questions."
-            )
-          );
-        }
-
-        await interaction.deferReply({
-          flags: EPHEMERAL
-        });
-
-        const parts =
-          interaction.customId.split(":");
-
-        const messageId =
-          parts.length === 3
-            ? parts[2]
-            : parts[1];
-
-        const fallbackId =
-          parts.length === 3
-            ? parts[1]
-            : null;
-
-        const channel =
-          await client.channels.fetch(
-            QUESTION_CHANNEL_ID
-          );
-
-        const questionMessage =
-          await channel?.messages?.fetch(
-            messageId
-          ).catch(() => null);
-
-        if (!questionMessage) {
-          return interaction.editReply(
-            "Original question not found."
-          );
-        }
-
-        const footer =
-          questionMessage.embeds[0]?.footer?.text ||
-          "";
-
-        const userId =
-          footer.match(
-            /Question User ID:\s*(\d+)/
-          )?.[1] ||
-          fallbackId;
-
-        if (!userId) {
-          return interaction.editReply(
-            "Couldn't identify the question author."
-          );
-        }
-
-        const user =
-          await client.users.fetch(
-            userId
-          ).catch(() => null);
-
-        if (!user) {
-          return interaction.editReply(
-            "Couldn't find the user."
-          );
-        }
-
-        const answer =
-          interaction.fields.getTextInputValue(
-            "question_reply_text"
-          );
-
-        const embed = whiteEmbed(
-          "Response to Your Question",
-
-          `**Replied by:** ` +
-          `${interaction.user.username}\n\n` +
-          `**Response:**\n${safeText(answer)}`
-        )
-          .setTimestamp();
-
-        try {
-          await user.send({
-            embeds: [embed],
-            allowedMentions: NONE
+          results.push({
+            type,
+            success: true,
+            updated: result.updated
           });
 
-        } catch {
-          return interaction.editReply(
-            "I couldn't DM the user. Their DMs may be disabled."
-          );
-        }
-
-        return interaction.editReply(
-          `Your response was sent privately to **${user.username}**.`
-        );
-      }
-
-    } catch (error) {
-      await interactionError(
-        interaction,
-        error
-      );
-    }
-  }
-);
-
-// ============================================================
-// MESSAGE COMMANDS
-// ============================================================
-
-const BOOM_GIF_PATH = path.join(__dirname, "boom.gif");
-const BOOM_EMOJI = "<:chuppy:1579949406843838495>";
-const BOOM_PING_NAMES = Object.freeze({
-  "1530733554869473320": "minitwxn",
-  "1490962480963260466": "twxn"
-});
-const boomCooldowns = new Map();
-const processedBoomMessages = new Set();
-
-// Use the deployed attachment when available; otherwise use the GitHub GIF.
-const BOOM_GIF_URL = "https://raw.githubusercontent.com/twxnluvsbunnii/chuppys/main/boom.gif";
-
-async function sendBoom(message, names = []) {
-  // Discord deduplicates sends with the same nonce, even across bot processes.
-  const delivery = { nonce: message.id, enforceNonce: true, allowedMentions: NONE };
-  const embed = new EmbedBuilder().setColor(WHITE);
-  if (names.length) {
-    embed.setDescription(names.map(name =>
-      `-# ${name} will be right with you ! ${BOOM_EMOJI}`
-    ).join("\n"));
-    // Ping responses are text-only; never attach the boom GIF.
-    return message.channel.send({ embeds: [embed], ...delivery });
-  }
-
-  // Only the manual ,boom command reaches the GIF delivery below.
-  if (fs.existsSync(BOOM_GIF_PATH)) {
-    embed.setImage("attachment://boom.gif");
-    return message.channel.send({
-      embeds: [embed],
-      files: [{ attachment: BOOM_GIF_PATH, name: "boom.gif" }],
-      ...delivery
-    });
-  }
-
-  // Never send a missing-file warning to Discord.
-  embed.setImage(BOOM_GIF_URL);
-  return message.channel.send({ embeds: [embed], ...delivery });
-}
-
-async function handleBoom(message, raw) {
-  if (message.guild.id !== GUILD_ID) return false;
-  const manual = /^,boom$/i.test(raw);
-  if (!manual && /^[,!/]/.test(raw)) return false;
-  const ids = Object.keys(BOOM_PING_NAMES).filter(id =>
-    id !== message.author.id && message.mentions.users.has(id) && new RegExp(`<@!?${id}>`).test(raw));
-  if (!manual && !ids.length) return false;
-  if (!rememberEvent(processedBoomMessages, message.id)) return manual;
-  const key = `${message.channel.id}:${manual ? "manual" : "ping"}`;
-  const now = Date.now();
-  if (now - (boomCooldowns.get(key) || 0) < 10000) return manual;
-  boomCooldowns.set(key, now);
-  const timer = setTimeout(() => { if (boomCooldowns.get(key) === now) boomCooldowns.delete(key); }, 10000);
-  timer.unref?.();
-  console.log(`[BOOM] Handling ${message.id} in process ${process.pid}`);
-  await sendBoom(message, manual ? [] : ids.map(id => BOOM_PING_NAMES[id]));
-  return manual;
-}
-
-client.on(
-  Events.MessageCreate,
-
-  async message => {
-    if (
-      !message.guild ||
-      message.author.bot
-    ) {
-      return;
-    }
-
-    const raw =
-      message.content.trim();
-
-    const cmd =
-      raw.toLowerCase();
-
-    // Ticket commands belong to tickets.js.
-
-    if (
-      /^,(?:claim|forceclaim|close|reopen|delete|recoverlogs|savelog)(?:\s|$)/i
-        .test(raw)
-    ) {
-      return;
-    }
-
-    // Prevent duplicate handling of the same message.
-
-    if (!rememberEvent(
-      processedMessages,
-      message.id
-    )) {
-      console.log(
-        `[DUPLICATE COMMAND] Ignored ${message.id}`
-      );
-
-      return;
-    }
-
-    const reply =
-      content =>
-        message.reply({
-          content,
-          allowedMentions: NONE
-        });
-
-    try {
-      if (/^,winner(?:\s|$)/i.test(raw)) {
-        if (GUILD_ID && message.guild.id !== GUILD_ID) return;
-        if (!isVerificationStaff(message.member)) return await reply("Only authorized staff can assign the winner role.");
-        const match = raw.match(/^,winner\s+<@!?(\d{17,20})>$/i);
-        if (!match) return await reply("Usage: `,winner @user`");
-        const target = await message.guild.members.fetch(match[1]).catch(() => null);
-        if (!target || target.user.bot) return await reply("Please mention a valid member.");
-        const role = await message.guild.roles.fetch("1559346431935123567").catch(() => null);
-        if (!role || !role.editable || role.managed || role.id === message.guild.id) return await reply("I cannot assign the winner role. Check my Manage Roles permission and role hierarchy.");
-        if (target.roles.cache.has(role.id)) return await reply(`<@${target.id}> already has the winner role.`);
-        try {
-          await target.roles.add(role, `Winner role assigned by ${message.author.id}`);
-          return await message.channel.send({ embeds: [new EmbedBuilder().setColor(WHITE).setTitle("Winner Role Added").setDescription(`**Member:** <@${target.id}>\n**Role:** <@&${role.id}>`).setFooter({ text: BRAND }).setTimestamp()], allowedMentions: NONE });
-        } catch (error) {
-          console.error("[WINNER ROLE]", error);
-          return await reply("I couldn't assign the winner role. Check my permissions and role hierarchy.");
-        }
-      }
-      if (/^,(?:ticketremind|remind)(?:\s|$)/i.test(raw)) return await handleTicketReminder(message, raw);
-      if ([",loyaltut", ",loyaltutorial"].includes(cmd)) return await handleLoyalTutorial(message);
-      if ([",refreshquestions", ",fixquestions"].includes(cmd)) return await handleRefreshQuestions(message);
-      if ([",refreshwelcome", ",fixwelcome"].includes(cmd)) return await handleRefreshWelcome(message);
-      if ([",refreshall", ",refresheverything", ",fixall", ",fixemojis"].includes(cmd)) return await handleRefreshAll(message);
-      if (/^,(?:rules|refreshrules)(?:\s|$)/i.test(raw)) return await handleMainRulesRefresh(message, raw);
-      if (cmd === ",sellerrules") return await handleSellerRules(message);
-
-      // Dman seller payment methods.
-      if (cmd === ",dman") {
-        const key = `dman:${message.channel.id}`;
-        if (!lock(locks.payment, key)) return;
-        try {
-          await sendDmanPaymentEmbed(message.channel);
-        } catch (error) {
-          console.error("[DMAN PAY]", error);
-          await reply("I couldn't send Dman's payment methods. Please check my channel permissions.").catch(console.error);
-        } finally {
-          locks.payment.delete(key);
-        }
-        return;
-      }
-
-      // Vynx seller payment methods.
-      if (cmd === ",vynx") {
-        const key = `vynx:${message.channel.id}`;
-        if (!lock(locks.payment, key)) return;
-        try {
-          await sendVynxPaymentEmbed(message.channel);
-        } catch (error) {
-          console.error("[VYNX PAY]", error);
-          await reply("I couldn't send Vynx's payment methods. Please check my channel permissions.").catch(console.error);
-        } finally {
-          locks.payment.delete(key);
-        }
-        return;
-      }
-
-      // Pay.
-
-      if (cmd === ",pay") {
-        console.log(`[PAY] Command received in ${message.channel.id}`);
-
-        if (!lock(
-          locks.payment,
-          message.channel.id
-        )) {
-          console.log(`[PAY] Another payment send is in progress in ${message.channel.id}`);
-          return;
-        }
-
-        try {
-          await sendPaymentEmbed(
-            message.channel
+          console.log(
+            `[ROLE REFRESH] ${type} completed.`
           );
 
         } catch (error) {
           console.error(
-            "[PAY] Error:",
+            `[ROLE REFRESH] ${type}:`,
             error
           );
 
-          await reply(
-            "I couldn't send the payment methods. Please check my channel permissions."
-          ).catch(replyError => console.error("[PAY] Reply failed:", replyError));
+          results.push({
+            type,
+            success: false
+          });
 
         } finally {
-          locks.payment.delete(
-            message.channel.id
-          );
+          locks.role.delete(key);
         }
+      }
 
+      return results;
+    }
+
+    async function handleRefreshRolesCommand(message) {
+      if (!canManageServer(message.member)) {
+        return message.reply({
+          content:
+            "You need Manage Server permission.",
+
+          allowedMentions: NONE
+        });
+      }
+
+      const key =
+        `${message.guild.id}:refresh-all`;
+
+      if (!lock(locks.role, key)) {
         return;
       }
 
-      // Verification welcome command.
-      if (cmd === ",verify") {
-        console.log(`[VERIFY] Command received in ${message.channel.id}`);
-        return await handleWelcomeCommand(message);
+      try {
+        const results =
+          await refreshAllRolePanels(
+            message.guild
+          );
+
+        const failed =
+          results.filter(
+            result => !result.success
+          );
+
+        if (failed.length) {
+          return message.reply({
+            content:
+              "Some role panels could not be updated: " +
+              failed.map(
+                result => result.type
+              ).join(", "),
+
+            allowedMentions: NONE
+          });
+        }
+
+        await deleteCommandMessage(message);
+
+      } finally {
+        locks.role.delete(key);
+      }
+    }
+
+    // ============================================================
+    // SELF ROLE SELECTION
+    // ============================================================
+
+    async function handleRoleSelection(interaction, type) {
+      const config =
+        ROLE_MENU_CONFIG[type];
+
+      if (!config || !interaction.inGuild()) {
+        return interaction.reply(
+          ephemeral("Invalid role selection.")
+        );
       }
 
-      if (await handleBoom(message, raw)) return;
-
-      // Old verification close commands.
-
       if (
-        cmd === ",vclose" ||
-        cmd === ",vcancel"
+        interaction.channelId !== ROLES_CHANNEL_ID
       ) {
+        return interaction.reply(
+          ephemeral(
+            `Please select your roles in <#${ROLES_CHANNEL_ID}>.`
+          )
+        );
+      }
+
+      await interaction.deferReply({
+        flags: EPHEMERAL
+      });
+
+      const key =
+        `${interaction.guildId}:${interaction.user.id}`;
+
+      if (!lock(locks.roleSelect, key)) {
+        return interaction.editReply(
+          "Your previous role selection is still processing."
+        );
+      }
+
+      try {
+        const selected =
+          new Set(interaction.values);
+
         if (
-          await isOfficialVerificationTicket(
-            message.channel
+          [...selected].some(
+            id => !config.roles.includes(id)
           )
         ) {
-          const hidden =
-            await hideVerificationCommand(message);
+          return interaction.editReply(
+            "An invalid role was selected."
+          );
+        }
 
-          if (hidden) {
-            await privateNotice(
-              message.author,
-              "Verification tickets now use the normal ticket controls."
+        if (
+          config.maxValues &&
+          selected.size > config.maxValues
+        ) {
+          return interaction.editReply(
+            "Please select only one role from this menu."
+          );
+        }
+
+        const member =
+          await interaction.guild.members.fetch({
+            user: interaction.user.id,
+            force: true
+          });
+
+        if (await isBlacklisted(member)) {
+          return interaction.editReply(
+            "You are blacklisted and cannot claim self roles."
+          );
+        }
+
+        const bot =
+          await interaction.guild.members.fetchMe();
+
+        if (!bot.permissions.has(
+          PermissionFlagsBits.ManageRoles
+        )) {
+          throw new Error(
+            "The bot needs Manage Roles permission."
+          );
+        }
+
+        const current =
+          config.roles.filter(
+            id =>
+              member.roles.cache.has(id)
+          );
+
+        const toRemove =
+          current.filter(
+            id =>
+              !selected.has(id)
+          );
+
+        const toAdd =
+          [...selected].filter(
+            id =>
+              !member.roles.cache.has(id)
+          );
+
+        const affectedRoles = [
+          ...new Set([
+            ...toRemove,
+            ...toAdd
+          ])
+        ];
+
+        for (const id of affectedRoles) {
+          const role =
+            interaction.guild.roles.cache.get(id) ||
+            await interaction.guild.roles.fetch(id)
+              .catch(() => null);
+
+          if (
+            !role ||
+            role.managed ||
+            role.comparePositionTo(
+              bot.roles.highest
+            ) >= 0
+          ) {
+            throw new Error(
+              `The bot cannot manage role ${id}.`
             );
           }
         }
 
+        // Only modify roles belonging to the selected menu.
+        // Never replace the user's entire role list.
+
+        for (const id of toRemove) {
+          await member.roles.remove(
+            id,
+            `Chuppys ${type} self-role selection`
+          );
+        }
+
+        for (const id of toAdd) {
+          await member.roles.add(
+            id,
+            `Chuppys ${type} self-role selection`
+          );
+        }
+
+        // One private response only.
+
+        await interaction.editReply({
+          content: config.success,
+          allowedMentions: NONE
+        });
+
+      } catch (error) {
+        console.error(
+          `[SELF ROLES] ${type}:`,
+          error
+        );
+
+        await interaction.editReply(
+          "Your roles could not be fully updated. " +
+          "Please try again or contact staff."
+        ).catch(console.error);
+
+      } finally {
+        locks.roleSelect.delete(key);
+      }
+    }
+
+    // ============================================================
+    // BOOSTER PERKS EMBED
+    // ============================================================
+
+    function makeBoosterPerksEmbed() {
+      return whiteEmbed(
+        BOOSTER_PERKS_TITLE,
+        BOOSTER_PERKS_TEXT
+      );
+    }
+
+    async function handleBoosterPerksCommand(message) {
+      if (!canManageServer(message.member)) {
+        return message.reply({
+          content:
+            "You need Manage Server permission.",
+
+          allowedMentions: NONE
+        });
+      }
+
+      const key = BOOSTER_PERKS_CHANNEL_ID;
+
+      if (!lock(locks.boosterPerks, key)) {
         return;
       }
 
-      // Hidden manual verification.
+      try {
+        const channel = await message.guild.channels.fetch(BOOSTER_PERKS_CHANNEL_ID);
 
-      const verifyCommand =
-        raw.match(
-          /^,r\s+<@!?(\d{17,20})>\s+c\s*$/i
-        );
-
-      if (verifyCommand) {
-        if (!isVerificationStaff(message.member)) {
-          return;
-        }
-
-        const hidden =
-          await hideVerificationCommand(message);
-
-        if (!hidden) {
-          return;
-        }
-
-        return await approveVerification(
-          message,
-          verifyCommand[1]
-        );
-      }
-
-      if (cmd === ",clearvouchhearts") return await clearBotWhiteHearts(message);
-
-      // Refresh all role panels.
-
-      if (
-        cmd === ",refreshroles" ||
-        cmd === ",fixroles"
-      ) {
-        return await handleRefreshRolesCommand(
-          message
-        );
-      }
-
-      // Individual role panels.
-
-      if (
-        Object.prototype.hasOwnProperty.call(
-          ROLE_COMMANDS,
-          cmd
-        )
-      ) {
-        return await handleRolePanelCommand(
-          message,
-          ROLE_COMMANDS[cmd]
-        );
-      }
-
-      // Test the actual booster announcement without assigning roles.
-      if (cmd === ",testboost") {
-        if (!canManageServer(message.member)) {
-          return reply("You need Manage Server permission.");
-        }
-        if (message.guild.id !== GUILD_ID) return;
-        await sendBoostThankYou(message.guild, message.author.id);
-        await deleteCommandMessage(message);
-        console.log(`[BOOST TEST] Sent for ${message.author.id}`);
-        return;
-      }
-
-      // Booster perks.
-
-      if (BOOSTER_PERKS_COMMANDS.includes(cmd)) {
-        return await handleBoosterPerksCommand(
-          message
-        );
-      }
-
-      // Greeting.
-
-      if (
-        /^(?:hi+|hey+|hello+|heya+)[!.?,\s]*$/i
-          .test(raw)
-      ) {
-        return reply(
-          `Hi !`
-        );
-      }
-
-      // AFK.
-
-      if (await handleAFK(message)) {
-        return;
-      }
-
-      // Appeal panel.
-
-      if (
-        [
-          ",appealpanel",
-          ",unblacklistpanel"
-        ].includes(cmd)
-      ) {
-        await handleUnblacklistPanelCommand(message);
-        return;
-      }
-
-      // Client panel.
-
-      if (cmd === ",client") {
-        if (!lock(
-          locks.client,
-          message.channel.id
-        )) {
-          return;
-        }
-
-        try {
-          await upsertApplicationMessage(
-            message.channel,
-            "client",
+        const result =
+          await upsertBotMessage(
+            channel,
 
             msg =>
-              msg.components.some(
-                row =>
-                  row.components.some(
-                    component =>
-                      component.customId === CLIENT_BUTTON_ID
-                  )
-              ) ||
               msg.embeds.some(
                 embed =>
-                  (embed.description || "").includes(
-                    "Please click the button below for the client role"
-                  )
+                  normalizePanelTitle(embed.title) ===
+                  normalizePanelTitle(BOOSTER_PERKS_TITLE)
               ),
 
             {
               content: "",
               embeds: [
-                makeClientEmbed()
-              ],
-              components: [
-                makeClientButton()
-              ],
-              allowedMentions: NONE
-            }
-          );
-
-        } finally {
-          locks.client.delete(
-            message.channel.id
-          );
-        }
-
-        return;
-      }
-
-      // Promoter.
-
-      if (cmd === ",promoter") {
-        if (!lock(
-          locks.promoter,
-          message.channel.id
-        )) {
-          return;
-        }
-
-        try {
-          await upsertApplicationMessage(
-            message.channel,
-            "promoter",
-
-            msg =>
-              msg.embeds.some(
-                embed =>
-                  embed.title ===
-                  ".gg/chuppys promoter information"
-              ),
-
-            {
-              content: "",
-              embeds: [
-                makePromoterEmbed()
+                makeBoosterPerksEmbed()
               ],
               components: [],
               allowedMentions: NONE
-            }
+            },
+
+            Infinity
           );
 
-        } finally {
-          locks.promoter.delete(
-            message.channel.id
-          );
-        }
-
-        return;
-      }
-
-      // Vouch tutorials.
-
-      if (
-        Object.prototype.hasOwnProperty.call(
-          VOUCH_TUTORIAL_COMMANDS,
-          cmd
-        )
-      ) {
-        await handleVouchTutorialCommand(
-          message,
-          VOUCH_TUTORIAL_COMMANDS[cmd]
+        console.log(
+          `[BOOSTER PERKS] ${
+            result.updated ? "Updated" : "Posted"
+          } in ${channel.id}`
         );
 
-        return;
+        await deleteCommandMessage(message);
+
+      } finally {
+        locks.boosterPerks.delete(key);
       }
+    }
 
-      // Ranked roles.
+    // ============================================================
+    // VERIFICATION PANEL
+    // ============================================================
 
-      if (cmd === "!ranked") {
-        if (!canManageServer(message.member)) {
-          return reply(
-            "You need Manage Server permission."
+    function makeVerificationEmbed() {
+      return whiteEmbed(
+        "Verify to Access .gg/chuppys",
+        "Welcome! Complete these steps to gain access.\n\n" +
+        `**1.** Select your roles in <#${ROLES_CHANNEL_ID}>.\n` +
+        "**2.** Create a verification ticket.\n" +
+        "**3.** Answer the questions and wait for staff approval.\n\n" +
+        "-# Verification is manual. Do not open duplicate tickets or share private account information."
+      );
+    }
+
+    function makeVerificationButton() {
+      return new ActionRowBuilder().addComponents(
+        new ButtonBuilder()
+          .setCustomId(VERIFY_TICKET_BUTTON_ID)
+          .setLabel("Create Verification Ticket")
+          .setStyle(ButtonStyle.Secondary)
+      );
+    }
+
+    async function sendOrUpdateVerificationMessage() {
+      try {
+        const channel =
+          await client.channels.fetch(
+            VERIFY_CHANNEL_ID
+          );
+
+        if (!channel?.messages) {
+          throw new Error(
+            "Verification channel unavailable."
           );
         }
 
-        await sendRankedRoles(message.guild);
+        await upsertBotMessage(
+          channel,
 
-        return reply(
-          "The ranked roles embed has been updated!"
-        );
-      }
-
-      // ,r @user commands.
-
-      if (/^,r(?:\s|$)/i.test(raw)) {
-        const match =
-          raw.match(
-            /^,r\s+<@!?(\d{17,20})>\s+(ub|b|r|rmarket|rinv|rgive|rconv|rmm|rall|seller)(?:\s+([\s\S]*))?$/i
-          );
-
-        if (!match) {
-          return reply(
-            "**Chuppys Staff Commands**\n\n" +
-            "`,r @user seller` — Assign seller role and announce\n" +
-            "`,r @user seller test` — Preview without role changes or pings\n" +
-            "`,r @user b reason` — Blacklist\n" +
-            "`,r @user ub` — Unblacklist and grant verified Chuppy role\n" +
-
-            "`,r @user r` — Market\n" +
-            "`,r @user rmarket` — Market\n" +
-            "`,r @user rinv` — Invite Challenge\n" +
-            "`,r @user rgive` — Giveaway\n" +
-            "`,r @user rconv` — Converter\n" +
-            "`,r @user rmm` — Middleman\n" +
-            "`,r @user rall` — All categories"
-          );
-        }
-
-        const [
-          ,
-          targetId,
-          actionRaw,
-          reason = ""
-        ] = match;
-
-        const action =
-          actionRaw.toLowerCase();
-
-        if (action === "seller") {
-          const mode = reason.trim().toLowerCase();
-          if (mode && mode !== "test") return reply("Usage: `,r @user seller` or `,r @user seller test`");
-          return await handleSellerRoleCommand(message, targetId, mode === "test");
-        }
-        if (action === "ub") return await handleUnblacklistCommand(message, targetId);
-
-        if (action === "b") {
-          return await handleBlacklistCommand(
-            message,
-            targetId,
-            reason
-          );
-        }
-
-        if (!isVerificationStaff(message.member)) {
-          return reply(
-            "Only authorized staff can send vouch reminders."
-          );
-        }
-
-        const target =
-          await message.guild.members.fetch(
-            targetId
-          ).catch(() => null);
-
-        if (!target) {
-          return reply(
-            "I couldn't find that member."
-          );
-        }
-
-        const reminderType =
-          VOUCH_REMINDER_TYPES[action];
-
-        if (reminderType) {
-          await sendVouchReminder(
-            message,
-            target,
-            reminderType
-          );
-
-          return;
-        }
-      }
-
-      // Partner.
-
-      if (cmd === ",partner") {
-        if (!isTicketSupport(message.member)) {
-          return reply(
-            "Only Ticket Support can use this command."
-          );
-        }
-
-        const embed = whiteEmbed(
-          ".gg/chuppys partnership",
-
-          "Please make sure all questions from the " +
-          ".gg/chuppys ticket bot are answered!\n\n" +
-
-          "1. **How many vouches? Please show proof!**\n\n" +
-
-          "2. **How many server members?**\n\n" +
-
-          "After answering, copy and paste your server ad " +
-          "in the ticket. Staff will post it in " +
-          "<#1552387314049618041>.\n\n" +
-
-          "Go to <#1552387259276329110> to copy " +
-          "Chuppys' ad and send screenshot proof."
-        );
-
-        await upsertApplicationMessage(
-            message.channel,
-            "partner",
-
-          msg =>
-            msg.embeds.some(
-              existing =>
-                (existing.description || "").includes(
-                  ".gg/chuppys partnership"
-                ) ||
-                existing.title ===
-                  ".gg/chuppys partnership"
-            ),
-
-          {
-            content: "",
-            embeds: [embed],
-            components: [],
-            allowedMentions: NONE
-          }
-        );
-
-        return;
-      }
-
-      // Mod.
-
-      if (cmd === ",mod") {
-        if (!isTicketSupport(message.member)) {
-          return reply(
-            "Only Ticket Support can use this command."
-          );
-        }
-
-        await upsertApplicationMessage(
-            message.channel,
-            "mod",
-
-          msg =>
-            msg.embeds.some(
+          message =>
+            message.embeds.some(
               embed =>
                 embed.title ===
-                ".gg/chuppys moderator responsibilities"
+                "Verify to Access .gg/chuppys"
+            ) ||
+            message.components.some(
+              row =>
+                row.components.some(
+                  component =>
+                    [
+                      VERIFY_BUTTON_ID,
+                      VERIFY_TICKET_BUTTON_ID,
+                      VERIFY_SECURE_TICKET_BUTTON_ID
+                    ].includes(component.customId)
+                )
             ),
 
           {
             content: "",
             embeds: [
-              makeModEmbed()
+              makeVerificationEmbed()
             ],
-            components: [],
+            components: [
+              makeVerificationButton()
+            ],
             allowedMentions: NONE
+          },
+
+          10
+        );
+
+        console.log(
+          "[VERIFY] Verification panel updated."
+        );
+
+      } catch (error) {
+        console.error(
+          "[VERIFY] Panel:",
+          error
+        );
+      }
+    }
+
+    // ============================================================
+    // OFFICIAL VERIFICATION TICKET CHECK
+    // ============================================================
+
+    async function isOfficialVerificationTicket(channel) {
+      if (
+        !channel?.guild ||
+        channel.type !== ChannelType.GuildText
+      ) {
+        return false;
+      }
+
+      if (
+        !/^(?:closed-)?verification-\d+$/i.test(
+          channel.name
+        )
+      ) {
+        return false;
+      }
+
+      if (!channel.parentId) {
+        return false;
+      }
+
+      const parent =
+        await channel.guild.channels.fetch(
+          channel.parentId
+        ).catch(() => null);
+
+      if (
+        !parent ||
+        parent.type !== ChannelType.GuildCategory
+      ) {
+        return false;
+      }
+
+      if (VERIFICATION_TICKET_CATEGORY_ID) {
+        return (
+          parent.id ===
+          VERIFICATION_TICKET_CATEGORY_ID
+        );
+      }
+
+      const normalized =
+        parent.name
+          .toLowerCase()
+          .replace(/[^a-z0-9]/g, "");
+
+      const approvedNames = new Set([
+        "chuppysverification",
+        "verificationtickets",
+        "verificationticket",
+        "verification",
+        "verifytickets",
+        "verify"
+      ]);
+
+      return approvedNames.has(normalized);
+    }
+
+    // ============================================================
+    // VERIFICATION TICKET OPENER
+    // ============================================================
+
+    async function verificationTicketOwnerId(channel) {
+      if (!(await isOfficialVerificationTicket(channel))) {
+        return null;
+      }
+
+      const numberMatch =
+        channel.name.match(
+          /verification-(\d+)$/i
+        );
+
+      if (!numberMatch) {
+        return null;
+      }
+
+      const expectedNumber =
+        Number(numberMatch[1]);
+
+      let before;
+
+      for (let page = 0; page < 10; page++) {
+        const messages =
+          await channel.messages.fetch({
+            limit: 100,
+            ...(before ? { before } : {})
+          });
+
+        if (!messages.size) {
+          break;
+        }
+
+        for (const message of messages.values()) {
+          if (message.author.id !== client.user.id) {
+            continue;
           }
+
+          const hasControls =
+            message.components.some(
+              row =>
+                row.components.some(
+                  component =>
+                    [
+                      "chuppys_ticket_claim",
+                      "chuppys_ticket_close"
+                    ].includes(component.customId) ||
+                    String(
+                      component.customId || ""
+                    ).startsWith("chuppys_ticket:")
+                )
+            );
+
+          if (!hasControls) {
+            continue;
+          }
+
+          for (const embed of message.embeds) {
+            const title =
+              String(embed.title || "");
+
+            if (!/verification\s+ticket/i.test(title)) {
+              continue;
+            }
+
+            const titleNumber =
+              title.match(/#\s*0*(\d+)/);
+
+            if (
+              !titleNumber ||
+              Number(titleNumber[1]) !== expectedNumber
+            ) {
+              continue;
+            }
+
+            const description =
+              String(embed.description || "");
+
+            const ownerMatch =
+              description.match(
+                /welcome\s*<@!?(\d{17,20})>/i
+              );
+
+            if (ownerMatch) {
+              return ownerMatch[1];
+            }
+          }
+        }
+
+        if (messages.size < 100) {
+          break;
+        }
+
+        before = messages.last().id;
+      }
+
+      return null;
+    }
+
+    // ============================================================
+    // HIDE VERIFICATION COMMAND
+    // ============================================================
+
+    async function hideVerificationCommand(message) {
+      const bot =
+        await message.guild.members.fetchMe();
+
+      const permissions =
+        message.channel.permissionsFor(bot);
+
+      if (!permissions?.has(
+        PermissionFlagsBits.ManageMessages
+      )) {
+        await privateNotice(
+          message.author,
+          "Verification was not processed because " +
+          "the bot needs Manage Messages permission."
+        );
+
+        return false;
+      }
+
+      try {
+        await message.delete();
+        return true;
+
+      } catch (error) {
+        console.error(
+          "[VERIFY] Could not delete command:",
+          error
+        );
+
+        await privateNotice(
+          message.author,
+          "Verification was not processed because " +
+          "the command could not be hidden."
+        );
+
+        return false;
+      }
+    }
+
+    // ============================================================
+    // MANUAL VERIFICATION
+    // ============================================================
+
+    async function approveVerification(message, targetId) {
+      if (!isVerificationStaff(message.member)) {
+        return;
+      }
+
+      const official =
+        await isOfficialVerificationTicket(
+          message.channel
+        );
+
+      if (!official) {
+        await privateNotice(
+          message.author,
+          "Verification approval only works " +
+          "inside an official verification ticket."
         );
 
         return;
       }
 
-      // Seller.
+      const ticketOwnerId =
+        await verificationTicketOwnerId(
+          message.channel
+        );
 
-      if (cmd === ",seller") {
-        if (!lock(
-          locks.seller,
+      if (!ticketOwnerId) {
+        await privateNotice(
+          message.author,
+          "I couldn't verify the owner of this ticket. " +
+          "Make sure the original ticket message still exists."
+        );
+
+        return;
+      }
+
+      if (ticketOwnerId !== targetId) {
+        await privateNotice(
+          message.author,
+          "You can only verify the member " +
+          "who opened this verification ticket."
+        );
+
+        return;
+      }
+
+      const key =
+        `${message.guild.id}:${targetId}`;
+
+      if (!lock(locks.verifyApprove, key)) {
+        return;
+      }
+
+      try {
+        const guild = message.guild;
+
+        const member =
+          await guild.members.fetch({
+            user: targetId,
+            force: true
+          }).catch(() => null);
+
+        if (!member) {
+          await privateNotice(
+            message.author,
+            "That member is no longer in the server."
+          );
+
+          return;
+        }
+
+        if (member.user.bot) {
+          return;
+        }
+
+        if (await isBlacklisted(member)) {
+          await privateNotice(
+            message.author,
+            "This member is blacklisted and cannot be verified."
+          );
+
+          return;
+        }
+
+        const nonChuppyRole = await findNonChuppyRole(guild);
+        const alreadyVerified = member.roles.cache.has(CHUPPYS_ROLE_ID);
+
+        if (alreadyVerified && !member.roles.cache.has(nonChuppyRole.id)) {
+          await privateNotice(message.author, "This member is already verified.");
+          return;
+        }
+
+        const bot =
+          await guild.members.fetchMe();
+
+        const verifiedRole =
+          guild.roles.cache.get(CHUPPYS_ROLE_ID) ||
+          await guild.roles.fetch(
+            CHUPPYS_ROLE_ID
+          ).catch(() => null);
+
+        if (!verifiedRole) {
+          await privateNotice(
+            message.author,
+            "The verified role could not be found."
+          );
+
+          return;
+        }
+
+        if (
+          !bot.permissions.has(
+            PermissionFlagsBits.ManageRoles
+          ) ||
+          !member.manageable ||
+          !nonChuppyRole.editable ||
+          !verifiedRole.editable
+        ) {
+          await privateNotice(
+            message.author,
+            "The bot needs Manage Roles permission " +
+            "and must be above the verified role."
+          );
+
+          return;
+        }
+
+        const verificationReason =
+          `Manually verified by ${message.author.tag} in ticket ${message.channel.id}`;
+
+        if (!alreadyVerified) {
+          await member.roles.add(CHUPPYS_ROLE_ID, verificationReason);
+        }
+        if (member.roles.cache.has(nonChuppyRole.id)) {
+          await member.roles.remove(nonChuppyRole.id, verificationReason);
+        }
+
+        const rulesUrl =
+          `https://discord.com/channels/` +
+          `${guild.id}/${RULES_CHANNEL_ID}`;
+
+        const embed = whiteEmbed(
+          "Verification Approved",
+
+          `**Member:** <@${member.id}>\n\n` +
+
+          `**Approved by:** <@${message.author.id}>\n\n` +
+
+          "Your verification has been approved!\n\n" +
+
+          "You now have access to **.gg/chuppys**.\n\n" +
+
+          "**SERVER RULES**\n" +
+          `Please review <#${RULES_CHANNEL_ID}>.\n\n` +
+
+          `[Click Here to Read the Rules](${rulesUrl})\n\n` +
+
+          "**SERVER ROLES**\n" +
+          `Please select your roles in <#${ROLES_CHANNEL_ID}>.\n\n` +
+
+          "Thank you for verifying! Welcome to Chuppy's!"
+        ).setTimestamp();
+
+        await message.channel.send({
+          content: `<@${member.id}>`,
+          embeds: [embed],
+
+          allowedMentions: {
+            parse: [],
+            users: [member.id]
+          }
+        });
+
+        console.log(
+          `[VERIFY] ${member.id} approved by ${message.author.id}`
+        );
+
+      } catch (error) {
+        console.error(
+          "[VERIFY] Approval failed:",
+          error
+        );
+
+        await privateNotice(
+          message.author,
+          "Verification failed. Check the bot's permissions."
+        );
+
+      } finally {
+        locks.verifyApprove.delete(key);
+      }
+    }
+
+    // ============================================================
+    // SLASH COMMAND REGISTRATION
+    // ============================================================
+
+    async function registerQuestionCommand() {
+      if (!TOKEN || !GUILD_ID || !client.user) {
+        return;
+      }
+
+      const rest = new REST({
+        version: "10"
+      }).setToken(TOKEN);
+
+      const route =
+        Routes.applicationGuildCommands(
+          client.user.id,
+          GUILD_ID
+        );
+
+      try {
+        const existing =
+          await rest.get(route);
+
+        const commands = [
+          QUESTION_COMMAND,
+          SELLER_COMMAND,
+          REQUEST_COMMAND,
+          HELP_COMMAND,
+          CHUPPY_COMMAND,
+          ticketModule.command,
+          timerModule.command,
+          calculatorModule.command,
+          giveawayModule.command,
+          ...commissionModule.commands
+        ];
+
+        for (const definition of commands) {
+          const body =
+            definition.toJSON();
+
+          const found =
+            existing.find(
+              command =>
+                command.name === body.name
+            );
+
+          if (found) {
+            await rest.patch(
+              Routes.applicationGuildCommand(
+                client.user.id,
+                GUILD_ID,
+                found.id
+              ),
+              { body }
+            );
+
+          } else {
+            await rest.post(
+              route,
+              { body }
+            );
+          }
+
+          console.log(
+            `[COMMANDS] Registered /${body.name}`
+          );
+        }
+
+      } catch (error) {
+        console.error(
+          "[COMMANDS] Registration failed:",
+          error
+        );
+      }
+    }
+
+    // ============================================================
+    // QUESTION PERMISSIONS
+    // ============================================================
+
+    function canReplyToQuestion(interaction) {
+      if (!interaction.inGuild()) {
+        return false;
+      }
+
+      const permissions =
+        interaction.memberPermissions;
+
+      if (
+        permissions?.has(
+          PermissionsBitField.Flags.Administrator
+        ) ||
+        permissions?.has(
+          PermissionsBitField.Flags.ManageGuild
+        ) ||
+        permissions?.has(
+          PermissionsBitField.Flags.ManageMessages
+        )
+      ) {
+        return true;
+      }
+
+      const roles =
+        interaction.member?.roles;
+
+      return Boolean(
+        roles?.cache?.has?.(
+          TICKET_SUPPORT_ROLE_ID
+        ) ||
+        (
+          Array.isArray(roles) &&
+          roles.includes(
+            TICKET_SUPPORT_ROLE_ID
+          )
+        )
+      );
+    }
+
+    // ============================================================
+    // CLIENT PANEL
+    // ============================================================
+
+    function makeClientEmbed() {
+      return new EmbedBuilder()
+        .setColor(WHITE)
+        .setDescription(
+          "Thank you for shopping at **.gg/chuppys**!\n\n" +
+
+          "Please click the button below for the client role " +
+          "to be able to successfully submit a vouch."
+        )
+        .setFooter({
+          text: BRAND
+        });
+    }
+
+    async function sendBillClientEmbed(channel, nonce) {
+      return channel.send(panelFooterPayload({ embeds: [makeClientEmbed()], components: [makeClientButton()], allowedMentions: NONE, nonce, enforceNonce: true }));
+    }
+
+    function makeClientButton() {
+      return new ActionRowBuilder().addComponents(
+        new ButtonBuilder()
+          .setCustomId(CLIENT_BUTTON_ID)
+          .setLabel("client")
+          .setStyle(ButtonStyle.Secondary)
+      );
+    }
+
+    // ============================================================
+    // VOUCH FORWARD HELPERS
+    // ============================================================
+
+    function isForward(message) {
+      const type =
+        message.reference?.type ??
+        message.messageReference?.type ??
+        -1;
+
+      return Number(type) === 1;
+    }
+
+    function getSnapshot(message) {
+      return (
+        message.messageSnapshots?.first?.() ||
+        [
+          ...(message.messageSnapshots?.values?.() || [])
+        ][0] ||
+        null
+      );
+    }
+
+    function getVouchData(message) {
+      return getSnapshot(message) || message;
+    }
+
+    function getEmbeds(message) {
+      const data = getVouchData(message);
+
+      return [
+        ...(data.embeds || [])
+      ];
+    }
+
+    function getAttachments(message) {
+      const data = getVouchData(message);
+
+      return [
+        ...(data.attachments?.values?.() || [])
+      ];
+    }
+
+    function getOriginalReference(message) {
+      const reference =
+        message.reference ||
+        message.messageReference;
+
+      if (!isForward(message)) {
+        return null;
+      }
+
+      const messageId =
+        reference?.messageId ||
+        reference?.message_id;
+
+      const channelId =
+        reference?.channelId ||
+        reference?.channel_id;
+
+      if (messageId && channelId) {
+        return `${channelId}:${messageId}`;
+      }
+
+      return null;
+    }
+
+    function getMoveOrigin(message) {
+      for (const embed of getEmbeds(message)) {
+        const footer =
+          embed.footer?.text || "";
+
+        const match = footer.match(
+          /CHUPPYS_VOUCH_ORIGIN:(\d{17,20}):(\d{17,20})/
+        );
+
+        if (match) {
+          return `${match[1]}:${match[2]}`;
+        }
+      }
+
+      return null;
+    }
+
+    function normalizedVouchText(value) {
+      return String(value || "")
+        .replace(
+          /CHUPPYS_VOUCH_ORIGIN:\d{17,20}:\d{17,20}/g,
+          ""
+        )
+        .replace(/\s+/g, " ")
+        .trim()
+        .toLowerCase();
+    }
+
+    function vouchFingerprint(message) {
+      const data =
+        getVouchData(message);
+
+      const embeds =
+        getEmbeds(message).map(embed => ({
+          title:
+            normalizedVouchText(embed.title),
+
+          description:
+            normalizedVouchText(embed.description),
+
+          fields:
+            (embed.fields || []).map(field => ({
+              name:
+                normalizedVouchText(field.name),
+
+              value:
+                normalizedVouchText(field.value)
+            })),
+
+          image:
+            embed.image?.url || ""
+        }));
+
+      const attachments =
+        getAttachments(message)
+          .map(
+            attachment =>
+              attachment.url ||
+              attachment.name ||
+              ""
+          )
+          .sort();
+
+      const content =
+        normalizedVouchText(data.content);
+
+      if (
+        !content &&
+        !embeds.length &&
+        !attachments.length
+      ) {
+        return null;
+      }
+
+      return createHash("sha256")
+        .update(JSON.stringify({
+          content,
+          embeds,
+          attachments
+        }))
+        .digest("hex");
+    }
+
+    function originalVouchKey(message) {
+      const movedOrigin =
+        getMoveOrigin(message);
+
+      if (movedOrigin) {
+        return movedOrigin;
+      }
+
+      const originalReference =
+        getOriginalReference(message);
+
+      if (originalReference) {
+        return originalReference;
+      }
+
+      if (isForward(message)) {
+        const fingerprint =
+          vouchFingerprint(message);
+
+        if (fingerprint) {
+          return `forward:${fingerprint}`;
+        }
+      }
+
+      return `${message.channel.id}:${message.id}`;
+    }
+
+    // ============================================================
+    // VOUCH TYPE DETECTION
+    // ============================================================
+
+    function detectVouchType(message) {
+      const embeds =
+        getEmbeds(message);
+
+      for (const embed of embeds) {
+        const description =
+          embed.description || "";
+
+        const typeMatch =
+          description.match(
+            /\*\*vouch type:\*\*\s*([^\n]+)/i
+          );
+
+        if (typeMatch) {
+          const type =
+            typeMatch[1]
+              .replace(/<a?:\w+:\d+>/g, "")
+              .trim()
+              .toLowerCase();
+
+          if (/middleman|middle man/.test(type)) return "middleman";
+          if (/converter/.test(type)) {
+            return "converter";
+          }
+
+          if (/invite/.test(type)) {
+            return "invite";
+          }
+
+          if (/giveaway/.test(type)) {
+            return "giveaway";
+          }
+
+          if (/market|purchase|cash out/.test(type)) {
+            return "market";
+          }
+        }
+      }
+
+      const data =
+        getVouchData(message);
+
+      const text = [
+        data.content || "",
+
+        ...embeds.map(
+          embed =>
+            `${embed.title || ""}\n` +
+            `${embed.description || ""}`
+        )
+      ].join("\n").toLowerCase();
+
+      if (!/\bvouch(?:es|ed|ing)?\b/.test(text)) {
+        return null;
+      }
+
+      const types = [];
+      if (/middleman vouch|middle man vouch/.test(text)) types.push("middleman");
+
+      if (/converter|conversion fee/.test(text)) {
+        types.push("converter");
+      }
+
+      if (/invite challenge|invite vouch/.test(text)) {
+        types.push("invite");
+      }
+
+      if (/giveaway vouch|giveaway reward/.test(text)) {
+        types.push("giveaway");
+      }
+
+      if (
+        /market vouch|market purchase|market cash out/.test(text)
+      ) {
+        types.push("market");
+      }
+
+      return types.length === 1
+        ? types[0]
+        : null;
+    }
+
+    function looksLikeVouch(message) {
+      if (message.system) {
+        return false;
+      }
+
+      if (getMoveOrigin(message)) {
+        return true;
+      }
+
+      const embeds =
+        getEmbeds(message);
+
+      if (
+        embeds.some(embed =>
+          /^new vouch$/i.test(
+            (embed.title || "").trim()
+          )
+        )
+      ) {
+        return true;
+      }
+
+      if (detectVouchType(message)) {
+        return true;
+      }
+
+      const data =
+        getVouchData(message);
+
+      const text = [
+        data.content || "",
+
+        ...embeds.map(
+          embed =>
+            `${embed.title || ""}\n` +
+            `${embed.description || ""}`
+        )
+      ].join("\n");
+
+      return /\bvouch\b/i.test(text);
+    }
+
+    function vouchDestination(type, message) {
+      if (type === "middleman") return MIDDLEMAN_VOUCH_CHANNEL_ID;
+      if (type === "converter") {
+        return CONVERTER_VOUCH_CHANNEL_ID;
+      }
+
+      if (type === "giveaway") {
+        return GIVEAWAY_VOUCH_CHANNEL_ID;
+      }
+
+      if (type === "invite") {
+        return INVITE_VOUCH_CHANNEL_ID;
+      }
+
+      if (type === "market") {
+        const description =
+          getEmbeds(message)
+            .map(
+              embed => embed.description || ""
+            )
+            .join("\n");
+
+        const sellerId =
+          description.match(
+            /\*\*seller:\*\*\s*<@!?(\d{17,20})>/i
+          )?.[1];
+
+        if (PERSONAL_SELLER_IDS.includes(sellerId)) {
+          return PERSONAL_VOUCH_CHANNEL_ID;
+        }
+
+        if (sellerId) {
+          return VOUCH_CHANNEL_ID;
+        }
+      }
+
+      return null;
+    }
+
+    function buildMovedVouch(message) {
+      const data =
+        getVouchData(message);
+
+      const embeds =
+        getEmbeds(message);
+
+      const origin =
+        getMoveOrigin(message) ||
+        getOriginalReference(message) ||
+        `${message.channel.id}:${message.id}`;
+
+      const movedEmbeds =
+        embeds.slice(0, 10).map(original => {
+          const json =
+            typeof original.toJSON === "function"
+              ? original.toJSON()
+              : { ...original };
+
+          const previousFooter =
+            (json.footer?.text || "").replace(/<a?:[A-Za-z0-9_]+:\d+>/g, "").trim();
+
+          return restyleLegacyEmbed(json)
+            .setThumbnail(bunny.url("vouch"))
+            .setFooter({
+              text:
+                `${previousFooter ? previousFooter + " • " : ""}` +
+                `${VOUCH_ORIGIN_MARKER}:${origin}`
+            });
+        });
+
+      if (!movedEmbeds.length) {
+        movedEmbeds.push(
+          new EmbedBuilder()
+            .setColor(WHITE)
+            .setTitle("NEW VOUCH")
+            .setThumbnail(bunny.url("vouch"))
+            .setDescription(
+              safeText(
+                data.content || "Vouch",
+                3500
+              )
+            )
+            .setFooter({
+              text:
+                `${VOUCH_ORIGIN_MARKER}:${origin}`
+            })
+            .setTimestamp()
+        );
+      }
+
+      const attachmentUrls =
+        getAttachments(message)
+          .map(attachment => attachment.url)
+          .filter(Boolean);
+
+      return {
+        content: "",
+        embeds: movedEmbeds,
+        attachmentUrls,
+        origin
+      };
+    }
+
+    // ============================================================
+    // VOUCH REACTION CLEANUP
+    // ============================================================
+
+    // Use the Chuppys bunny reaction on vouches.
+    async function reactToVouch(message) {
+      if (!looksLikeVouch(message)) return;
+      try {
+        await message.react(bunny.id("vouch"));
+      } catch (error) {
+        console.error(`[VOUCH REACTION] ${message.id}:`, error.message);
+      }
+    }
+
+    // Staff can replace the bot's legacy reactions with the Chuppys bunny.
+    const heartCleanupLocks = new Set();
+    async function clearBotWhiteHearts(message) {
+      const guild = message.guild;
+      const reply = content => message.reply({ content, allowedMentions: NONE });
+      if (GUILD_ID && guild.id !== GUILD_ID) return;
+      if (!canBlacklist(message.member)) return reply("Only Owner, Admin and Mod can clear bot reactions.");
+      if (heartCleanupLocks.has(guild.id)) return reply("White-heart cleanup is already running.");
+      heartCleanupLocks.add(guild.id);
+      let removed = 0, restored = 0, scanned = 0, failed = 0;
+      try {
+        await reply("Replacing this bot's legacy vouch reactions with the Chuppys bunny.");
+        for (const id of new Set(VOUCH_SOURCE_CHANNEL_IDS)) {
+          try {
+            const channel = await guild.channels.fetch(id);
+            if (!channel?.messages?.fetch) { failed++; continue; }
+            let before;
+            while (true) {
+              const batch = await channel.messages.fetch({ limit: 100, cache: false, ...(before ? { before } : {}) });
+              if (!batch.size) break;
+              for (const post of batch.values()) {
+                scanned++;
+                if (!looksLikeVouch(post)) continue;
+                if (!post.reactions.cache.some(r => r.me && r.emoji.id === bunny.id("vouch"))) {
+                  try { await post.react(bunny.id("vouch")); restored++; }
+                  catch (error) { failed++; console.warn("[VOUCH REACTION REFRESH]", post.id, error.message); continue; }
+                }
+                for (const reaction of post.reactions.cache.values()) {
+                  if (!reaction.me || !looksLikeVouch(post) || reaction.emoji.id === bunny.id("vouch") || !(OLD_VOUCH_REACTION_IDS.has(reaction.emoji.id) || /mocha|bear/i.test(reaction.emoji.name || "") || (!reaction.emoji.id && reaction.emoji.name === String.fromCodePoint(0x1f90d)))) continue;
+                  try {
+                    await reaction.users.remove(client.user.id);
+                    removed++;
+                  }
+                  catch (error) { failed++; console.warn("[HEART CLEANUP]", post.id, error.message); }
+                }
+              }
+              const next = batch.last()?.id;
+              if (batch.size < 100 || !next || next === before) break;
+              before = next;
+            }
+          } catch (error) { failed++; console.warn("[HEART CLEANUP]", id, error.message); }
+        }
+        await reply(`Vouch reaction refresh finished. Bunny reactions added: ${restored}. Old bot reactions removed: ${removed}. Messages checked: ${scanned}. Errors: ${failed}. Member reactions were left untouched.`);
+      } finally { heartCleanupLocks.delete(guild.id); }
+    }
+
+    // ============================================================
+    // VOUCH ROUTING
+    // ============================================================
+
+    async function routeVouch(message) {
+      if (!AUTO_ROUTE_VOUCHES || !message.guild) {
+        return false;
+      }
+
+      if (
+        !VOUCH_SOURCE_CHANNEL_IDS.includes(
           message.channel.id
+        )
+      ) {
+        return false;
+      }
+
+      if (!looksLikeVouch(message)) {
+        return false;
+      }
+
+      if (getMoveOrigin(message)) {
+        return false;
+      }
+
+      const type =
+        detectVouchType(message);
+
+      if (!type) {
+        return false;
+      }
+
+      const destinationId =
+        vouchDestination(type, message);
+
+      if (
+        !destinationId ||
+        destinationId === message.channel.id
+      ) {
+        return false;
+      }
+
+      if (routedMessages.has(message.id)) {
+        return false;
+      }
+
+      if (!lock(locks.vouchRoute, message.id)) {
+        return false;
+      }
+
+      try {
+        const destination =
+          await message.guild.channels.fetch(
+            destinationId
+          );
+
+        if (!destination?.send) {
+          throw new Error(
+            "Destination channel unavailable."
+          );
+        }
+
+        const bot =
+          await message.guild.members.fetchMe();
+
+        const sourcePermissions =
+          message.channel.permissionsFor(bot);
+
+        const destinationPermissions =
+          destination.permissionsFor(bot);
+
+        const canDelete =
+          message.author.id === client.user.id ||
+          sourcePermissions?.has(
+            PermissionFlagsBits.ManageMessages
+          );
+
+        if (!canDelete) {
+          console.warn(
+            "[VOUCH ROUTER] Missing Manage Messages."
+          );
+
+          return false;
+        }
+
+        if (
+          !destinationPermissions?.has([
+            PermissionFlagsBits.ViewChannel,
+            PermissionFlagsBits.SendMessages,
+            PermissionFlagsBits.EmbedLinks
+          ])
+        ) {
+          return false;
+        }
+
+        const payload =
+          buildMovedVouch(message);
+
+        if (
+          getAttachments(message).length !==
+          payload.attachmentUrls.length
+        ) {
+          return false;
+        }
+
+        const files =
+          payload.attachmentUrls.map(
+            (url, index) => ({
+              attachment: url,
+              name: `vouch-proof-${index + 1}`
+            })
+          );
+
+        if (
+          files.length &&
+          !destinationPermissions.has(
+            PermissionFlagsBits.AttachFiles
+          )
+        ) {
+          return false;
+        }
+
+        const recent =
+          await destination.messages.fetch({
+            limit: 100
+          });
+
+        const existingCopy =
+          recent.find(
+            candidate =>
+              getMoveOrigin(candidate) === payload.origin
+          );
+
+        if (existingCopy) {
+          await message.delete();
+
+          rememberEvent(
+            routedMessages,
+            message.id
+          );
+
+          scheduleVouchCounterUpdate();
+
+          return true;
+        }
+
+        const copied =
+          await destination.send({
+            content: payload.content,
+            embeds: payload.embeds,
+            files,
+            allowedMentions: NONE
+          });
+
+        try {
+          await message.delete();
+
+        } catch (error) {
+          console.error(
+            "[VOUCH ROUTER] Source deletion failed:",
+            error
+          );
+
+          rememberEvent(
+            routedMessages,
+            message.id
+          );
+
+          scheduleVouchCounterUpdate();
+
+          return true;
+        }
+
+        rememberEvent(
+          routedMessages,
+          message.id
+        );
+
+        console.log(
+          `[VOUCH ROUTER] ${type}: ` +
+          `${message.channel.id} -> ${destinationId}`
+        );
+
+        console.log(
+          `[VOUCH ROUTER] New message: ${copied.id}`
+        );
+
+        scheduleVouchCounterUpdate();
+
+        return true;
+
+      } catch (error) {
+        console.error(
+          "[VOUCH ROUTER] Failed:",
+          error
+        );
+
+        return false;
+
+      } finally {
+        locks.vouchRoute.delete(message.id);
+      }
+    }
+
+    // ============================================================
+    // VOUCH RECORDS
+    // ============================================================
+
+    function makeVouchRecord(message) {
+      if (!looksLikeVouch(message)) {
+        return null;
+      }
+
+      const key =
+        originalVouchKey(message);
+
+      if (!key) {
+        return null;
+      }
+
+      return {
+        key,
+
+        fingerprint:
+          vouchFingerprint(message),
+
+        channelId:
+          message.channel.id,
+
+        forwarded:
+          isForward(message),
+
+        converterId: getEmbeds(message).map(embed => embed.description || "")
+          .join("\n").match(/^\*\*converter:\*\*\s*<@!?(\d{17,20})>/im)?.[1] || null,
+
+        created:
+          message.createdTimestamp
+      };
+    }
+
+    async function fetchChannelVouches(channelId) {
+      const channel =
+        await client.channels.fetch(channelId);
+
+      if (
+        !channel?.messages ||
+        !channel.isTextBased()
+      ) {
+        throw new Error(
+          `Vouch source channel ${channelId} unavailable.`
+        );
+      }
+
+      const results = [];
+      let before;
+
+      while (true) {
+        const messages =
+          await channel.messages.fetch({
+            limit: 100,
+            ...(before ? { before } : {})
+          });
+
+        if (!messages.size) {
+          break;
+        }
+
+        for (const message of messages.values()) {
+          if (message.system) {
+            continue;
+          }
+
+          const marketChannel = [
+            PERSONAL_VOUCH_CHANNEL_ID,
+            VOUCH_CHANNEL_ID
+          ].includes(channelId);
+
+          let record =
+            makeVouchRecord(message);
+
+          if (!record && marketChannel) {
+            if (
+              message.author?.bot ||
+              !(
+                message.content?.trim() ||
+                message.embeds?.length ||
+                message.attachments?.size
+              )
+            ) {
+              continue;
+            }
+
+            record = {
+              key:
+                `${channelId}:${message.id}`,
+
+              fingerprint:
+                vouchFingerprint(message),
+
+              channelId,
+
+              forwarded:
+                isForward(message),
+
+              created:
+                message.createdTimestamp
+            };
+          }
+
+          if (record) {
+            results.push(record);
+          }
+        }
+
+        if (messages.size < 100) {
+          break;
+        }
+
+        before = messages.last().id;
+      }
+
+      console.log(
+        `[VOUCH SCAN] ${channelId}: ${results.length} candidates`
+      );
+
+      return results;
+    }
+
+    function uniqueVouchRecords(records) {
+      const byKey = new Map();
+
+      const sorted =
+        [...records].sort(
+          (a, b) => a.created - b.created
+        );
+
+      for (const record of sorted) {
+        if (!byKey.has(record.key)) {
+          byKey.set(record.key, record);
+        }
+      }
+
+      const values =
+        [...byKey.values()];
+
+      const seenForwardFingerprints =
+        new Set();
+
+      return values.filter(record => {
+        if (
+          record.key.startsWith("forward:") &&
+          record.fingerprint
+        ) {
+          if (
+            seenForwardFingerprints.has(
+              record.fingerprint
+            )
+          ) {
+            return false;
+          }
+
+          seenForwardFingerprints.add(
+            record.fingerprint
+          );
+        }
+
+        return true;
+      });
+    }
+
+    function uniqueVouches(records) {
+      return uniqueVouchRecords(records).length;
+    }
+
+    // ============================================================
+    // COUNTER CHANNEL CREATION
+    // ============================================================
+
+    async function findOrCreateCountChannel(
+      guild,
+      configuredId,
+      prefix
+    ) {
+      if (configuredId) {
+        const existing =
+          await guild.channels.fetch(
+            configuredId
+          ).catch(() => null);
+
+        if (existing) {
+          return existing;
+        }
+      }
+
+      await guild.channels.fetch();
+
+      const found =
+        guild.channels.cache.find(
+          channel =>
+            channel.parentId === COUNT_CATEGORY_ID &&
+            channel.name?.startsWith(prefix)
+        );
+
+      if (found) {
+        return found;
+      }
+
+      const original =
+        await guild.channels.fetch(
+          CHUPPY_COUNT_CHANNEL_ID
+        );
+
+      if (!original) {
+        throw new Error(
+          "Original Chuppy counter unavailable."
+        );
+      }
+
+      const category =
+        await guild.channels.fetch(
+          COUNT_CATEGORY_ID
+        );
+
+      if (
+        !category ||
+        category.type !== ChannelType.GuildCategory
+      ) {
+        throw new Error(
+          "Counter category unavailable."
+        );
+      }
+
+      const type =
+        original.type === ChannelType.GuildVoice
+          ? ChannelType.GuildVoice
+          : ChannelType.GuildText;
+
+      const permission =
+        type === ChannelType.GuildVoice
+          ? PermissionFlagsBits.Connect
+          : PermissionFlagsBits.SendMessages;
+
+      const created =
+        await guild.channels.create({
+          name: `${prefix}0`,
+          type,
+          parent: COUNT_CATEGORY_ID,
+
+          permissionOverwrites: [
+            {
+              id: guild.id,
+              deny: [permission]
+            }
+          ],
+
+          reason:
+            "Chuppys automatic vouch counter"
+        });
+
+      console.log(
+        `[VOUCH COUNTER] Created ${created.id}`
+      );
+
+      return created;
+    }
+
+    // ============================================================
+    // COUNTER RENAMING
+    // ============================================================
+
+    async function renameCounterChannel(channel, name) {
+      if (
+        !channel ||
+        typeof channel.setName !== "function"
+      ) {
+        throw new Error(
+          "Counter channel unavailable."
+        );
+      }
+
+      if (channel.name !== name) {
+        await channel.setName(
+          name,
+          "Chuppys automatic vouch recount"
+        );
+      }
+    }
+
+    // ============================================================
+    // COUNTER ORDER
+    // ============================================================
+
+    async function orderVouchCounters(
+      guild,
+      personal,
+      invite,
+      giveaway,
+      converter,
+      server
+    ) {
+      const counters = [
+        personal,
+        invite,
+        giveaway,
+        converter,
+        server
+      ];
+
+      for (const channel of [
+        invite,
+        giveaway,
+        converter
+      ]) {
+        if (
+          channel.parentId !== COUNT_CATEGORY_ID
+        ) {
+          await channel.setParent(
+            COUNT_CATEGORY_ID,
+            {
+              lockPermissions: false
+            }
+          );
+        }
+      }
+
+      const refreshed =
+        await Promise.all(
+          counters.map(
+            channel =>
+              guild.channels.fetch(channel.id)
+          )
+        );
+
+      if (
+        !refreshed.every(
+          channel =>
+            channel.parentId === COUNT_CATEGORY_ID
+        )
+      ) {
+        console.warn(
+          "[VOUCH COUNTER] Original counter locations preserved."
+        );
+
+        return;
+      }
+
+      const alreadyOrdered =
+        refreshed.every(
+          (channel, index) =>
+            index === 0 ||
+            refreshed[index - 1].position <
+              channel.position
+        );
+
+      if (alreadyOrdered) {
+        return;
+      }
+
+      const base =
+        refreshed[0].position;
+
+      await guild.channels.setPositions(
+        refreshed.map(
+          (channel, index) => ({
+            channel: channel.id,
+            position: base + index
+          })
+        )
+      );
+    }
+
+    // ============================================================
+    // RECOUNT VOUCHES
+    // ============================================================
+
+    async function recountAllVouches() {
+      if (vouchCounterUpdateRunning) {
+        vouchCounterRecountRequested = true;
+        return;
+      }
+
+      vouchCounterUpdateRunning = true;
+
+      try {
+        const guild =
+          client.guilds.cache.get(GUILD_ID) ||
+          await client.guilds.fetch(GUILD_ID);
+
+        const [
+          personalMessages,
+          marketMessages,
+          inviteMessages,
+          giveawayMessages,
+          converterMessages,
+          middlemanMessages
+        ] = await Promise.all([
+          fetchChannelVouches(
+            PERSONAL_VOUCH_CHANNEL_ID
+          ),
+
+          fetchChannelVouches(
+            VOUCH_CHANNEL_ID
+          ),
+
+          fetchChannelVouches(
+            INVITE_VOUCH_CHANNEL_ID
+          ),
+
+          fetchChannelVouches(
+            GIVEAWAY_VOUCH_CHANNEL_ID
+          ),
+
+          fetchChannelVouches(
+            CONVERTER_VOUCH_CHANNEL_ID
+          ),
+          fetchChannelVouches(MIDDLEMAN_VOUCH_CHANNEL_ID)
+        ]);
+
+        const personalCount =
+          uniqueVouches(personalMessages);
+
+        const marketCount =
+          uniqueVouches(marketMessages);
+
+        const inviteCount =
+          uniqueVouches(inviteMessages);
+
+        const giveawayCount =
+          uniqueVouches(giveawayMessages);
+
+        const converterCount =
+          uniqueVouches(converterMessages);
+
+        const chuppyTotal =
+          uniqueVouches([
+            ...personalMessages,
+            ...inviteMessages,
+            ...giveawayMessages,
+            ...converterMessages.filter(record => record.converterId !== NAT_CONVERTER_ID),
+            ...middlemanMessages
+          ]);
+
+        const serverTotal =
+          uniqueVouches([
+            ...personalMessages,
+            ...marketMessages,
+            ...inviteMessages,
+            ...giveawayMessages,
+            ...converterMessages,
+            ...middlemanMessages
+          ]);
+
+        const personalCounter =
+          await guild.channels.fetch(
+            CHUPPY_COUNT_CHANNEL_ID
+          );
+
+        const serverCounter =
+          await guild.channels.fetch(
+            SERVER_COUNT_CHANNEL_ID
+          );
+
+        if (!personalCounter || !serverCounter) {
+          throw new Error(
+            "Original counter channels missing."
+          );
+        }
+
+        const inviteCounter =
+          await findOrCreateCountChannel(
+            guild,
+            INVITE_COUNT_CHANNEL_ID,
+            COUNT_NAMES.invite
+          );
+
+        const giveawayCounter =
+          await findOrCreateCountChannel(
+            guild,
+            GIVEAWAY_COUNT_CHANNEL_ID,
+            COUNT_NAMES.giveaway
+          );
+
+        const converterCounter =
+          await findOrCreateCountChannel(
+            guild,
+            CONVERTER_COUNT_CHANNEL_ID,
+            COUNT_NAMES.converter
+          );
+
+        const updates =
+          await Promise.allSettled([
+            renameCounterChannel(
+              personalCounter,
+              `${COUNT_NAMES.personal}${chuppyTotal}`
+            ),
+
+            renameCounterChannel(
+              inviteCounter,
+              `${COUNT_NAMES.invite}${inviteCount}`
+            ),
+
+            renameCounterChannel(
+              giveawayCounter,
+              `${COUNT_NAMES.giveaway}${giveawayCount}`
+            ),
+
+            renameCounterChannel(
+              converterCounter,
+              `${COUNT_NAMES.converter}${converterCount}`
+            ),
+
+            renameCounterChannel(
+              serverCounter,
+              `${COUNT_NAMES.server}${serverTotal}`
+            )
+          ]);
+
+        for (const result of updates) {
+          if (result.status === "rejected") {
+            console.error(
+              "[VOUCH COUNTER] Rename failed:",
+              result.reason
+            );
+          }
+        }
+
+        await orderVouchCounters(
+          guild,
+          personalCounter,
+          inviteCounter,
+          giveawayCounter,
+          converterCounter,
+          serverCounter
+        ).catch(console.error);
+
+        counterCache = {
+          personal: personalCount,
+          market: marketCount,
+          invite: inviteCount,
+          giveaway: giveawayCount,
+          converter: converterCount,
+          middleman: uniqueVouches(middlemanMessages),
+          chuppyTotal,
+          serverTotal,
+
+          checkedAt:
+            new Date().toISOString()
+        };
+
+        console.log(
+          "[VOUCH COUNTER] Recount:",
+          counterCache
+        );
+
+      } catch (error) {
+        console.error(
+          "[VOUCH COUNTER] Recount failed:",
+          error
+        );
+
+      } finally {
+        vouchCounterUpdateRunning = false;
+
+        if (vouchCounterRecountRequested) {
+          vouchCounterRecountRequested = false;
+
+          scheduleVouchCounterUpdate();
+        }
+      }
+    }
+
+    function scheduleVouchCounterUpdate() {
+      clearTimeout(vouchCounterTimer);
+
+      vouchCounterTimer = setTimeout(() => {
+        void recountAllVouches();
+      }, 3500);
+    }
+
+    // ============================================================
+    // VOUCH TUTORIAL SETTINGS
+    // ============================================================
+
+    const VOUCH_COMMAND_BOX =
+      "`/vouch`";
+
+    const VOUCH_TUTORIAL_CHANNELS = Object.freeze({
+      personal: VOUCH_TUTORIAL_CHANNEL_ID,
+      market: VOUCH_TUTORIAL_CHANNEL_ID,
+      invite: INVITE_VOUCH_TUTORIAL_CHANNEL_ID,
+      giveaway: GIVEAWAY_VOUCH_TUTORIAL_CHANNEL_ID,
+      middleman: MIDDLEMAN_VOUCH_TUTORIAL_CHANNEL_ID,
+      converter: CONVERTER_VOUCH_TUTORIAL_CHANNEL_ID
+    });
+
+    // ============================================================
+    // VOUCH TUTORIAL DEFINITIONS
+    // ============================================================
+
+    const VOUCH_TUTORIALS = {
+      middleman: {
+        title: "HOW TO VOUCH — MIDDLEMAN",
+        command: "/vouch middleman",
+        description: "**1.** Run the command above in the server.\n" +
+          "**2.** Select minitwxn or twxn and enter what was traded.\n" +
+          "**3.** Rate 1–5, attach screenshot proof and submit. Feedback is optional.\n\n" +
+          `**Vouches:** <#${MIDDLEMAN_VOUCH_CHANNEL_ID}>\n` +
+          "Only vouch after your trade is complete. No duplicates.",
+        images: []
+      },
+      personal: {
+        title: "HOW TO VOUCH — CHUPPYS MARKET",
+        command: "/vouch market",
+        description: "**1.** Run this command in your original purchase or cashout ticket.\n" +
+          "**2.** Choose Purchase or Cash Out, select minitwxn or twxn, and enter your items.\n" +
+          "**3.** Rate 1–5, attach screenshot proof and submit. Leave bill blank unless choosing a specific completed bill.\n\n" +
+          `**Vouches:** <#${PERSONAL_VOUCH_CHANNEL_ID}>\n` +
+          "Only vouch after completion. No duplicates.",
+        images: []
+      },
+      market: {
+        title: "HOW TO VOUCH — MARKET SELLERS",
+        command: "/vouch market",
+        description: "**1.** Run this command in your original purchase or cashout ticket.\n" +
+          "**2.** Choose Purchase or Cash Out, select your seller, and enter your items.\n" +
+          "**3.** Rate 1–5, attach screenshot proof and submit. Leave bill blank unless choosing a specific completed bill.\n\n" +
+          `**Vouches:** <#${VOUCH_CHANNEL_ID}>\n` +
+          "Only vouch after completion. No duplicates.",
+        images: []
+      },
+      invite: {
+        title: "HOW TO VOUCH — INVITE CHALLENGE",
+        command: "/vouch invite",
+        description: "**1.** Run the command above in the server.\n" +
+          "**2.** Select minitwxn or twxn after receiving your invite reward.\n" +
+          "**3.** Rate 1–5, attach screenshot proof and submit.\n\n" +
+          `**Vouches:** <#${INVITE_VOUCH_CHANNEL_ID}>\n` +
+          "Only vouch after completion. No duplicates.",
+        images: []
+      },
+      giveaway: {
+        title: "HOW TO VOUCH — GIVEAWAY",
+        command: "/vouch giveaway",
+        description: "**1.** Run the command above in the server.\n" +
+          "**2.** Select your giveaway host after receiving your prize.\n" +
+          "**3.** Rate 1–5, attach screenshot proof and submit.\n\n" +
+          `**Vouches:** <#${GIVEAWAY_VOUCH_CHANNEL_ID}>\n` +
+          "Only vouch after completion. No duplicates.",
+        images: []
+      },
+      converter: {
+        title: "HOW TO VOUCH — CONVERTER FEES",
+        command: "/vouch converter",
+        description: "**1.** Run the command above in the server.\n" +
+          "**2.** Select minitwxn or twxn and enter the conversion details and fee.\n" +
+          "**3.** Rate 1–5, attach screenshot proof and submit.\n\n" +
+          `**Vouches:** <#${CONVERTER_VOUCH_CHANNEL_ID}>\n` +
+          "Only vouch after completion. No duplicates.",
+        images: []
+      },
+    };
+
+    // ============================================================
+    // VOUCH TUTORIAL COMMANDS
+    // ============================================================
+
+    const VOUCH_TUTORIAL_COMMANDS = Object.freeze({
+      "!vouchtut": "all",
+      "!personalvouchtut": "personal",
+      "!marketvouchtut": "market",
+      "!invitevouchtut": "invite",
+      "!giveawayvouchtut": "giveaway",
+      "!middlemanvouchtut": "middleman",
+      "!convertervouchtut": "converter"
+    });
+
+    function makeVouchTutorialEmbed(type) {
+      const tutorial =
+        VOUCH_TUTORIALS[type];
+
+      if (!tutorial) {
+        throw new Error(
+          "Invalid vouch tutorial type."
+        );
+      }
+
+      return new EmbedBuilder()
+        .setColor(WHITE)
+        .setTitle(tutorial.title)
+        .setThumbnail(bunny.url("tutorial"))
+        .setDescription("```\n" + tutorial.command + "\n```\n" + tutorial.description)
+        .setFooter({
+          text: BRAND
+        });
+    }
+
+    function makeVouchTutorialImageEmbeds(type) {
+      const tutorial =
+        VOUCH_TUTORIALS[type];
+
+      if (!tutorial) {
+        return [];
+      }
+
+      const labels = [
+        "STEP 1 — USE /VOUCH",
+        "EXAMPLE OF A COMPLETED VOUCH",
+        "SUCCESSFULLY SUBMITTED"
+      ];
+
+      return tutorial.images
+        .filter(Boolean)
+        .slice(0, 9)
+        .map((url, index) =>
+          new EmbedBuilder()
+            .setColor(WHITE)
+            .setDescription(
+              `**${labels[index] || "VOUCH EXAMPLE"}**`
+            )
+            .setImage(url)
+        );
+    }
+
+    function getVouchTutorialChannelId(type) {
+      const channelId =
+        VOUCH_TUTORIAL_CHANNELS[type];
+
+      if (!channelId) {
+        throw new Error(
+          `No tutorial channel configured for ${type}.`
+        );
+      }
+
+      return channelId;
+    }
+
+    async function sendSingleVouchTutorial(guild, type) {
+      const tutorial =
+        VOUCH_TUTORIALS[type];
+
+      if (!tutorial) {
+        throw new Error(
+          "Unknown vouch tutorial."
+        );
+      }
+
+      const channelId =
+        getVouchTutorialChannelId(type);
+
+      const channel =
+        await guild.channels.fetch(channelId);
+
+      if (!channel?.send || !channel?.messages) {
+        throw new Error(
+          `Tutorial channel ${channelId} unavailable.`
+        );
+      }
+
+      const embeds = [
+        makeVouchTutorialEmbed(type),
+        ...makeVouchTutorialImageEmbeds(type)
+      ];
+
+      const result =
+        await upsertBotMessage(
+          channel,
+
+          message =>
+            message.embeds.some(
+              existing =>
+                existing.title === tutorial.title
+            ),
+
+          {
+            content: "",
+            embeds,
+            components: [],
+            allowedMentions: NONE
+          },
+
+          10
+        );
+
+      return {
+        ...result,
+        channelId,
+        type
+      };
+    }
+
+    async function sendVouchTutorial(guild) {
+      const types = [
+        "personal",
+        "market",
+        "invite",
+        "giveaway",
+        "converter",
+        "middleman"
+      ];
+
+      const results = [];
+
+      for (const type of types) {
+        try {
+          const result =
+            await sendSingleVouchTutorial(
+              guild,
+              type
+            );
+
+          results.push({
+            type,
+            channelId: result.channelId,
+            success: true,
+            updated: result.updated
+          });
+
+        } catch (error) {
+          console.error(
+            `[VOUCH TUTORIAL] ${type}:`,
+            error
+          );
+
+          results.push({
+            type,
+            success: false,
+            error: error.message
+          });
+        }
+      }
+
+      return results;
+    }
+
+    // Refresh only recognized reusable panels, in place. Never modify orders or logs.
+    const REFRESH_TICKET_PANEL_ID = "1530811385678790716";
+    const REFRESH_TICKET_MENU_IDS = new Set(["chuppys_ticket_select", "chuppys_ticket_category", "chuppys_tickets", "ticket_select", "ticket_category", "ticket_open", "ticket_create"]);
+    const REFRESH_ANNOUNCEMENT_CHANNELS = new Set([WELCOME_CHANNEL_ID, GOODBYE_CHANNEL_ID, BOOST_ANNOUNCEMENT_CHANNEL_ID]);
+    const REFRESH_FIXED_CHANNELS = new Set([...REFRESH_ANNOUNCEMENT_CHANNELS, RULES_CHANNEL_ID, VERIFY_CHANNEL_ID, ROLES_CHANNEL_ID, RANKED_ROLES_CHANNEL_ID, BOOSTER_PERKS_CHANNEL_ID, NITRO_CHANNEL_ID, DECOR_CHANNEL_ID, BOOSTIES_CHANNEL_ID, SELLERS_CHANNEL_ID, STAFF_CHANNEL_ID, ROBUX_CASHOUT_CHANNEL_ID, REFRESH_TICKET_PANEL_ID, ...Object.values(VOUCH_TUTORIAL_CHANNELS)]);
+    const REFRESH_SKIP_CHANNELS = new Set([LOYAL_TUTORIAL_CHANNEL_ID, BLACKLIST_LOG_CHANNEL_ID, QUESTION_CHANNEL_ID, REQUEST_CHANNEL_ID, "1570913954333728808", "1571112668037644388", ...VOUCH_SOURCE_CHANNEL_IDS]);
+    const REFRESH_TITLES = new Set(["seller rules", ".gg/chuppys ranked roles", ".gg/chuppys promoter information", ".gg/chuppys partnership", ".gg/chuppys moderator responsibilities", "cashing out robux", "robux cash out", "robux cashout", "request to be unblacklisted", "payment methods", "dman payment methods", "vynx payment methods", "schedule", "fast pass", "prices"]);
+    function refreshComponentIds(message) {
+      return (message.components || []).flatMap(row => (row.components || []).map(c => c.customId || c.custom_id));
+    }
+    function refreshPanelKind(message, embed) {
+      const title = String(embed.title || "").replace(/<a?:\w+:\d+>/g, "").trim().toLowerCase();
+      const desc = String(embed.description || "").replace(/<a?:\w+:\d+>/g, "");
+      const ids = refreshComponentIds(message);
+      const ch = message.channelId || message.channel?.id;
+      if (ch === WELCOME_CHANNEL_ID && title === "welcome to .gg/chuppys") return "welcome";
+      if (ch === GOODBYE_CHANNEL_ID && title === "goodbye") return "leave";
+      if (ch === BOOST_ANNOUNCEMENT_CHANNEL_ID && title === "thank you for boosting .gg/chuppys!") return "boost";
+      if (ch === RULES_CHANNEL_ID && isMainRulesEmbed(embed)) return "rules";
+      if (ch === VERIFY_CHANNEL_ID && (title === "verify to access .gg/chuppys" || ids.some(id => [VERIFY_BUTTON_ID, VERIFY_TICKET_BUTTON_ID, VERIFY_SECURE_TICKET_BUTTON_ID].includes(id)))) return "verify";
+      if (ch === ROLES_CHANNEL_ID) {
+        for (const type of Object.keys(ROLE_MENU_CONFIG)) if (isRolePanelMessage(message, type)) return `role:${type}`;
+      }
+      if (ch === REFRESH_TICKET_PANEL_ID && ids.some(id => REFRESH_TICKET_MENU_IDS.has(id))) return "ticket";
+      for (const [type, tutorial] of Object.entries(VOUCH_TUTORIALS)) {
+        if (ch === VOUCH_TUTORIAL_CHANNELS[type] && title === tutorial.title.toLowerCase()) return `tutorial:${type}`;
+      }
+      if (ids.includes(CLIENT_BUTTON_ID) && desc.includes("Please click the button below for the client role")) return "client";
+      if (ids.includes(UNBLACKLIST_BUTTON_ID) || title === UNBLACKLIST_PANEL_TITLE.toLowerCase()) return "appeal";
+      if (ch === BOOSTER_PERKS_CHANNEL_ID && normalizePanelTitle(title) === normalizePanelTitle(BOOSTER_PERKS_TITLE)) return "info";
+      if (REFRESH_TITLES.has(title)) return "info";
+      if ((ch === NITRO_CHANNEL_ID && /^\s*# NITRO\b/i.test(desc)) || (ch === DECOR_CHANNEL_ID && /^\s*# DECOR\b/i.test(desc)) || (ch === BOOSTIES_CHANNEL_ID && /^\s*# (?:1|3) MONTHS?\b/i.test(desc)) || (ch === SELLERS_CHANNEL_ID && /^\s*# \.gg\/chuppys sellers\b/i.test(desc)) || (ch === STAFF_CHANNEL_ID && /^\s*# \.gg\/chuppys staff\b/i.test(desc)) || /^\*\*Interested in selling at \.gg\/chuppys\*\*/i.test(desc)) return "info";
+      if (title === "queue" && desc.startsWith("**Noted**") && desc.includes("**Completed**")) return "info";
+      return null;
+    }
+    function refreshPanelComponents(rows) {
+      // Preserve custom IDs, role options, links, disabled state and selection limits.
+      return grayButtonComponents(rows.map(row => {
+        const data = typeof row.toJSON === "function" ? row.toJSON() : JSON.parse(JSON.stringify(row));
+        for (const component of data.components || []) {
+          // Emoji-only buttons must retain their emoji so they remain valid.
+          if (component.label || component.type !== 2) delete component.emoji;
+          for (const option of component.options || []) delete option.emoji;
+        }
+        return data;
+      }));
+    }
+    // Match existing Discord CDN and media URLs even when their signed queries differ.
+    function sameWelcomeImage(a, b) {
+      if (!a || !b) return false;
+      if (a === b) return true;
+      try {
+        const x = new URL(a), y = new URL(b);
+        const discord = host => /^(?:cdn|media)\.discordapp\.(?:com|net)$/i.test(host);
+        return x.pathname === y.pathname && (x.hostname === y.hostname || (discord(x.hostname) && discord(y.hostname)));
+      } catch { return false; }
+    }
+    function buildWelcomeRefreshEdit(post, index, restyle = false) {
+      const old = post.embeds[index];
+      const embed = restyle ? restyleLegacyEmbed(old) : EmbedBuilder.from(old);
+      const description = welcomeChannelLinks(old.description || "Welcome to Chuppys!");
+      embed.setDescription(description).setFooter(null);
+      const oldImage = old.image?.url;
+      const attachments = [...post.attachments.values()];
+      const matchesImage = (a, url) => sameWelcomeImage(a.url, url) || url === `attachment://${a.name}`;
+      const isFooter = url => isRulesFooterImage(url) || sameWelcomeImage(url, oldImage);
+      // Only discard image-only duplicates of the welcome graphic; keep other embeds.
+      const otherEmbeds = post.embeds.filter((e, i) => i !== index && !(
+        e.image?.url && isFooter(e.image.url) && !e.title && !e.description &&
+        !e.author && !e.footer && !e.thumbnail && !e.fields?.length
+      ));
+      const footerAttachments = attachments.filter(a => isChuppysFooterName(a.name) || matchesImage(a, oldImage) || sameWelcomeImage(a.url,PANEL_FOOTER_URL));
+      const keep = attachments.filter(a => !footerAttachments.includes(a) || otherEmbeds.some(e => matchesImage(a,e.image?.url) || matchesImage(a,e.thumbnail?.url)));
+      const hosted = /^https:\/\//i.test(PANEL_FOOTER_URL) && !attachments.some(a => matchesImage(a,PANEL_FOOTER_URL));
+      const local = fs.existsSync(PANEL_FOOTER_PATH);
+      let files;
+      if (hosted) {
+        embed.setImage(PANEL_FOOTER_URL);
+      } else if (local && (footerAttachments.length || !oldImage)) {
+        // Replace legacy loose/duplicate footer attachments with one freshly bound file.
+        let name = PANEL_FOOTER_NAME;
+        if (keep.some(a => a.name === name)) name = `chuppys-footer-${post.id}.png`;
+        embed.setImage(`attachment://${name}`);
+        files = [{attachment:PANEL_FOOTER_PATH,name}];
+      } else if (footerAttachments.length) {
+        const existing = footerAttachments.find(a => matchesImage(a,oldImage)) || footerAttachments[0];
+        if (!keep.includes(existing)) keep.push(existing);
+        embed.setImage(`attachment://${existing.name}`);
+      } else if (oldImage) {
+        embed.setImage(oldImage);
+      } else if (local) {
+        embed.setImage(`attachment://${PANEL_FOOTER_NAME}`);
+        files = [{attachment:PANEL_FOOTER_PATH,name:PANEL_FOOTER_NAME}];
+      }
+      const mention = String(post.content || "").match(/<@!?(\d{17,20})>/) || description.match(/<@!?(\d{17,20})>/);
+      const content = mention ? `<@${mention[1]}>` : post.content || "";
+      const embeds = [embed,...otherEmbeds.map(e => EmbedBuilder.from(e))];
+      const changed = restyle || !!files || content !== post.content || description !== old.description || !!old.footer || embed.data.image?.url !== oldImage || keep.length !== attachments.length || embeds.length !== post.embeds.length || index !== 0;
+      if (!changed) return null;
+      return {content,embeds,attachments:keep.map(a => ({id:a.id})),...(files ? {files} : {}),allowedMentions:NONE};
+    }
+
+    function buildRefreshPanelEdit(message) {
+      if (message.author?.id !== client.user.id || !message.embeds?.length) return null;
+      // Current supported panels use one main embed. Keep auxiliary media embeds unchanged.
+      const matches = message.embeds.map((embed, index) => ({index, kind: refreshPanelKind(message, embed)})).filter(x => x.kind);
+      if (!matches.length) return null;
+      // In ambiguous old multi-panel messages, leave the message alone rather than overwrite the wrong panel.
+      if (matches.length !== 1) throw new Error("Multiple recognized panels share one message; refresh those individually.");
+      const {index, kind} = matches[0];
+      if (kind === "welcome") {
+        const payload = buildWelcomeRefreshEdit(message,index,true);
+        return payload ? {kind,payload} : null;
+      }
+      const isAnnouncement = ["welcome", "leave", "boost"].includes(kind);
+      const old = message.embeds[index];
+      let embed = restyleLegacyEmbed(old);
+      let components = refreshPanelComponents(message.components || []);
+      if (kind === "verify") { embed = makeVerificationEmbed(); components = [makeVerificationButton()]; }
+      else if (kind.startsWith("role:")) { const type = kind.slice(5); embed = makeRoleEmbed(type); components = [makeRoleDropdown(type)]; }
+      else if (kind.startsWith("tutorial:")) { embed = makeVouchTutorialEmbed(kind.slice(9)); }
+      else if (kind === "client") { embed = makeClientEmbed(); components = [makeClientButton()]; }
+      // Do not replace meaningful images. A decorative emoji image may be removed.
+      applyConfirmedThumbnail(embed);
+      if (kind === "ticket") embed.setThumbnail(bunny.url("ticket"));
+      if (message.channel.id === SELLERS_CHANNEL_ID && /^# \.gg\/chuppys sellers\s*$/i.test(String(old.description || "").split("\n")[0].trim())) embed.setThumbnail(bunny.url("seller"));
+      const oldImage = old.image?.url;
+      const emojiImage = /discord(?:app)?\.(?:com|net)\/emojis\//i.test(oldImage || "");
+      const usefulImage = oldImage && !isRulesFooterImage(oldImage) && !emojiImage;
+      if (usefulImage) embed.setImage(oldImage);
+      else if (embed.data.image) embed.setImage(null);
+      if (embed.data.footer?.text === BRAND || embed.data.footer?.text === `${BRAND} • Verification` || embed.data.footer?.text === ".gg/chuppys tickets") embed.setFooter(null);
+      const local = fs.existsSync(PANEL_FOOTER_PATH);
+      const url = local ? `attachment://${PANEL_FOOTER_NAME}` : PANEL_FOOTER_URL;
+      const addFooter = !usefulImage && (local || /^https:\/\//i.test(url));
+      const allOtherEmbeds = message.embeds.filter((_, i) => i !== index);
+      // Preserve footer attachments referenced by a different embed. In that rare case use the existing URL.
+      const sharedFooter = allOtherEmbeds.some(e => isRulesFooterImage(e.image?.url) || isRulesFooterImage(e.thumbnail?.url));
+      const attachments = [...message.attachments.values()].filter(a => sharedFooter || !isChuppysFooterName(a.name)).map(a => ({id:a.id}));
+      let files;
+      if (addFooter) {
+        if (isAnnouncement && [BRAND, message.guild?.name].includes(embed.data.footer?.text)) embed.setFooter(null);
+        const existing = [...message.attachments.values()].find(a => isChuppysFooterName(a.name));
+        if (sharedFooter && existing) embed.setImage(`attachment://${existing.name}`);
+        else { embed.setImage(url); if (local) files = [{attachment:PANEL_FOOTER_PATH,name:PANEL_FOOTER_NAME}]; }
+      } else if (!usefulImage && isRulesFooterImage(oldImage)) {
+        // No replacement artwork available: preserve existing footer instead of dropping it.
+        embed.setImage(oldImage);
+        for (const a of message.attachments.values()) if (isChuppysFooterName(a.name) && !attachments.some(x => x.id === a.id)) attachments.push({id:a.id});
+      }
+      const payload = {embeds: message.embeds.map((e,i) => i === index ? embed : EmbedBuilder.from(e)), components, attachments, allowedMentions:NONE, ...(files ? {files} : {})};
+      // Remove only the old standalone tutorial command box, now contained in the embed.
+      if (kind.startsWith("tutorial:") && /^\s*```(?:\w+)?\s*\/vouch\s+\w+\s*```\s*$/i.test(message.content || "")) payload.content = "";
+      return {kind,payload};
+    }
+    // Refresh question cards only; the question footer contains the DM recipient ID.
+    // Never change that metadata, the original question, images or existing custom IDs.
+    function buildQuestionRefreshEdit(post) {
+      if (post.author?.id !== client.user.id || post.channelId !== QUESTION_CHANNEL_ID) return null;
+      const embeds = post.embeds || [];
+      const first = embeds[0];
+      if (!first || !/^question from\s+\S/i.test(String(first.title || '').trim())) return null;
+      const rows = (post.components || []).map(row => row.toJSON());
+      const ids = rows.flatMap(row => (row.components || []).map(c => c.custom_id || ''));
+      const hasQuestionControl = ids.some(id => id === 'question_ticket' || /^question_reply(?::\d{17,20})?$/.test(id));
+      const hasRecipient = /Question User ID:\s*\d{17,20}\b/.test(first.footer?.text || '');
+      if (!hasRecipient && !hasQuestionControl) return null;
+      const thumbnail = bunny.url('question');
+      const oldId = String(first.thumbnail?.url || '').match(/\/emojis\/(\d+)\./)?.[1];
+      const data = first.toJSON();
+      let changed = data.color !== WHITE || oldId !== bunny.id('question');
+      data.color = WHITE;
+      if (oldId !== bunny.id('question')) data.thumbnail = {url: thumbnail};
+      for (const row of rows) {
+        for (const component of row.components || []) {
+          if (component.type !== 2 || !(component.custom_id === 'question_ticket' || /^question_reply(?::\d{17,20})?$/.test(component.custom_id || ''))) continue;
+          if (component.style !== ButtonStyle.Secondary) { component.style = ButtonStyle.Secondary; changed = true; }
+          if (component.emoji && component.label) { delete component.emoji; changed = true; }
+        }
+      }
+      if (!changed) return {changed:false};
+      return {changed:true,payload:{embeds:[new EmbedBuilder(data),...embeds.slice(1).map(e => EmbedBuilder.from(e))],components:rows,allowedMentions:NONE}};
+    }
+
+    async function refreshQuestionHistory(guild) {
+      const key = `questions-refresh:${guild.id}`;
+      if (!lock(locks.role,key)) throw Error('A question refresh is already running.');
+      const result = {updated:0,skipped:0,failed:0,scanned:0,errors:[]};
+      try {
+        const channel = await guild.channels.fetch(QUESTION_CHANNEL_ID);
+        if (!channel?.messages?.fetch) throw Error('Questions channel unavailable.');
+        const bot = guild.members.me || await guild.members.fetchMe();
+        if (!channel.permissionsFor(bot)?.has([PermissionFlagsBits.ViewChannel,PermissionFlagsBits.ReadMessageHistory])) throw Error('Missing View Channel or Read Message History in questions.');
+        let before;
+        while (true) {
+          const page = await channel.messages.fetch({limit:100,cache:false,...(before?{before}:{})});
+          if (!page.size) break;
+          const ordered = [...page.values()].sort((a,b) => BigInt(a.id)>BigInt(b.id)?-1:1);
+          for (const post of ordered) {
+            result.scanned++;
+            try {
+              const edit = buildQuestionRefreshEdit(post);
+              if (!edit) continue;
+              if (!edit.changed) { result.skipped++; continue; }
+              await post.edit(edit.payload);
+              result.updated++;
+            } catch (error) {
+              result.failed++;
+              console.warn('[QUESTION REFRESH]',post.id,error.message);
+              if (result.errors.length<5) result.errors.push(`${post.url}: ${safeText(error.message,120)}`);
+            }
+          }
+          const next = ordered[ordered.length-1].id;
+          if (before && BigInt(next)>=BigInt(before)) throw Error('Question history pagination did not advance.');
+          before = next;
+          if (page.size<100) break;
+        }
+        return result;
+      } finally { locks.role.delete(key); }
+    }
+
+    async function handleRefreshQuestions(message) {
+      if (GUILD_ID && message.guild.id !== GUILD_ID) return;
+      if (!canBlacklist(message.member)) return message.reply({content:'Only Owner, Admin and Mod can refresh questions.',allowedMentions:NONE});
+      const report = await message.channel.send({content:'Refreshing existing questions…',allowedMentions:NONE});
+      try {
+        const r = await refreshQuestionHistory(message.guild);
+        return await report.edit({content:`**Question refresh complete**\nUpdated: ${r.updated} • Already current: ${r.skipped} • Failed: ${r.failed}\nScanned ${r.scanned} messages in <#${QUESTION_CHANNEL_ID}>.${r.errors.length?'\n'+r.errors.join('\n'):''}`.slice(0,2000),allowedMentions:NONE});
+      } catch (error) {
+        console.error('[QUESTION REFRESH]',error);
+        return report.edit({content:`Question refresh stopped: ${safeText(error.message,300)}. Run the command again to retry.`,allowedMentions:NONE}).catch(()=>{});
+      }
+    }
+
+    // Refresh welcome layout in place; remove duplicate branding without repinging.
+    async function handleRefreshWelcome(message) {
+      if (GUILD_ID && message.guild.id !== GUILD_ID) return;
+      if (!canBlacklist(message.member)) return message.reply({content:"Only Owner, Admin and Mod can refresh welcomes.",allowedMentions:NONE});
+      const key = `welcome-refresh:${message.guild.id}`;
+      if (!lock(locks.role,key)) return message.reply({content:"A welcome refresh is already running.",allowedMentions:NONE});
+      let report, updated = 0, unchanged = 0, failed = 0;
+      try {
+        report = await message.channel.send({content:"Refreshing existing welcome messages…",allowedMentions:NONE});
+        const channel = await message.guild.channels.fetch(WELCOME_CHANNEL_ID);
+        if (!channel?.messages?.fetch) throw Error("Welcome channel unavailable.");
+        const bot = message.guild.members.me || await message.guild.members.fetchMe();
+        if (!channel.permissionsFor(bot)?.has([PermissionFlagsBits.ViewChannel,PermissionFlagsBits.ReadMessageHistory])) throw Error("Missing View Channel or Read Message History in welcome.");
+        await queuePanelUpdate(channel.id, async () => {
+          let before;
+          while (true) {
+            const batch = await channel.messages.fetch({limit:100,cache:false,...(before?{before}:{})});
+            if (!batch.size) break;
+            const ordered = [...batch.values()].sort((a,b) => BigInt(a.id)>BigInt(b.id)?-1:1);
+            for (const post of ordered) {
+              if (post.author?.id !== client.user.id) continue;
+              const matches = post.embeds.map((e,i) => ({e,i})).filter(({e}) => refreshPanelKind(post,e) === "welcome");
+              if (matches.length !== 1) continue;
+              const {i} = matches[0];
+              try {
+                const payload = buildWelcomeRefreshEdit(post,i);
+                if (!payload) { unchanged++; continue; }
+                await post.edit(payload);
+                updated++;
+              } catch(error) { failed++; console.warn("[WELCOME REFRESH]",post.id,error.message); }
+            }
+            const next = ordered[ordered.length-1].id;
+            if (before && BigInt(next)>=BigInt(before)) throw Error("Welcome history pagination did not advance.");
+            before = next;
+            if (batch.size < 100) break;
+          }
+        });
+        await report.edit({content:`**Welcome refresh complete**\nUpdated: ${updated} • Already current: ${unchanged} • Failed: ${failed}`,allowedMentions:NONE});
+      } catch(error) {
+        console.error("[WELCOME REFRESH]",error);
+        const content = `Welcome refresh stopped: ${safeText(error.message,300)}. Updated: ${updated}.`;
+        if (report) await report.edit({content,allowedMentions:NONE}).catch(()=>{});
+        else await message.reply({content,allowedMentions:NONE}).catch(()=>{});
+      } finally { locks.role.delete(key); }
+    }
+
+    async function handleRefreshAll(message) {
+      if (!canBlacklist(message.member)) return message.reply({content:"Only Owner, Admin and Mod can refresh all panels.",allowedMentions:NONE});
+      if (GUILD_ID && message.guild.id !== GUILD_ID) return;
+      const key = `refresh-all:${message.guild.id}`;
+      if (!lock(locks.role,key)) return message.reply({content:"A refresh is already running.",allowedMentions:NONE});
+      let report;
+      const summary = {updated:0, failed:0, scanned:0, kinds:new Map(), errors:[]};
+      try {
+        report = await message.channel.send({content:"Refreshing Chuppys panels, tutorials, recent announcements, active giveaways and open tickets…",allowedMentions:NONE});
+        const channels = await message.guild.channels.fetch();
+        const candidates = [...channels.values()].filter(ch => [ChannelType.GuildText, ChannelType.GuildAnnouncement].includes(ch?.type) && ch.messages?.fetch && !REFRESH_SKIP_CHANNELS.has(ch.id) && (REFRESH_FIXED_CHANNELS.has(ch.id) || !/^(?:closed-)?(?:purchase|purchasing|cashout|cash-out|verification|unblacklist|giveaway|support|partnership)-\d+(?:-vouched)?$/i.test(ch.name || "") && !/(?:archive|transcript|ticket.logs|private.data)/i.test(`${ch.name} ${ch.parent?.name || ""}`)));
+        candidates.sort((a,b) => Number(REFRESH_FIXED_CHANNELS.has(b.id)) - Number(REFRESH_FIXED_CHANNELS.has(a.id)));
+        for (const channel of candidates) {
+          try {
+            const bot = message.guild.members.me;
+            if (bot && !channel.permissionsFor(bot)?.has([PermissionFlagsBits.ViewChannel,PermissionFlagsBits.ReadMessageHistory])) continue;
+            await queuePanelUpdate(channel.id, async () => {
+              // Deep scan for old rules, up to 1000 messages in known panel channels, 100 elsewhere.
+              const pages = channel.id === RULES_CHANNEL_ID ? 50 : REFRESH_ANNOUNCEMENT_CHANNELS.has(channel.id) ? 1 : REFRESH_FIXED_CHANNELS.has(channel.id) ? 10 : 1;
+              const messages = await findBotMessages(channel,m => m.embeds?.some(e => refreshPanelKind(m,e)),pages);
+              for (const target of messages) {
+                try {
+                  const edit = buildRefreshPanelEdit(target);
+                  if (!edit) continue;
+                  await target.edit(edit.payload);
+                  summary.updated++;
+                  summary.kinds.set(edit.kind,(summary.kinds.get(edit.kind)||0)+1);
+                } catch(error) { summary.failed++; if(summary.errors.length<8) summary.errors.push(`${channel.name}: ${safeText(error.message,120)}`); }
+              }
+            });
+            summary.scanned++;
+          } catch(error) { summary.failed++; if(summary.errors.length<8) summary.errors.push(`${channel.name}: ${safeText(error.message,120)}`); }
+        }
+        // Refresh recent bot-authored reminders and staff auto-replies without resending or pinging.
+        for (const channel of channels.values()) {
+          if (![ChannelType.GuildText, ChannelType.GuildAnnouncement].includes(channel?.type) || !channel.messages?.fetch || REFRESH_SKIP_CHANNELS.has(channel.id) || /(?:archive|transcript|ticket.logs|private.data)/i.test(`${channel.name} ${channel.parent?.name || ""}`) || /^closed-/i.test(channel.name || "")) continue;
+          try {
+            const bot=message.guild.members.me;
+            if (bot && !channel.permissionsFor(bot)?.has([PermissionFlagsBits.ViewChannel,PermissionFlagsBits.ReadMessageHistory])) continue;
+            const posts=await channel.messages.fetch({limit:100,cache:false});
+            for (const post of posts.values()) {
+              if (post.author?.id!==client.user.id) continue;
+              let changed=false;
+              const embeds=post.embeds.map(old=>{
+                const title=String(old.title||"").toLowerCase();
+                const autoReply=!old.title && /will be right with you/i.test(old.description||"");
+                const key=title.startsWith("reminder to vouch")?"vouchreminder":title==="ticket reminder"?"ticketreminder":null;
+                if(!key&&!autoReply)return EmbedBuilder.from(old);
+                const data=old.toJSON();
+                if(key){data.color=WHITE;data.thumbnail={url:bunny.url(key)};changed=true;}
+                if(autoReply){const description=String(data.description||"").replace(/<a?:zvpocong:\d+>|:zvpocong:/gi,bunny.tag("chuppy"));if(description!==data.description){data.description=description;data.color=WHITE;changed=true;}}
+                return new EmbedBuilder(data);
+              });
+              if(changed){try{await post.edit({embeds,allowedMentions:NONE});summary.updated++;}catch(error){summary.failed++;if(summary.errors.length<8)summary.errors.push(`${channel.name}: ${safeText(error.message,120)}`);}}
+            }
+          }catch(error){summary.failed++;if(summary.errors.length<8)summary.errors.push(`${channel.name}: ${safeText(error.message,120)}`);}
+        }
+        // Use the modules' own locks and saved state for active controls. Never replay a command or reset state.
+        const moduleResults = [];
+        for (const [label, run] of [
+          ["Questions", () => refreshQuestionHistory(message.guild)],
+          ["Loyal Chuppy tutorial", async () => { const r=await upsertLoyalTutorial(message.guild); return {updated:1,skipped:0,failed:0}; }],
+          ["Active giveaways", typeof giveawayRuntime.refreshStyling === "function" ? () => giveawayRuntime.refreshStyling(message.guild.id) : null],
+          ["Open ticket controls", typeof ticketModule.refreshStyling === "function" ? () => ticketModule.refreshStyling(message.guild) : null]
+        ]) {
+          if (!run) { moduleResults.push(`${label}: update module first`); continue; }
+          try {
+            const r = await run();
+            moduleResults.push(`${label}: ${r.updated} updated, ${r.skipped} skipped, ${r.failed} failed`);
+            summary.updated += r.updated; summary.failed += r.failed;
+          } catch(error) { summary.failed++; moduleResults.push(`${label}: failed (${safeText(error.message,100)})`); }
+        }
+        try {
+          await report.edit({content:"Panels refreshed. Now refreshing vouch embeds and bunny reactions…",allowedMentions:NONE});
+          const result = await require("./vouch").refreshGuildVouches(message.guild);
+          moduleResults.push(result.text);
+          summary.updated += result.updated; summary.failed += result.failed;
+        } catch(error) { summary.failed++; moduleResults.push(`Vouches: ${safeText(error.message,150)}`); }
+        const missing = ["rules","verify","ticket",...Object.keys(ROLE_MENU_CONFIG).map(t=>`role:${t}`),...Object.keys(VOUCH_TUTORIALS).map(t=>`tutorial:${t}`)].filter(t=>!summary.kinds.has(t));
+        await report.edit({content:(`**Chuppys refresh complete**\nUpdated: ${summary.updated} existing messages • Channels scanned: ${summary.scanned} • Errors: ${summary.failed}\n${missing.length?`Not updated: ${missing.join(", ")}\n`:""}${moduleResults.join("\n")}${summary.errors.length?`\n${summary.errors.join("\n")}\n`:""}\nLoyal tutorial created if missing; other recognized panels and vouches edited in place. Recent announcements and reminders styled without repinging. Bills, commission orders and ticket archives were not changed. Use \`!vouchtut\` to post missing tutorials.`).slice(0,2000),allowedMentions:NONE});
+      } catch(error) { console.error("[REFRESH ALL]",error); const content=`Refresh stopped: ${safeText(error.message,350)}. ${summary.updated} existing messages updated.`; if(report) await report.edit({content,allowedMentions:NONE}).catch(()=>{}); else await message.reply({content,allowedMentions:NONE}).catch(()=>{}); }
+      finally { locks.role.delete(key); }
+    }
+
+    async function handleVouchTutorialCommand(message, type) {
+      if (!canManageServer(message.member)) {
+        return message.reply(
+          "You need Manage Server permission."
+        );
+      }
+
+      const key =
+        `${message.guild.id}:vouch-tutorials`;
+
+      if (!lock(locks.vouchTutorial, key)) {
+        return;
+      }
+
+      try {
+        if (type === "all") {
+          const results =
+            await sendVouchTutorial(
+              message.guild
+            );
+
+          const successful =
+            results.filter(r => r.success);
+
+          const failed =
+            results.filter(r => !r.success);
+
+          const details =
+            successful.map(
+              r =>
+                `**${r.type}:** <#${r.channelId}>`
+            );
+
+          if (failed.length) {
+            details.push(
+              "",
+              "**Failed:**",
+              ...failed.map(
+                r =>
+                  `${r.type}: ${safeText(r.error, 150)}`
+              )
+            );
+          }
+
+          return message.reply({
+            content:
+              `**${successful.length}/${Object.keys(VOUCH_TUTORIALS).length} tutorials updated.**\n\n` +
+              details.join("\n"),
+
+            allowedMentions: NONE
+          });
+        }
+
+        const result =
+          await sendSingleVouchTutorial(
+            message.guild,
+            type
+          );
+
+        return message.reply({
+          content:
+            `The **${type}** tutorial was ` +
+            `${result.updated ? "updated" : "posted"} ` +
+            `in <#${result.channelId}>!`,
+
+          allowedMentions: NONE
+        });
+
+      } finally {
+        locks.vouchTutorial.delete(key);
+      }
+    }
+
+    // ============================================================
+    // VOUCH REMINDERS
+    // ============================================================
+
+    const VOUCH_REMINDER_TYPES = Object.freeze({
+      r: "market",
+      rmarket: "market",
+      rinv: "invite",
+      rgive: "giveaway",
+      rconv: "converter",
+      rmm: "middleman",
+      rall: "all"
+    });
+
+    function makeVouchReminder(type) {
+      const details = {
+        market: ["Market", VOUCH_TUTORIAL_CHANNEL_ID, "Choose your seller and transaction type."],
+        invite: ["Invite Challenge", INVITE_VOUCH_TUTORIAL_CHANNEL_ID, "Select your host after receiving your reward."],
+        giveaway: ["Giveaway", GIVEAWAY_VOUCH_TUTORIAL_CHANNEL_ID, "Select your giveaway host after receiving your prize."],
+        converter: ["Converter Fees", CONVERTER_VOUCH_TUTORIAL_CHANNEL_ID, "Select your converter and enter the conversion details and fee."],
+        middleman: ["Middleman", MIDDLEMAN_VOUCH_TUTORIAL_CHANNEL_ID, "Choose minitwxn or twxn and enter what was traded."]
+      };
+      const box = category => "```\n/vouch " + category + "\n```";
+      if (type === "all") {
+        const list = Object.entries(details).map(([key, [title, channel]]) => `**${title}** — <#${channel}>\n${box(key)}`).join("\n\n");
+        return whiteEmbed("Reminder to Vouch — .gg/chuppys", "Please choose the correct command after your transaction or reward is complete.\n\n" + list + "\n\nRate 1–5, attach screenshot proof and submit. No duplicate or fake vouches.");
+      }
+      const info = details[type];
+      if (!info) throw new Error(`Unknown reminder type: ${type}`);
+      const [title, tutorial, instruction] = info;
+      return whiteEmbed(`Reminder to Vouch — ${title}`, `${box(type)}\n${instruction}\n\nRate 1–5, attach screenshot proof and submit.\n\n**Tutorial:** <#${tutorial}>` + (type === "market" ? `\n**Quick Vouch:** <#${QUICK_VOUCH_CHANNEL_ID}>\n\nPlease vouch within the 2-day grace period.` : "\n\nOnly vouch once completed."));
+    }
+
+    // Staff-triggered ticket reminder; explicit recipient avoids guessing ticket ownership.
+    const ticketReminderCooldowns = new Map();
+    async function handleTicketReminder(message, raw) {
+      const reply = content => message.reply({ content, allowedMentions: NONE });
+      if (!isVerificationStaff(message.member) && !isTicketSupport(message.member)) {
+        return reply("Only authorized staff can send ticket reminders.");
+      }
+      const match = raw.match(/^,(?:ticketremind|remind)\s+<@!?(\d{17,20})>(?:\s+([\s\S]+))?$/i);
+      if (!match) return reply("Usage: `,ticketremind @user [optional message]`");
+      const target = await message.guild.members.fetch(match[1]).catch(() => null);
+      if (!target || target.user.bot) return reply("Please select a valid member.");
+      const channel = message.channel;
+      // Verify a ticket using the existing bot's ticket controls or verification helper.
+      let ticket = await isOfficialVerificationTicket(channel).catch(() => false);
+      if (!ticket && channel.messages?.fetch) {
+        let before;
+        for (let page = 0; page < 10 && !ticket; page++) {
+          const messages = await channel.messages.fetch({ limit: 100, ...(before ? { before } : {}) }).catch(() => null);
+          if (!messages?.size) break;
+          ticket = messages.some(m => m.author.id === client.user.id && m.components.some(row => row.components.some(c => /^(?:chuppys_ticket_(?:claim|close)|chuppys_ticket:)/.test(c.customId || ""))));
+          if (messages.size < 100) break;
+          before = messages.last().id;
+        }
+      }
+      if (!ticket) return reply("Please use this command inside a recognized ticket.");
+      if (!channel.permissionsFor(target)?.has(PermissionFlagsBits.ViewChannel)) return reply("That member cannot view this ticket.");
+      const key = `${channel.id}:${target.id}`;
+      const now = Date.now();
+      for (const [k, t] of ticketReminderCooldowns) if (now - t >= 60000) ticketReminderCooldowns.delete(k);
+      if (ticketReminderCooldowns.has(key)) return reply("A reminder was just sent. Please wait one minute.");
+      ticketReminderCooldowns.set(key, now);
+      const note = match[2]?.trim() ? safeText(match[2].trim(), 1200) : "Please respond to your open ticket when you have a chance so our staff can assist you.";
+      const embed = whiteEmbed("Ticket Reminder", `${note}\n\n[Return to your ticket](https://discord.com/channels/${message.guild.id}/${channel.id})\n\nThank you for your patience!`).setTimestamp();
+      try {
+        await channel.send({ content: `<@${target.id}>`, embeds: [embed], allowedMentions: { parse: [], users: [target.id] } });
+      } catch (error) {
+        ticketReminderCooldowns.delete(key);
+        throw error;
+      }
+      cancelBuyerReminder(channel.id);
+      try {
+        await target.send({ embeds: [embed], allowedMentions: NONE });
+      } catch (error) {
+        console.warn("[TICKET REMINDER] DM failed:", error.code || error.message);
+        return;
+      }
+      cancelBuyerReminder(channel.id);
+      return;
+    }
+
+
+    // Automatic ticket reminders: one per unanswered staff conversation.
+    // Recover recent unanswered conversations after a Render restart using ticket history.
+    const buyerReminderWait = 30 * 60 * 1000;
+    const buyerReminderRecoveryWindow = 24 * 60 * 60 * 1000;
+    const buyerReminderStates = new Map();
+    const buyerReminderQueues = new Map();
+    function cancelBuyerReminder(id) {
+      const state = buyerReminderStates.get(id);
+      if (state?.timer) clearTimeout(state.timer);
+      buyerReminderStates.delete(id);
+    }
+    function isPurchaseReminderChannel(channel) {
+      return channel?.type === ChannelType.GuildText &&
+        /^(?:purchase|purchasing|cashout|cash-out|support|giveaway|partnership|verification|unblacklist)-\d+(?:-vouched)?$/i.test(channel.name || "") &&
+        (!GUILD_ID || channel.guild?.id === GUILD_ID);
+    }
+    async function reminderTicketState(channel) {
+      if (!isPurchaseReminderChannel(channel)) return null;
+      if (typeof ticketModule.getVouchTicket !== "function") throw Error("Update tickets.js: getVouchTicket is missing.");
+      const state = await ticketModule.getVouchTicket(channel);
+      return state?.status === "open" && !state.deleted && state.channelId === channel.id && /^\d{17,20}$/.test(state.ownerId || "") ? state : null;
+    }
+    function reminderStaff(member, ticket) {
+      if (!member || member.id === ticket.ownerId || member.user?.bot) return false;
+      return isVerificationStaff(member) || isTicketSupport(member) ||
+        (["purchase", "cashout"].includes(ticket.type) && member.roles?.cache?.has(SELLER_ROLE_ID));
+    }
+    function queueBuyerReminder(id, fn) {
+      const task = (buyerReminderQueues.get(id) || Promise.resolve()).catch(() => {}).then(fn)
+        .catch(error => console.warn("[AUTO TICKET REMINDER]", id, error.message));
+      buyerReminderQueues.set(id, task);
+      void task.finally(() => { if (buyerReminderQueues.get(id) === task) buyerReminderQueues.delete(id); });
+      return task;
+    }
+    function armBuyerReminder(channelId, state, delay) {
+      if (state.timer) clearTimeout(state.timer);
+      state.timer = setTimeout(() => void queueBuyerReminder(channelId, () => deliverBuyerReminder(channelId, state)), Math.max(0, delay));
+      state.timer.unref?.();
+    }
+    function beginBuyerReminder(channelId, buyerId, message) {
+      const state = {buyerId, messageId:message.id, startedAt:message.createdTimestamp, sent:false};
+      buyerReminderStates.set(channelId,state);
+      armBuyerReminder(channelId,state,state.startedAt + buyerReminderWait - Date.now());
+    }
+    function reminderHistoryBoundary(message, buyerId) {
+      if (message.author.id === buyerId) return true;
+      if (message.author.id !== client.user.id) return false;
+      return message.embeds.some(e => {
+        const title = String(e.title || "").toLowerCase();
+        return title === "ticket closed" || title === "ticket reopened" ||
+          (title === "ticket reminder" && message.mentions.users.has(buyerId));
+      });
+    }
+    async function deliverBuyerReminder(channelId, state) {
+      if (buyerReminderStates.get(channelId) !== state || state.sent) return;
+      try {
+        const channel = await client.channels.fetch(channelId, {force:true});
+        const ticket = await reminderTicketState(channel);
+        if (!ticket || ticket.ownerId !== state.buyerId) return cancelBuyerReminder(channelId);
+        const buyer = await channel.guild.members.fetch(state.buyerId);
+        if (buyer.user.bot || !channel.permissionsFor(buyer)?.has([PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages])) return cancelBuyerReminder(channelId);
+        // A recent owner reply, earlier reminder, or close/reopen cancels this countdown.
+        // Skip rather than guessing when the history window no longer contains the anchor.
+        const recent = await channel.messages.fetch({limit:100,cache:false});
+        if (!recent.has(state.messageId) || recent.some(m => BigInt(m.id)>BigInt(state.messageId) && reminderHistoryBoundary(m,state.buyerId))) return cancelBuyerReminder(channelId);
+        if (buyerReminderStates.get(channelId) !== state || state.sent) return;
+        const embed = whiteEmbed("Ticket Reminder", `Please respond to your open ticket when you have a chance so our staff can assist you.\n\n[Return to your ticket](https://discord.com/channels/${channel.guild.id}/${channel.id})\n\nThank you for your patience!`).setTimestamp();
+        await channel.send({content:`<@${buyer.id}>`,embeds:[embed],allowedMentions:{parse:[],users:[buyer.id]}});
+        state.sent = true;
+        console.log("[AUTO TICKET REMINDER] Sent",channelId,buyer.id);
+        await buyer.send({embeds:[embed],allowedMentions:NONE}).catch(error => console.warn("[AUTO TICKET REMINDER] DM failed:",error.code || error.message));
+      } catch(error) {
+        console.warn("[AUTO TICKET REMINDER] Delivery failed:",channelId,error.code || error.message);
+        if (buyerReminderStates.get(channelId)!==state || state.sent) return;
+        if ([10003,10007,10008,50001,50013].includes(Number(error.code))) return cancelBuyerReminder(channelId);
+        if (Date.now()-state.startedAt > buyerReminderRecoveryWindow) return cancelBuyerReminder(channelId);
+        armBuyerReminder(channelId,state,5*60*1000);
+      }
+    }
+    client.on(Events.MessageCreate, message => {
+      if (!message.guild || message.author.bot || !isPurchaseReminderChannel(message.channel)) return;
+      const id=message.channel.id;
+      if (buyerReminderStates.get(id)?.buyerId===message.author.id) cancelBuyerReminder(id);
+      if (/^[,!/]/.test(message.content.trim())) {
+        if (/^,(?:close|delete)(?:\s|$)/i.test(message.content.trim()) && (isVerificationStaff(message.member) || isTicketSupport(message.member) || message.member?.roles?.cache?.has(SELLER_ROLE_ID))) cancelBuyerReminder(id);
+        return;
+      }
+      // Only the actual opener's response cancels a reminder; eligible staff start it.
+      if (!isVerificationStaff(message.member) && !isTicketSupport(message.member) && !message.member?.roles?.cache?.has(SELLER_ROLE_ID)) return;
+      void queueBuyerReminder(id,async()=>{
+        const existing=buyerReminderStates.get(id);
+        if (existing?.buyerId===message.author.id) return cancelBuyerReminder(id);
+        if (existing) return;
+        const ticket=await reminderTicketState(message.channel);
+        if (!ticket || !reminderStaff(message.member,ticket)) return;
+        beginBuyerReminder(id,ticket.ownerId,message);
+      });
+    });
+    client.on(Events.ChannelDelete, channel => cancelBuyerReminder(channel.id));
+    client.on(Events.ChannelUpdate, (oldChannel,newChannel) => {
+      if (!isPurchaseReminderChannel(newChannel)) cancelBuyerReminder(newChannel.id);
+    });
+    // Restore recent pending reminders without repeatedly pinging existing conversations.
+    client.once(Events.ClientReady, () => {
+      void (async()=>{
+        if (!GUILD_ID) return;
+        const guild=await client.guilds.fetch(GUILD_ID);
+        const channels=await guild.channels.fetch();
+        let recovered=0;
+        for (const channel of channels.values()) {
+          if (!isPurchaseReminderChannel(channel)) continue;
+          await queueBuyerReminder(channel.id,async()=>{
+            if (buyerReminderStates.has(channel.id)) return;
+            const ticket=await reminderTicketState(channel);
+            if (!ticket) return;
+            const messages=await channel.messages.fetch({limit:100,cache:false});
+            const ordered=[...messages.values()].sort((a,b)=>BigInt(a.id)<BigInt(b.id)?1:-1);
+            let candidate=null, boundary=messages.size<100, alreadyReminded=false;
+            for (const m of ordered) {
+              if (reminderHistoryBoundary(m,ticket.ownerId)) {
+                boundary=true;
+                // A previous reminder remains the last response in this conversation.
+                alreadyReminded=m.author.id===client.user.id && m.embeds.some(e=>String(e.title||"").toLowerCase()==="ticket reminder");
+                break;
+              }
+              if (Date.now()-m.createdTimestamp>buyerReminderRecoveryWindow) { boundary=true;break; }
+              if (m.author.bot || /^[,!/]/.test(m.content.trim())) continue;
+              const member=m.member || await guild.members.fetch(m.author.id).catch(()=>null);
+              if (reminderStaff(member,ticket)) candidate=m;
+            }
+            if (!candidate || !boundary || alreadyReminded || buyerReminderStates.has(channel.id)) return;
+            beginBuyerReminder(channel.id,ticket.ownerId,candidate);recovered++;
+          });
+        }
+        console.log(`[AUTO TICKET REMINDER] Restored ${recovered} recent pending reminders.`);
+      })().catch(error=>console.warn("[AUTO TICKET REMINDER] Recovery:",error.message));
+    });
+
+    async function sendVouchReminder(message, target, type) {
+      await message.channel.send(panelFooterPayload({
+        content: `<@${target.id}>`,
+
+        embeds: [
+          makeVouchReminder(type)
+        ],
+
+        allowedMentions: {
+          parse: [],
+          users: [target.id]
+        }
+      }));
+    }
+
+    // ============================================================
+    // HELP EMBED
+    // ============================================================
+
+    function canUseHelp(interaction) {
+      if (!interaction.inGuild() || interaction.guildId !== GUILD_ID) return false;
+      if (isVerificationStaff(interaction.member)) return true;
+      // Optional additional staff roles, configured as comma-separated IDs in Render.
+      const ids = (process.env.HELP_STAFF_ROLE_IDS || "").split(",").map(x => x.trim()).filter(Boolean);
+      return ids.some(id => interaction.member?.roles?.cache?.has(id));
+    }
+
+    function makeHelpEmbeds(registered = []) {
+      const groups = [
+        ["General Commands", ["/help", "/question", "/request", "/vouch", "/chuppy bill", "/chuppy request", ",pay", ",dman", ",vynx", ",boom", ",afk [reason]", ",client", ",verify"]],
+        ["Commissions", ["/schedule", "/fastpass", "/prices", "/portfolio", "/queue add", "/queue list", "/queue panel"]],
+        ["Giveaways", [",winner @user", "/giveaway start", "/giveaway end", "/giveaway reroll", "/giveaway cancel", "/giveaway list", "/giveaway refresh"]],
+        ["Utilities", ["/timer create", "/timer list", "/timer cancel", "/calculator"]],
+        ["Vouch Tutorial Commands", Object.keys(VOUCH_TUTORIAL_COMMANDS)],
+        ["Panel & Vouch Maintenance", [",refreshall", ",fixemojis", ",refreshquestions", ",refreshwelcome", "/refreshvouches", ",clearvouchhearts", ",loyaltut"]],
+        ["Vouch Reminder Commands", [",r @user r", ",r @user rmarket", ",r @user rinv", ",r @user rgive", ",r @user rconv", ",r @user rmm", ",r @user rall"]],
+        ["Moderation & verification", [",r @user b reason", ",r @user ub", ",r @user c", ",appealpanel", ",unblacklistpanel", ",vclose", ",vcancel"]],
+        ["Self Role Commands", [...Object.keys(ROLE_COMMANDS), ",refreshroles", ",fixroles", "!ranked"]],
+        ["Booster perks", [...BOOSTER_PERKS_COMMANDS, ",testboost"]],
+        ["Ticket Reminders", [",ticketremind @user [message]", ",remind @user [message]"]],
+        ["Tickets (handled by tickets.js)", ["/ticketpanel", ",claim", ",forceclaim", ",close", ",reopen", ",delete", ",recoverlogs", ",savelog"]],
+        ["Transactions", [",add @user amount", ",add @user amount purchase", ",add @user amount cashout", ",history @user", ",removep @user amount", ",removec @user amount"]],
+        ["Support & applications", [",partner", ",mod", ",seller", ",sellerrules", ",rules", ",promoter", "/seller", ",r @user seller"]],
+        ["Services", [",nitro", "!nitro", ",decor", "!decor", ",boosties", "!boosties", ",sellers", "!sellers", ",staff", "!staff", "!robuxcashout"]],
+        ["Testing", ["!testwelcome", "!testgoodbye"]]
+      ];
+      // Discover slash commands, including module subcommands, from this bot only.
+      const slash = new Set(["/vouch", "/help", "/question", "/request", "/chuppy bill", "/chuppy request", "/ticketpanel"]);
+      const registeredDescriptions = {};
+      function walk(prefix, options, description) {
+        const children = (options || []).filter(o => o.type === 1 || o.type === 2);
+        if (!children.length) { slash.add(prefix); registeredDescriptions[prefix] = description; return; }
+        for (const child of children) walk(`${prefix} ${child.name}`, child.options, child.description);
+      }
+      for (const c of registered) if (c.type === 1) walk(`/${c.name}`, c.options, c.description);
+      const listed = new Set(groups.flatMap(([, commands]) => commands));
+      const extra = [...slash].filter(x => !listed.has(x)).sort();
+      if (extra.length) groups.push(["Vouch & other registered slash commands", extra]);
+      const descriptions = {
+        ",refreshall": "Refresh panels, questions, tutorials, announcements, vouches, bunny reactions, open tickets and active giveaways",
+        ",fixemojis": "Same as refreshall", ",refreshwelcome": "Fix welcome layout, remove duplicate footers and refresh channel links", ",refreshquestions": "Restyle existing questions without changing reply or ticket buttons", ",loyaltut": "Post or refresh Loyal Chuppy server tag tutorial",
+        ",rules": "Refresh the original server rules embed in place",
+        "/seller": "Add a seller or update their limit on the seller list", ",r @user seller": "Assign seller role and announce; add test to preview",
+        ",sellerrules": "Post seller rules and strike policy", ",r @user ub": "Remove blacklist and grant verified Chuppy role",
+        "/schedule": "Post commission working hours", "/fastpass": "Post fast pass options", "/prices": "Post commission prices", "/portfolio": "Showcase commission features and pictures",
+        "/queue add": "Add a commission order", "/queue list": "View active orders", "/queue panel": "Post queue information",
+        "/giveaway start": "Start a giveaway", "/giveaway end": "End a giveaway early", "/giveaway reroll": "Replace one selected winner or reroll all", "/giveaway cancel": "Cancel a giveaway", "/giveaway list": "View active giveaways",
+        "!ranked": "Post ranked roles", "!robuxcashout": "Post Robux cash-out information",
+        "/help": "Command menu", "/question": "Ask a question", "/request": "Request stock",
+        "/vouch": "Submit a vouch", "/chuppy bill": "Create a customer bill", "/chuppy request": "Request a custom payment without stock",
+        ",pay": "Payment methods", ",dman": "Dman payment methods", ",vynx": "Vynx payment methods", ",boom": "Boom message",
+        ",afk [reason]": "Set AFK", ",client": "Client role panel", ",verify": "Verification welcome embed",
+        "/timer create": "Create a reminder", "/timer list": "View your timers",
+        "/timer cancel": "Cancel your timer", "/calculator": "Calculate a math expression",
+        ",add @user amount": "Record spending", ",add @user amount purchase": "Record purchase",
+        ",add @user amount cashout": "Record cash-out", ",history @user": "Transaction history",
+        ",removep @user amount": "Remove purchase amount", ",removec @user amount": "Remove cash-out amount",
+        "!vouchtut": "Update all tutorials", "!personalvouchtut": "Chuppys Market",
+        "!marketvouchtut": "Regular Market", "!invitevouchtut": "Invite Challenge",
+        "!giveawayvouchtut": "Giveaway", "!convertervouchtut": "Converter Fees", "!middlemanvouchtut": "Middleman",
+        ",r @user r": "Market", ",r @user rmarket": "Market", ",r @user rinv": "Invite",
+        ",r @user rgive": "Giveaway", ",r @user rconv": "Converter", ",r @user rmm": "Middleman", ",r @user rall": "All categories",
+        ",r @user b reason": "Blacklist member", ",r @user c": "Give Chuppy and remove Non Chuppy role",
+        ",appealpanel": "Appeal panel", ",unblacklistpanel": "Unblacklist request panel",
+        ",vclose": "Close verification ticket", ",vcancel": "Cancel verification ticket",
+        ",refreshroles": "Refresh role panels", ",fixroles": "Repair role panels", "!ranked": "Ranked roles",
+        ",winner @user": "Assign winner role",
+        ",testboost": "Test boost message", "/ticketpanel": "Open ticket panel",
+        ",ticketremind @user [message]": "Send ticket and DM reminder", ",remind @user [message]": "Send ticket and DM reminder",
+        ",claim": "Claim ticket", ",forceclaim": "Force claim ticket", ",close": "Close ticket",
+        ",reopen": "Reopen ticket", ",delete": "Delete ticket", ",recoverlogs": "Recover logs", ",savelog": "Save log",
+        ",partner": "Partnership information", ",mod": "Moderator information", ",seller": "Seller information",
+        ",promoter": "Promoter information", "!testwelcome": "Test welcome", "!testgoodbye": "Test goodbye"
+      };
+      const sections = [];
+      for (const [name, commands] of groups) {
+        let section = `**${name}**`;
+        for (const command of commands) {
+          const detail = descriptions[command] || registeredDescriptions[command] ||
+            (ROLE_COMMANDS[command] ? `Post ${ROLE_COMMANDS[command]} role panel` :
+              BOOSTER_PERKS_COMMANDS.includes(command) ? "Post booster perks" :
+              /^[,!](nitro|decor|boosties|digital|sellers|staff)$/.test(command) ? `Post ${command.slice(1)} information` : "Run this command");
+          const line = `\`\`\`\n${command}\n\`\`\`\n-# ${detail}\n`;
+          if (section.length + line.length + 1 > 3500) {
+            sections.push(section);
+            section = `**${name} (continued)**`;
+          }
+          section += "\n" + line;
+        }
+        sections.push(section);
+      }
+      const pages = [];
+      let body = "Here is a list of available commands.";
+      for (const section of sections) {
+        if (body.length + section.length + 2 > 3900) {
+          pages.push(body);
+          body = "";
+        }
+        body += (body ? "\n\n" : "") + section;
+      }
+      if (body) pages.push(body);
+      return pages.map((description, i) => new EmbedBuilder()
+        .setColor(WHITE)
+        .setTitle(i === 0 ? ".gg/chuppys Bot Commands" : ".gg/chuppys Bot Commands (continued)")
+        .setThumbnail(bunny.url("help"))
+        .setDescription(description)
+        .setFooter({text: BRAND}));
+    }
+
+    // ============================================================
+    // PROMOTER EMBED
+    // ============================================================
+
+    function makePromoterEmbed() {
+      return whiteEmbed(
+        ".gg/chuppys promoter information",
+
+        "**Interested in becoming a .gg/chuppys promoter?**\n\n" +
+
+        "**Promoter Responsibilities**\n" +
+        "• Actively advertise and promote .gg/chuppys.\n" +
+        "• Help bring genuine new members into the server.\n" +
+        "• Share the server with your audience.\n" +
+        "• Help the community grow and attract customers.\n" +
+        "• Represent Chuppys positively.\n" +
+        "• Follow platform rules and avoid spam.\n\n" +
+
+        "**Promoter Application Questions**\n\n" +
+
+        "1. Do you have a following base? " +
+        "How many followers and on which platform?\n\n" +
+
+        "2. How many invites do you think you will gain monthly?\n\n" +
+
+        "**Payment Information**\n\n" +
+
+        "Promoters are paid **monthly**. " +
+        "Details will be discussed with management."
+      );
+    }
+
+    // ============================================================
+    // PAYMENT METHODS
+    // ============================================================
+
+    function paymentMethods() {
+      return [
+        {
+          name: "Cash App",
+          details: "$twxnsrevenge",
+          url: "https://cash.app/$twxnsrevenge"
+        },
+
+        {
+          name: "PayPal",
+          details: "PayPal.me/twxnsrevenge",
+          url: "https://paypal.me/twxnsrevenge"
+        },
+
+        {
+          name: "Venmo",
+          details: "@chuppys",
+          url: "https://venmo.com/u/chuppys"
+        },
+
+        {
+          name: "Chime",
+          details: "chuppysss",
+          url:
+            "https://app.chime.com/link/qr?u=chuppysss"
+        },
+
+        {
+          name: "Apple Pay",
+          details: "929-554-5969",
+          url: ""
+        },
+
+        {
+          name: "Zelle",
+          details: "631-401-8951",
+          url: ""
+        },
+
+        ...EXTRA_PAYMENT_METHODS.filter(
+          method => method.name.trim()
+        )
+      ];
+    }
+
+    function validPaymentUrl(value) {
+      try {
+        return new URL(value).protocol === "https:";
+
+      } catch {
+        return false;
+      }
+    }
+
+    function makePaymentEmbed() {
+      const embed = whiteEmbed(
+        "Payment Methods",
+
+        "Choose a payment method below.\n\n" +
+        "Please confirm payment details before sending."
+      );
+
+      for (const method of paymentMethods()) {
+        embed.addFields({
+          name:
+            method.name.slice(0, 256),
+
+          value:
+            `\`${String(method.details || "Ask staff")
+              .replace(/`/g, "")
+              .slice(0, 1000)}\``
+        });
+      }
+
+      return embed;
+    }
+
+    function makePaymentButtons() {
+      const buttons =
+        paymentMethods()
+          .filter(
+            method => validPaymentUrl(method.url)
+          )
+          .slice(0, 5)
+          .map(
+            method =>
+              new ButtonBuilder()
+                .setLabel(
+                  method.name.slice(0, 80)
+                )
+                .setStyle(ButtonStyle.Link)
+                .setURL(method.url)
+          );
+
+      return buttons.length
+        ? [
+            new ActionRowBuilder().addComponents(
+              buttons
+            )
+          ]
+        : [];
+    }
+
+    async function sendPaymentEmbed(channel, nonce) {
+      if (!channel?.send) {
+        throw new Error("Payment channel unavailable.");
+      }
+
+      const sent = await channel.send(panelFooterPayload({
+        embeds: [makePaymentEmbed()],
+        components: makePaymentButtons(),
+        ...(nonce ? { nonce, enforceNonce: true } : {}),
+        allowedMentions: NONE
+      }));
+
+      console.log(`[PAY] Payment embed sent: ${sent.id}`);
+      return sent;
+    }
+
+    // ============================================================
+    // DMAN SELLER PAYMENT METHODS
+    // ============================================================
+
+    async function sendDmanPaymentEmbed(channel) {
+      const embed = whiteEmbed(
+        "Dman Payment Methods",
+        "Choose a payment method below.\n\n" +
+        "Please send a screenshot of your receipt after payment."
+      ).addFields(
+        { name: "Cash App", value: "`$WhosDman`\nUse an accurate payment note (food or groceries only if applicable)." },
+        { name: "PayPal", value: "`PayPal.me/DennisBajao`\nPayPal balance only. Use an accurate note and friends & family only for purchases." },
+        { name: "Zelle", value: "`cali4dj@gmail.com`" }
+      );
+      const buttons = new ActionRowBuilder().addComponents(
+        new ButtonBuilder().setLabel("Cash App").setStyle(ButtonStyle.Link).setURL("https://cash.app/$WhosDman"),
+        new ButtonBuilder().setLabel("PayPal").setStyle(ButtonStyle.Link).setURL("https://www.paypal.me/DennisBajao")
+      );
+      return channel.send(panelFooterPayload({ embeds: [embed], components: [buttons], allowedMentions: NONE }));
+    }
+
+    // ============================================================
+    // VYNX SELLER PAYMENT METHODS
+    // ============================================================
+
+    async function sendVynxPaymentEmbed(channel) {
+      const embed = whiteEmbed(
+        "Vynx Payment Methods",
+        "Choose a payment method below.\n\n" +
+        "Please send a screenshot of your receipt after payment."
+      ).addFields(
+        { name: "Apple Pay", value: "`806-702-0248`" },
+        { name: "Cash App", value: "`$MarcusScott77`" },
+        { name: "Chime", value: "`Skyler-Martinez-18`" }
+      );
+      const buttons = new ActionRowBuilder().addComponents(
+        new ButtonBuilder().setLabel("Cash App").setStyle(ButtonStyle.Link).setURL("https://cash.app/$MarcusScott77")
+      );
+      return channel.send(panelFooterPayload({ embeds: [embed], components: [buttons], allowedMentions: NONE }));
+    }
+
+    // ============================================================
+    // SERVICE UPDATER
+    // ============================================================
+
+    async function updateServiceMessage(
+      channel,
+      embed,
+      serviceName
+    ) {
+      if (!channel?.messages) {
+        throw new Error(
+          `${serviceName} channel unavailable.`
+        );
+      }
+
+      return upsertBotMessage(
+        channel,
+
+        message =>
+          message.embeds.some(existing => {
+            const description =
+              existing.description || "";
+
+            if (serviceName.toLowerCase() === "decor") {
+              return description.toLowerCase().includes("# decor") || description.toLowerCase().includes("jays digital shop • decors");
+            }
+
+            if (serviceName.toLowerCase() === "nitro") {
+              return description.toLowerCase().includes("nitro");
+            }
+            if (serviceName === "Digital") {
+              return description.toLowerCase().includes("jays digital shop");
+            }
+            return (
+              description.toLowerCase().includes("1 month boost") ||
+              description.toLowerCase().includes("3 month boost")
+            );
+          }),
+
+        {
+          content: "",
+          embeds: [embed],
+          components: [],
+          allowedMentions: NONE
+        },
+
+        10
+      );
+    }
+
+    // ============================================================
+    // DECOR
+    // ============================================================
+
+    async function sendDecorServices(channel) {
+      const embed = new EmbedBuilder()
+        .setColor(WHITE)
+        .setDescription(
+          `# jays digital shop • decors\n\n` +
+          "*original price • our price*\n\n" +
+          "$4.99 • **$1.90**\n" +
+          "$5.99 • **$2.50**\n" +
+          "$6.99 • **$3.00**\n" +
+          "$8.99 • **$4.00**\n" +
+          "$9.99 • **$5.00**\n" +
+          "$10.99 • **$6.00**\n" +
+          "$11.99 • **$6.25**\n" +
+          "$12.99 • **$6.50**\n" +
+          "$15.99 • **$8.00**\n" +
+          "$17.99 • **$9.00**\n" +
+          "$21.99 • **$11.00**\n" +
+          "$22.99 • **$11.50**\n\n" +
+          "All legally purchased and sent the same day!\n\n" +
+          `${PAYMENT_METHODS_TEXT}\n\n` +
+          "**jays digital shop**"
+        )
+        .setThumbnail(bunny.url("chuppy"))
+        .setFooter({ text: BRAND });
+
+      return updateServiceMessage(channel, embed, "DECOR");
+    }
+
+    // ============================================================
+    // NITRO
+    // ============================================================
+
+    async function sendNitroServices(channel) {
+      const embed = new EmbedBuilder()
+        .setColor(WHITE)
+        .setDescription(
+          `# jays digital shop • nitro\n\n` +
+          "**1 Month + No War — $6.00**\n\n" +
+          "**1 Month + War — $8.00**\n\n" +
+          `${PAYMENT_METHODS_TEXT}\n\n` +
+          "**jays digital shop**"
+        )
+        .setThumbnail(bunny.url("chuppy"))
+        .setFooter({ text: BRAND });
+
+      return updateServiceMessage(channel, embed, "Nitro");
+    }
+
+    // ============================================================
+    // BOOSTIES
+    // ============================================================
+
+    async function sendBoostiesServices(channel) {
+      const one = [
+        [2, "$0.60"],
+        [4, "$1.20"],
+        [6, "$1.80"],
+        [8, "$2.40"],
+        [10, "$3.00"],
+        [12, "$3.60"],
+        [14, "$4.20"],
+        [16, "$4.80"],
+        [18, "$5.40"],
+        [20, "$6.00"],
+        [30, "$9.00"]
+      ];
+
+      const three = [
+        [2, "$1.00"],
+        [4, "$2.00"],
+        [6, "$3.00"],
+        [8, "$4.00"],
+        [10, "$5.00"],
+        [12, "$6.00"],
+        [14, "$7.00"],
+        [16, "$8.00"],
+        [18, "$9.00"],
+        [20, "$10.00"],
+        [30, "$15.00"]
+      ];
+
+      const lines = list =>
+        list.map(([count, price]) => `**${count} • ${price}**`).join("\n");
+
+      const embed = new EmbedBuilder()
+        .setColor(WHITE)
+        .setDescription(
+          `# jays digital shop • 1 month boost\n\n` +
+          `${lines(one)}\n\n` +
+          `# jays digital shop • 3 month boost\n\n` +
+          `${lines(three)}\n\n` +
+          `${PAYMENT_METHODS_TEXT}\n\n` +
+          "**jays digital shop**"
+        )
+        .setThumbnail(bunny.url("chuppy"))
+        .setFooter({ text: BRAND });
+
+      return updateServiceMessage(channel, embed, "Boosties");
+    }
+
+    // ============================================================
+    // JAYS DIGITAL SHOP
+    // ============================================================
+
+    async function sendDigitalShop(channel) {
+      const sections = [
+        ["max lifetime", ["max lifetime — $0.58", "max full access lifetime — $3.78"]],
+        ["crunchyroll lifetime", ["mega fan member, full access — $7.40", "mega fan private slot — $1.64"]],
+        ["dazn lifetime", ["random — $1.07", "fútbol es — $1.40", "motor es — $1.81", "total es — $5.12", "premium es — $3.70"]],
+        ["disney + lifetime", ["only disney + — $0.15", "disney + & hulu — $0.25", "disney + & hulu & espn + — $1.07", "disney + premium — $7.66"]],
+        ["youtube premium", ["youtube premium full access lifetime — $4.69", "youtube family owner — $7.40"]],
+        ["capcut lifetime", ["capcut lifetime — $1.57", "capcut full access lifetime — $4.60"]],
+        ["gemini plus link", ["gemini plus — 12 months — $11.49"]],
+        ["spotify premium", ["spotify autopay, full access — $4.11", "spotify key, lifetime warranty — $9.85"]],
+        ["additional services", ["apple tv — $4.11", "ufc lifetime — $1.40", "movistar+ es lifetime — $2.47", "uber eats discounts — $5.75", "steam lifetime — $0.09", "expressvpn lifetime — $0.15", "amc+ lifetime — $0.15", "atresplayer lifetime — $0.15", "fivem ready account full access — $0.42", "cyberghost vpn lifetime — $1.07", "canva pro — 3 years — $4.92", "lovable lite full access — 12 months — $13.14"]]
+      ];
+
+      const description = sections.map(([heading, items]) =>
+        `**${heading}**\n${items.map(item => `• ${item}`).join("\n")}`
+      ).join("\n\n");
+
+      const embed = new EmbedBuilder()
+        .setColor(WHITE)
+        .setTitle("jays digital shop")
+        .setDescription(`${description}\n\n${PAYMENT_METHODS_TEXT}`)
+        .setThumbnail(bunny.url("chuppy"))
+        .setFooter({ text: BRAND });
+
+      const row = new ActionRowBuilder().addComponents(
+        new ButtonBuilder()
+          .setCustomId("jays_digital_service_ticket")
+          .setLabel("buy / service ticket")
+          .setStyle(ButtonStyle.Secondary)
+      );
+
+      return upsertBotMessage(
+        channel,
+        message => message.embeds.some(
+          existing => (existing.title || "").toLowerCase() === "jays digital shop"
+        ),
+        {
+          content: "",
+          embeds: [embed],
+          components: [row],
+          allowedMentions: NONE
+        },
+        10
+      );
+    }
+
+    async function openDigitalServiceTicket(interaction) {
+      const guild = interaction.guild;
+      if (!guild || !interaction.member) {
+        return interaction.reply({ content: "Please open this from inside the server.", flags: EPHEMERAL });
+      }
+      await interaction.deferReply({ flags: EPHEMERAL });
+      const categoryName = "chuppy services";
+      await guild.channels.fetch();
+      let category = guild.channels.cache.find(channel =>
+        channel.type === ChannelType.GuildCategory && channel.name.toLowerCase() === categoryName
+      );
+      if (!category) {
+        category = await guild.channels.create({ name: categoryName, type: ChannelType.GuildCategory });
+      }
+      const existing = guild.channels.cache.find(channel =>
+        channel.type === ChannelType.GuildText && channel.parentId === category.id &&
+        channel.topic === `jays digital shop service ticket | ${interaction.user.id}`
+      );
+      if (existing) {
+        return interaction.editReply({ content: `You already have an open service ticket: <#${existing.id}>` });
+      }
+      const safeName = interaction.user.username.toLowerCase().replace(/[^a-z0-9-]/g, "-").replace(/-+/g, "-").slice(0, 18) || "customer";
+      const channel = await guild.channels.create({
+        name: `service-${safeName}`.slice(0, 90),
+        type: ChannelType.GuildText,
+        parent: category.id,
+        topic: `jays digital shop service ticket | ${interaction.user.id}`,
+        permissionOverwrites: [
+          { id: guild.roles.everyone.id, deny: [PermissionFlagsBits.ViewChannel] },
+          { id: interaction.user.id, allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.ReadMessageHistory, PermissionFlagsBits.AttachFiles] },
+          { id: client.user.id, allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.ReadMessageHistory, PermissionFlagsBits.ManageChannels] },
+          ...[...new Set([...VERIFICATION_STAFF_ROLE_IDS, SELLER_ROLE_ID])].filter(Boolean).map(id => ({ id, allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.ReadMessageHistory] }))
+        ]
+      });
+      const ticketEmbed = new EmbedBuilder()
+        .setColor(WHITE)
+        .setTitle("jays digital shop • service ticket")
+        .setDescription(`Welcome <@${interaction.user.id}>!\n\nTell Jay which service you want to purchase and include any required details. Staff will assist you here.\n\n**Accepted payment methods**\nApple Pay • Venmo • Cash App • Chime • PayPal • Zelle`);
+      await channel.send({ content: `<@${interaction.user.id}>`, embeds: [ticketEmbed], allowedMentions: { parse: [], users: [interaction.user.id] } });
+      return interaction.editReply({ content: `Your service ticket is ready: <#${channel.id}>` });
+    }
+
+    // ============================================================
+    // SELLERS EMBED
+    // ============================================================
+
+    const DEFAULT_SELLER_ROWS = [
+        ["1490962480963260466", "seller", "no limit"],
+        ["1530733554869473320", "seller", "no limit"],
+        ["1079241163455873074", "seller", "no limit"],
+        ["1398772218359451668", "seller", "no limit"],
+        ["1473335012769267807", "seller", "$350"],
+        ["607007033891225601", "seller", "$350"],
+        ["1484688432470036628", "seller", "$200"],
+        ["1457452077918847199", "seller", "$75"],
+        ["979242820093227089", "seller", "$20"]
+    ];
+
+    const SELLER_COMMAND = new SlashCommandBuilder()
+      .setName("seller")
+      .setDescription("Add a seller or update their limit on the seller list")
+      .addUserOption(o => o.setName("user").setDescription("Seller to list").setRequired(true))
+      .addStringOption(o => o.setName("limit").setDescription("Selling limit, for example $350 or no limit").setRequired(true).setMaxLength(40));
+    const sellerRosterLocks = new Set();
+    const sellerOnboardingLocks = new Set();
+    // A failed announcement can be retried without granting the role again.
+    const sellerAnnouncementPending = new Set();
+    function canManageSellers(member) {
+      return Boolean(member?.guild && (member.id === member.guild.ownerId ||
+        [OWNER_ROLE_ID, ADMIN_ROLE_ID].some(id => member.roles.cache.has(id))));
+    }
+    function sellerRosterFile(guildId) {
+      return path.join(process.env.SELLER_DATA_DIR || process.env.DATA_DIR || process.env.BLACKLIST_DATA_DIR || __dirname,
+        "seller-roster-" + guildId + ".json");
+    }
+    function normalizeSellerLimit(value) {
+      const v = String(value || "").trim();
+      if (/^no limit$/i.test(v)) return "no limit";
+      if (!/^\$?\d{1,12}(?:\.\d{1,2})?$/.test(v) || Number(v.replace("$", "")) <= 0) {
+        throw Error("Enter a positive dollar limit, such as $350, or no limit.");
+      }
+      return "$" + v.replace(/^\$/, "");
+    }
+    function validateSellerRows(rows) {
+      if (!Array.isArray(rows) || rows.some(row => !Array.isArray(row) || row.length !== 3 ||
+        !/^\d{17,20}$/.test(row[0]) || row[1] !== "seller" || typeof row[2] !== "string") ||
+        new Set(rows.map(row => row[0])).size !== rows.length) throw Error("Invalid seller roster data; restore the saved roster.");
+      for (const row of rows) normalizeSellerLimit(row[2]);
+      return rows;
+    }
+    function loadSellerRows(guildId) {
+      const file = sellerRosterFile(guildId);
+      return fs.existsSync(file) ? validateSellerRows(JSON.parse(fs.readFileSync(file, "utf8"))) : DEFAULT_SELLER_ROWS.map(row => [...row]);
+    }
+    function saveSellerRows(guildId, rows) {
+      validateSellerRows(rows);
+      const file = sellerRosterFile(guildId), temp = file + ".tmp";
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      const fd = fs.openSync(temp, "w");
+      try { fs.writeFileSync(fd, JSON.stringify(rows, null, 2)); fs.fsyncSync(fd); }
+      finally { fs.closeSync(fd); }
+      fs.renameSync(temp, file);
+    }
+    async function handleSellerListCommand(interaction) {
+      if (!interaction.inGuild() || interaction.guildId !== GUILD_ID || !canManageSellers(interaction.member)) {
+        return interaction.reply(ephemeral("Only the owner and admins can manage the seller list."));
+      }
+      const guild = interaction.guild, key = guild.id;
+      if (sellerRosterLocks.has(key)) return interaction.reply(ephemeral("A seller update is already processing."));
+      sellerRosterLocks.add(key);
+      try {
+        await interaction.deferReply({ flags: EPHEMERAL });
+        const actor = await guild.members.fetch({user:interaction.user.id,force:true});
+        if (!canManageSellers(actor)) return interaction.editReply("You no longer have permission.");
+        const user = interaction.options.getUser("user", true);
+        const target = await guild.members.fetch({user:user.id,force:true}).catch(() => null);
+        if (!target || user.bot || await isBlacklisted(target)) return interaction.editReply("Choose a current member who is not blacklisted or a bot.");
+        const limit = normalizeSellerLimit(interaction.options.getString("limit", true));
+        const rows = loadSellerRows(guild.id);
+        const existing = rows.find(row => row[0] === user.id);
+        if (existing) existing[2] = limit;
+        else rows.push([user.id, "seller", limit]);
+        const embed = makeSellersEmbed(rows);
+        if (embed.data.description.length > 4096) throw Error("The seller list is full. No change was saved.");
+        saveSellerRows(guild.id, rows);
+        try {
+          await sendEmbedToChannel(guild, SELLERS_CHANNEL_ID, embed, "Sellers");
+        } catch (error) {
+          console.error("[SELLER LIST PANEL]", error);
+          return interaction.editReply("Seller saved, but the panel could not be updated. Check channel permissions and run ,sellers to retry.");
+        }
+        return interaction.editReply({content:`${existing ? "Updated" : "Added"} <@${user.id}> on the seller list with limit **${limit}**.\n<#${SELLERS_CHANNEL_ID}>`,allowedMentions:NONE});
+      } catch (error) {
+        console.error("[SELLER LIST]",error);
+        const response = {content:safeText(error.message || "Seller update failed."),allowedMentions:NONE};
+        if (interaction.deferred) return interaction.editReply(response);
+        return interaction.reply({...response,flags:EPHEMERAL});
+      } finally { sellerRosterLocks.delete(key); }
+    }
+    function makeSellerWelcomePayload(target, preview = false) {
+      const embed = new EmbedBuilder().setColor(WHITE).setTitle("New Chuppy Seller")
+        .setDescription(`Thank you <@${target.id}> for choosing to sell at **${BRAND}**!`)
+        .setThumbnail(bunny.url("seller")).setTimestamp();
+      return announcementFooterPayload({content:preview ? "Seller announcement preview — no roles changed or pings sent." : `<@${target.id}>`,embeds:[embed],allowedMentions:preview ? {parse:[],repliedUser:false} : {parse:[],users:[target.id],repliedUser:false}});
+    }
+    async function handleSellerRoleCommand(message, targetId, preview = false) {
+      const reply = content => message.reply({content,allowedMentions:NONE});
+      const guild = message.guild;
+      if (guild.id !== GUILD_ID || !canManageSellers(message.member)) return reply("Only the owner and admins can assign the seller role or preview announcements.");
+      const key = guild.id + ":" + targetId;
+      if (sellerOnboardingLocks.has(key)) return reply("This seller is already being processed.");
+      sellerOnboardingLocks.add(key);
+      try {
+        const actor = await guild.members.fetch({user:message.author.id,force:true});
+        if (!canManageSellers(actor)) return reply("You no longer have permission to manage sellers.");
+        const target = await guild.members.fetch({user:targetId,force:true}).catch(() => null);
+        if (!target || target.user.bot) return reply("Choose a current server member, not a bot.");
+        if (await isBlacklisted(target)) return reply("That member is blacklisted. Unblacklist them first.");
+        // Preview is safe for owners, admins, existing sellers and the caller.
+        if (preview) return await message.channel.send(makeSellerWelcomePayload(target, true));
+        const role = await guild.roles.fetch(SELLER_ROLE_ID).catch(() => null);
+        if (!role || role.managed || role.id === guild.id) return reply("The configured seller role is missing or cannot be assigned.");
+        const alreadySeller = target.roles.cache.has(role.id);
+        if (alreadySeller && !sellerAnnouncementPending.has(key)) return reply("That member already has the seller role. To test the welcome embed, use `,r @user seller test`.");
+        const bot = await guild.members.fetchMe();
+        // Granting a role is not blacklist moderation. Check the role itself and
+        // keep Discord's member hierarchy guard for real role changes only.
+        if (!alreadySeller) {
+          if (!bot.permissions.has(PermissionFlagsBits.ManageRoles)) return reply("I need the Manage Roles permission.");
+          if (!role.editable) return reply("Move my highest bot role above the seller role in Server Settings > Roles.");
+          if (!target.manageable) return reply("Discord's role hierarchy prevents me from managing that member. Test with `,r @user seller test` or use a regular member below my bot role.");
+          if (actor.id !== guild.ownerId && actor.roles.highest.comparePositionTo(role) <= 0) return reply("Your highest role must be above the seller role.");
+        }
+        const channel = await guild.channels.fetch(SELLER_ANNOUNCEMENT_CHANNEL_ID).catch(() => null);
+        if (!channel || channel.guildId !== guild.id || ![ChannelType.GuildText,ChannelType.GuildAnnouncement].includes(channel.type) ||
+           !channel.permissionsFor(bot)?.has([PermissionFlagsBits.ViewChannel,PermissionFlagsBits.SendMessages,PermissionFlagsBits.EmbedLinks])) {
+          return reply("I cannot post in the seller announcement channel. Check my channel permissions before assigning the role.");
+        }
+        if (!alreadySeller) {
+          try { await target.roles.add(role, `Seller role assigned by ${actor.user.tag}`); }
+          catch (error) { console.error("[SELLER ROLE]", error); return reply("Discord rejected the role assignment. Check Manage Roles and role hierarchy."); }
+          sellerAnnouncementPending.add(key);
+        }
+        try {
+          await channel.send(makeSellerWelcomePayload(target));
+          sellerAnnouncementPending.delete(key);
+        } catch (error) {
+          console.error("[SELLER ANNOUNCEMENT]", error);
+          return reply("Seller role assigned, but the announcement failed. Fix channel permissions and retry this command before restarting the bot.");
+        }
+        return reply(`Seller role assigned and announcement sent to <#${channel.id}>. Use /seller to add their limit to the seller list.`);
+      } finally { sellerOnboardingLocks.delete(key); }
+    }
+
+    function makeSellersEmbed(sellers = loadSellerRows(GUILD_ID)) {
+      const lines = [
+        "# .gg/chuppys sellers",
+        ""
+      ];
+
+      for (const [id, role, limit] of sellers) {
+        lines.push(
+          `**<@${id}>**`,
+          `Role: ${role}`,
+          `Limit: ${limit}`,
+          `ID: ${id}`,
+          ""
+        );
+      }
+
+      lines.push(
+        "-# my sellers are prohibited from dm’ing you, " +
+        "if for whatever reason they do please open a support ticket."
+      );
+
+      return new EmbedBuilder()
+        .setColor(WHITE)
+        .setThumbnail(bunny.url("seller"))
+        .setDescription(lines.join("\n"));
+    }
+
+    // ============================================================
+    // STAFF EMBED
+    // ============================================================
+
+    function makeStaffEmbed() {
+      const staff = [
+        ["1530733554869473320", "owner | seller | staff", "no limit"],
+        ["1490962480963260466", "owner | seller | staff", "no limit"],
+        ["1381473377696350238", "senior admin | staff"],
+        ["727673410737668107", "senior admin | staff"],
+        ["1079241163455873074", "admin | staff"],
+        ["1398772218359451668", "admin | staff"],
+        ["941559349808091167", "senior mod | staff"],
+        ["1225580455600853136", "senior mod | staff"],
+        ["1494112860341670020", "mod | staff"]
+      ];
+
+      const lines = [
+        "# .gg/chuppys staff",
+        ""
+      ];
+
+      for (const [id, role, limit] of staff) {
+        lines.push(
+          `**<@${id}>**`,
+          `Role: ${role}`
+        );
+
+        if (limit) {
+          lines.push(
+            `Limit: ${limit}`
+          );
+        }
+
+        lines.push(
+          `ID: ${id}`,
+          ""
+        );
+      }
+
+      return new EmbedBuilder()
+        .setColor(WHITE)
+        .setDescription(lines.join("\n"));
+    }
+
+    // ============================================================
+    // MOD RESPONSIBILITIES
+    // ============================================================
+
+    function makeModEmbed() {
+      return whiteEmbed(
+        ".gg/chuppys moderator responsibilities",
+
+        "**Server Moderation**\n" +
+        "• Keep the server organized, safe and welcoming.\n" +
+        "• Monitor chats and apply rules fairly.\n" +
+        "• Prevent spam, harassment, scams and inappropriate behavior.\n\n" +
+
+        "**Ticket Assistance**\n" +
+        "• Respond promptly to member tickets.\n" +
+        "• Escalate difficult situations to an owner.\n\n" +
+
+        "**Member Assistance**\n" +
+        "• Explain server systems and assist with verification.\n" +
+        "• Treat members with respect.\n\n" +
+
+        "**Seller & Transaction Safety**\n" +
+        "• Help explain the vouch process.\n" +
+        "• Take scam reports seriously.\n\n" +
+
+        "**Staff Expectations**\n" +
+        "• Remain active and professional.\n" +
+        "• Do not abuse permissions or share private staff discussions.\n" +
+        "• Avoid arguments and be fair.\n\n" +
+
+        "**Important Rules**\n" +
+        "• Never use staff status for personal benefit.\n" +
+        "• Do not threaten members with permissions.\n" +
+        "• Contact an owner when unsure.\n\n" +
+
+        "-# Thank you for keeping .gg/chuppys safe."
+      );
+    }
+
+    // ============================================================
+    // DUPLICATE-SAFE EMBED SENDER
+    // ============================================================
+
+    async function sendEmbedToChannel(
+      guild,
+      id,
+      embed,
+      label
+    ) {
+      const channel =
+        await guild.channels.fetch(id);
+
+      if (!channel?.send || !channel?.messages) {
+        throw new Error(
+          `${label} channel unavailable.`
+        );
+      }
+
+      const data =
+        embed.toJSON();
+
+      const firstLine =
+        String(data.description || "")
+          .split("\n")[0]
+          .trim();
+
+      const result =
+        await upsertBotMessage(
+          channel,
+
+          message =>
+            message.embeds.some(existing => {
+              if (data.title) {
+                return existing.title === data.title;
+              }
+
+              return (
+                firstLine.length > 0 &&
+                String(existing.description || "")
+                  .split("\n")[0]
+                  .trim() === firstLine
+              );
+            }),
+
+          {
+            content: "",
+            embeds: [embed],
+            components: [],
+            allowedMentions: NONE
+          },
+
+          10
+        );
+
+      return result.message;
+    }
+
+    // ============================================================
+    // ROBUX CASHOUT
+    // ============================================================
+
+    async function sendRobuxCashoutEmbed(channel) {
+      if (!channel?.messages) {
+        throw new Error(
+          "Robux Cash Out channel unavailable."
+        );
+      }
+
+      const embed =
+        new EmbedBuilder()
+          .setColor(WHITE)
+          .setTitle("Cashing Out Robux")
+          .setThumbnail(bunny.url("stock"))
+          .setDescription(
+            "RATES\n\n" +
+
+            "**Below 10k**\n3/k\n\n" +
+
+            "**Above 10k**\n3.5/k\n\n" +
+
+            "-# make a cash out ticket now !! " +
+            "make sure u ping me in tickets"
+          )
+          .setFooter({
+            text: BRAND
+          });
+
+      return upsertBotMessage(
+        channel,
+
+        message =>
+          message.embeds.some(
+            existing =>
+              (existing.title || "").startsWith(
+                "Cashing Out Robux"
+              ) ||
+              (existing.title || "").startsWith(
+                "Robux Cash out"
+              )
+          ),
+
+        {
+          content: "",
+          embeds: [embed],
+          allowedMentions: NONE
+        },
+
+        10
+      );
+    }
+
+    // ============================================================
+    // RANKED ROLES
+    // ============================================================
+
+    async function sendRankedRoles(guild) {
+      const embed = whiteEmbed(
+        ".gg/chuppys ranked roles",
+
+        RANKED_ROLE_IDS.map(
+          (id, index) =>
+            `**${index + 1}.** <@&${id}>`
+        ).join("\n\n")
+      );
+
+      return sendEmbedToChannel(
+        guild,
+        RANKED_ROLES_CHANNEL_ID,
+        embed,
+        "Ranked roles"
+      );
+    }
+
+    // ============================================================
+    // AFK
+    // ============================================================
+
+    async function handleAFK(message) {
+      const key =
+        `${message.guild.id}:${message.author.id}`;
+
+      const match =
+        message.content.trim().match(
+          /^,afk(?:\s+([\s\S]*))?$/i
+        );
+
+      if (match) {
+        const reason =
+          (match[1] || "No reason provided.")
+            .trim()
+            .slice(0, 500) ||
+          "No reason provided.";
+
+        afkUsers.set(
+          key,
+          {
+            reason,
+            since: Date.now()
+          }
+        );
+
+        await message.reply({
+          embeds: [whiteEmbed("AFK", `${message.author}, you're now AFK!\n**Reason:** ${reason}`).setFooter(null)],
+
+          allowedMentions: NONE
+        });
+
+        return true;
+      }
+
+      if (afkUsers.has(key)) {
+        afkUsers.delete(key);
+
+        await message.channel.send({
+          embeds: [whiteEmbed("AFK Removed", `Welcome back, ${message.author}! Your AFK status has been removed.`).setFooter(null)],
+
+          allowedMentions: NONE
+        });
+      }
+
+      for (const [id, user] of message.mentions.users) {
+        if (
+          user.bot ||
+          id === message.author.id
+        ) {
+          continue;
+        }
+
+        const info =
+          afkUsers.get(
+            `${message.guild.id}:${id}`
+          );
+
+        if (info) {
+          await message.channel.send({
+            embeds: [whiteEmbed("AFK Notice", `**${user.username} is currently AFK.**\n**Reason:** ${info.reason}`).setFooter(null)],
+
+            allowedMentions: NONE
+          });
+        }
+      }
+
+      return false;
+    }
+
+    // ============================================================
+    // READY
+    // ============================================================
+
+    client.once(
+      Events.ClientReady,
+
+      async readyClient => {
+        console.log(
+          `[READY] Logged in as ${readyClient.user.tag}`
+        );
+
+        console.log(
+          `[READY] Process ID: ${process.pid}`
+        );
+
+        console.log(
+          `[READY] Render instance: ${
+            process.env.RENDER_INSTANCE_ID || "local"
+          }`
+        );
+
+        readyClient.user.setActivity(
+          BRAND,
+          {
+            type: ActivityType.Watching
+          }
+        );
+
+        console.log(
+          `[READY] TikTok module: ${
+            tiktokModuleLoaded
+              ? "Initialized"
+              : "Unavailable"
+          }`
+        );
+
+        const tasks = [
+          registerQuestionCommand(),
+          recountAllVouches(),
+          sendOrUpdateVerificationMessage()
+        ];
+
+        const results =
+          await Promise.allSettled(tasks);
+
+        for (const result of results) {
+          if (result.status === "rejected") {
+            console.error(
+              "[READY] Task failed:",
+              result.reason
+            );
+          }
+        }
+
+        setInterval(() => {
+          if (client.isReady()) {
+            scheduleVouchCounterUpdate();
+          }
+        }, 5 * 60 * 1000);
+
+        console.log(
+          "[READY] Ticket module loaded."
+        );
+
+        console.log(
+          "[READY] Vouch module loaded."
+        );
+
+        console.log(
+          "[READY] Transactions module loaded."
+        );
+
+        console.log(
+          "[READY] Fast ,verify command enabled."
+        );
+
+        console.log(
+          `[READY] Rules channel: ${RULES_CHANNEL_ID}`
+        );
+
+        console.log(
+          "[READY] Manual verification approval enabled."
+        );
+
+        console.log(
+          "[READY] Verification creation handled by tickets.js."
+        );
+
+        console.log(
+          "[READY] No automatic verification."
+        );
+
+        console.log(
+          "[READY] Vouch tutorial commands enabled."
+        );
+
+        console.log(
+          "[READY] Vouch reminders enabled."
+        );
+
+        console.log(
+          "[READY] Vouch counters enabled."
+        );
+
+        console.log(
+          "[READY] Scammer Ping self role enabled."
+        );
+
+        console.log(
+          "[READY] Time zone roles enabled."
+        );
+
+        console.log(
+          "[READY] Plain role dropdowns enabled."
+        );
+
+        console.log(
+          "[READY] Beige panels and single decorative footers enabled."
+        );
+
+        console.log(
+          "[READY] Booster perks command enabled."
+        );
+
+        console.log(
+          "[READY] Duplicate message protection enabled."
+        );
+
+        console.log(
+          "[READY] Duplicate interaction protection enabled."
+        );
+
+        console.log(
+          "[READY] ,refreshroles command enabled."
+        );
+
+        console.log(
+          `[READY] Automatic vouch routing: ${AUTO_ROUTE_VOUCHES}`
+        );
+      }
+    );
+
+    // ============================================================
+    // PURCHASE BILL EMBEDS AND CUSTOMER CONFIRMATION
+    // ============================================================
+
+    function makeBillButtons(customerId, disabled = false) {
+      return new ActionRowBuilder().addComponents(
+        new ButtonBuilder()
+          .setCustomId(`${BILL_BUTTON_PREFIX}yes:${customerId}`)
+          .setLabel("Yes")
+          .setStyle(ButtonStyle.Secondary)
+          .setDisabled(disabled),
+        new ButtonBuilder()
+          .setCustomId(`${BILL_BUTTON_PREFIX}no:${customerId}`)
+          .setLabel("No")
+          .setStyle(ButtonStyle.Secondary)
+          .setDisabled(disabled)
+      );
+    }
+
+    // Request payment buttons reveal only the selected method in a private response.
+    // Encode the customer and stable method key in each button so they survive restarts.
+    const REQUEST_PAYMENT_PREFIX = "chuppys_requestpay:";
+
+    function requestPaymentKey(method) {
+      return createHash("sha256").update(String(method.name)).digest("hex").slice(0, 24);
+    }
+
+    function makeRequestPaymentButtons(customerId) {
+      const methods = paymentMethods();
+      const rows = [];
+      for (let offset = 0; offset < methods.length; offset += 3) {
+        rows.push(new ActionRowBuilder().addComponents(
+          methods.slice(offset, offset + 3).map(method => new ButtonBuilder()
+            .setCustomId(`${REQUEST_PAYMENT_PREFIX}${customerId}:${requestPaymentKey(method)}`)
+            .setLabel(method.name.slice(0, 80))
+            .setStyle(ButtonStyle.Secondary))
+        ));
+      }
+      return rows;
+    }
+
+    async function handleRequestPaymentButton(interaction) {
+      const match = interaction.customId.match(/^chuppys_requestpay:(\d{17,20}):([a-f0-9]{24})$/);
+      if (!match || !interaction.inGuild() || interaction.guildId !== GUILD_ID ||
+          interaction.message?.author?.id !== client.user.id) {
+        return interaction.reply(ephemeral("This payment request is unavailable."));
+      }
+      const [, customerId, methodKey] = match;
+      if (interaction.user.id !== customerId) {
+        return interaction.reply(ephemeral("Only the customer this request was sent to can view the payment details."));
+      }
+      const method = paymentMethods().find(item => requestPaymentKey(item) === methodKey);
+      if (!method) return interaction.reply(ephemeral("This payment method is no longer available. Please ask staff for a new request."));
+      const details = String(method.details || "Ask staff").replace(/[`\r\n]/g, " ").slice(0, 1000);
+      const embed = whiteEmbed(method.name.slice(0, 256),
+        "**Payment details**\n" + `\`${details}\`\n\n` +
+        "Send the amount shown in your payment request. Please confirm the recipient before sending and share a screenshot of your receipt in your ticket for staff to verify."
+      ).setThumbnail(bunny.url("bill")).setFooter(null);
+      const components = validPaymentUrl(method.url) ? [new ActionRowBuilder().addComponents(
+        new ButtonBuilder().setLabel("Open " + method.name.slice(0, 75)).setStyle(ButtonStyle.Link).setURL(method.url)
+      )] : [];
+      return interaction.reply({embeds: [embed], components, flags: EPHEMERAL, allowedMentions: NONE});
+    }
+
+    // A custom payment request is informational only: no inventory, checkout,
+    // spending history or payment verification is modified by this command.
+    async function handleChuppyRequest(interaction) {
+      if (!interaction.inGuild() || interaction.guildId !== GUILD_ID) {
+        return interaction.reply(ephemeral("This command only works in Chuppys."));
+      }
+      if (!isVerificationStaff(interaction.member) &&
+          !interaction.memberPermissions?.has(PermissionFlagsBits.ManageGuild)) {
+        return interaction.reply(ephemeral("Only authorized staff can request payments."));
+      }
+
+      const customer = interaction.options.getUser("customer", true);
+      const amount = interaction.options.getNumber("amount", true);
+      const reason = (interaction.options.getString("reason") || "").trim();
+      if (customer.bot || customer.id === interaction.user.id) {
+        return interaction.reply(ephemeral("Select a real customer other than yourself."));
+      }
+      if (!Number.isFinite(amount) || amount < 0.01 || amount > 1000000 ||
+          Math.abs(amount * 100 - Math.round(amount * 100)) > 0.000001) {
+        return interaction.reply(ephemeral("Enter a positive USD amount with no more than two decimal places."));
+      }
+
+      await interaction.deferReply({ flags: EPHEMERAL });
+      const member = await interaction.guild.members.fetch(customer.id).catch(() => null);
+      const channel = interaction.channel;
+      if (!member || !channel?.send || !channel.permissionsFor?.(member)?.has(PermissionFlagsBits.ViewChannel)) {
+        return interaction.editReply("The selected customer must be able to see this channel.");
+      }
+
+      const price = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" }).format(amount);
+      const embed = whiteEmbed(
+        "ᆞ› chuppy request ꒰ ꒱",
+        `Payment requested from <@${customer.id}>.\n\n` +
+        `**Amount due:** ${price} USD\n` +
+        (reason ? `**For:** ${safeText(reason, 1000)}\n` : "") +
+        "\nSelect a payment method below to privately view its payment details. " +
+        "Please send a screenshot of your receipt after paying so staff can verify it."
+      ).setThumbnail(bunny.url("bill")).setFooter(null);
+
+      // Use a hosted footer if configured; no standalone attachment above the embed.
+      if (/^https:\/\//i.test(PANEL_FOOTER_URL)) embed.setImage(PANEL_FOOTER_URL);
+      const sent = await channel.send({
+        content: `<@${customer.id}>`,
+        embeds: [embed],
+        components: makeRequestPaymentButtons(customer.id),
+        allowedMentions: { parse: [], users: [customer.id], repliedUser: false }
+      });
+      return interaction.editReply(`Payment request sent: ${sent.url}`);
+    }
+
+    async function handleChuppyBill(interaction) {
+      if (!interaction.inGuild() || interaction.guildId !== GUILD_ID) {
+        return interaction.reply(ephemeral("This command only works in Chuppys."));
+      }
+
+      if (!isVerificationStaff(interaction.member) &&
+          !interaction.memberPermissions?.has(PermissionFlagsBits.ManageGuild)) {
+        return interaction.reply(ephemeral("Only authorized staff can create bills."));
+      }
+
+      const inventory = interaction.options.getString("inventory", true);
+      const transaction = interaction.options.getString("transaction") || (inventory.startsWith("cashout") ? "cashout" : "purchase");
+      if ((transaction === "cashout") !== inventory.startsWith("cashout")) return interaction.reply(ephemeral("Transaction and inventory category must match."));
+      const customer = interaction.options.getUser("customer", true);
+      const total = interaction.options.getNumber("total", true);
+      const items = interaction.options.getString("items", true).trim();
+      const payment = interaction.options.getString("payment", true);
+      const roblox = interaction.options.getString("roblox", true).trim();
+
+      if (customer.bot || customer.id === interaction.user.id) {
+        return interaction.reply(ephemeral("Select a real customer other than yourself."));
+      }
+
+      if (!items || !/^[A-Za-z0-9_]{1,20}$/.test(roblox)) {
+        return interaction.reply(ephemeral("Enter the items and a valid Roblox username."));
+      }
+
+      if (!Number.isFinite(total) || total < 0.01 || total > 1000000 ||
+          Math.abs(total * 100 - Math.round(total * 100)) > 0.000001) {
+        return interaction.reply(ephemeral("Enter a positive USD total with no more than two decimal places."));
+      }
+
+      await interaction.deferReply({ flags: EPHEMERAL });
+
+      const member = await interaction.guild.members.fetch(customer.id).catch(() => null);
+      if (!member || !interaction.channel?.permissionsFor(member)?.has(PermissionFlagsBits.ViewChannel)) {
+        return interaction.editReply("The selected customer must be able to see this channel.");
+      }
+
+      const price = new Intl.NumberFormat("en-US", {
+        style: "currency", currency: "USD"
+      }).format(total);
+
+      const embed = whiteEmbed(
+        "ᆞ› chuppy bill ꒰ ꒱",
+        "Please review your transaction information below.\n\n" +
+        "**Is all this information correct?**\nIf so, press **Yes**. Otherwise, press **No**."
+      )
+        .addFields(
+          { name: "Customer", value: `<@${customer.id}>` },
+          { name: "Roblox Username", value: `\`${roblox}\`` },
+          { name: "Transaction", value: transaction === "cashout" ? "Cash-out" : "Purchase" },
+          { name: "Items", value: safeText(items, 1000) },
+          { name: "Total", value: price, inline: true },
+          { name: "Payment Method", value: payment, inline: true },
+          { name: "Status", value: "Awaiting customer confirmation" }
+        )
+        .setTimestamp();
+
+      const billMessage = await interaction.channel.send({
+        content: `<@${customer.id}>`,
+        embeds: [embed],
+        components: [makeBillButtons(customer.id)],
+        allowedMentions: { parse: [], users: [customer.id], repliedUser: false }
+      });
+
+      await billFlow.register(billMessage, { sellerId: interaction.user.id, customerId: customer.id, total, items, transaction, payment, roblox, inventory });
+      return interaction.editReply("Your bill was sent to the customer.");
+    }
+
+    async function handleBillResponse(interaction) {
+      const match = interaction.customId.match(/^chuppys_bill:(yes|no):(\d{17,20})$/);
+
+      if (!match || !interaction.inGuild() || interaction.guildId !== GUILD_ID ||
+          interaction.message.author.id !== client.user.id) {
+        return interaction.reply(ephemeral("Invalid bill."));
+      }
+
+      const [, answer, customerId] = match;
+
+      if (interaction.user.id !== customerId) {
+        return interaction.reply(ephemeral("Only the selected customer can answer this bill."));
+      }
+
+      const key = interaction.message.id;
+      if (!lock(billResponseLocks, key)) {
+        return interaction.reply(ephemeral("This bill is already being processed."));
+      }
+
+      try {
+        await interaction.deferUpdate();
+
+        // Fetch the current message so completed bills remain locked after a restart.
+        const message = await interaction.channel.messages.fetch({
+          message: key, force: true, cache: false
+        });
+        const original = message.embeds[0];
+        const pending = original?.fields?.some(field =>
+          field.name === "Status" && field.value === "Awaiting customer confirmation"
+        );
+        const activeButton = message.components.some(row => row.components.some(component =>
+          component.customId === interaction.customId && !component.disabled
+        ));
+
+        if (!pending || !activeButton) {
+          return interaction.followUp(ephemeral("This bill has already been answered."));
+        }
+
+        const confirmed = answer === "yes";
+        const embed = restyleLegacyEmbed(original)
+          .setFields(original.fields.map(field => field.name === "Status" ? {
+            name: "Status",
+            value: confirmed ? `Confirmed by <@${customerId}>` : `Correction requested by <@${customerId}>`
+          } : field))
+          .setDescription(confirmed
+            ? "**All transaction information has been confirmed.**\nPlease send proof of payment. The seller will be asked to verify it in 60 seconds."
+            : "**The customer says some information is incorrect.**\nPlease let staff know what needs to be changed. A new bill must be issued.");
+
+        if (confirmed) await billFlow.accept(message);
+        await message.edit({
+          embeds: [embed],
+          components: [makeBillButtons(customerId, true)],
+          allowedMentions: NONE
+        });
+
+      } catch (error) {
+        console.error("[BILL RESPONSE]", error);
+        if (interaction.deferred || interaction.replied) {
+          await interaction.followUp(ephemeral("Could not update the bill. Please contact staff or try again.")).catch(console.error);
+        } else {
+          await interaction.reply(ephemeral("Could not update the bill. Please try again.")).catch(console.error);
+        }
+      } finally {
+        billResponseLocks.delete(key);
+      }
+    }
+
+    // ============================================================
+    // INTERACTION HANDLER
+    // ============================================================
+
+    client.on(
+      Events.InteractionCreate,
+
+      async interaction => {
+
+        // Jay's Digital Shop service-ticket button.
+        if (interaction.isButton() && interaction.customId === "jays_digital_service_ticket") {
+          try {
+            return await openDigitalServiceTicket(interaction);
+          } catch (error) {
+            console.error("[DIGITAL SERVICE TICKET]", error);
+            const payload = { content: "I couldn't create your service ticket. Please contact staff.", flags: EPHEMERAL };
+            if (interaction.deferred || interaction.replied) return interaction.followUp(payload).catch(() => {});
+            return interaction.reply(payload).catch(() => {});
+          }
+        }
+
+        // Ticket module interactions.
+
+        if (
+          interaction.isButton() &&
+          (
+            interaction.customId.startsWith(
+              "chuppys_ticket_"
+            ) ||
+            interaction.customId.startsWith(
+              "chuppys_ticket:"
+            ) ||
+            interaction.customId ===
+              VERIFY_TICKET_BUTTON_ID ||
+            interaction.customId ===
+              UNBLACKLIST_BUTTON_ID
+          )
+        ) {
+          return;
+        }
+
+        if (
+          interaction.isChatInputCommand() &&
+          [
+            "ticketpanel",
+            "vouch"
+          ].includes(interaction.commandName)
+        ) {
+          return;
+        }
+
+        if (
+          interaction.isStringSelectMenu() &&
+          [
+            "chuppys_ticket_select",
+            "chuppys_ticket_category",
+            "chuppys_tickets",
+            "ticket_select",
+            "ticket_category",
+            "ticket_open",
+            "ticket_create"
+          ].includes(interaction.customId)
+        ) {
+          return;
+        }
+
+        if (
+          interaction.isModalSubmit() &&
+          (
+            interaction.customId.startsWith(
+              "chuppys_ticket_form:"
+            ) ||
+            interaction.customId.startsWith(
+              "chuppys_ticket_close_modal:"
+            )
+          )
+        ) {
+          return;
+        }
+
+        // Prevent repeated handling of the same interaction.
+
+        if (!rememberEvent(
+          processedInteractions,
+          interaction.id
         )) {
           return;
         }
 
         try {
-          const embed =
-            new EmbedBuilder()
-              .setColor(WHITE)
-              .setDescription(
-                "**Interested in selling at .gg/chuppys**\n\n" +
 
-                "**Permanent fees**\n\n" +
+          if (interaction.isChatInputCommand() && interaction.commandName === "seller") {
+            return await handleSellerListCommand(interaction);
+          }
+          if ((interaction.isChatInputCommand() && commissionModule.names.has(interaction.commandName)) || (interaction.isButton() && interaction.customId.startsWith(commissionModule.PREFIX))) {
+            return await commissionRuntime.handle(interaction);
+          }
+          if ((interaction.isChatInputCommand() && interaction.commandName === "giveaway") || (interaction.isButton() && interaction.customId.startsWith("chuppys_giveaway:"))) {
+            return await giveawayRuntime.handle(interaction);
+          }
+          if (interaction.isChatInputCommand() && interaction.commandName === "timer") {
+            return await timerRuntime.handle(interaction);
+          }
+          if (interaction.isChatInputCommand() && interaction.commandName === "calculator") {
+            return await calculatorModule.handle(interaction);
+          }
 
-                "$10 - permanent fee with no personal commands\n\n" +
+          // Purchase bill command and buttons.
+          if (interaction.isChatInputCommand() && interaction.commandName === "chuppy") {
+            if (interaction.options.getSubcommand() === "bill") {
+              return await handleChuppyBill(interaction);
+            }
+            if (interaction.options.getSubcommand() === "request") {
+              return await handleChuppyRequest(interaction);
+            }
+          }
 
-                "$15 - permanent fee with personal commands\n\n" +
+          if (interaction.isButton() && interaction.customId.startsWith(REQUEST_PAYMENT_PREFIX)) {
+            return await handleRequestPaymentButton(interaction);
+          }
 
-                "Personal commands are commands we can create " +
-                "for you or insert your code for.\n\n" +
+          if (interaction.isButton() && interaction.customId.startsWith("chuppys_checkout:")) {
+            return await billFlow.respond(interaction);
+          }
+          if (interaction.isButton() && interaction.customId.startsWith(BILL_BUTTON_PREFIX)) {
+            return await handleBillResponse(interaction);
+          }
 
-                "Your limit is based primarily on your " +
-                "personal vouches. Server vouches from " +
-                "other sellers do not increase your limit.\n\n" +
+          // Old automatic verification button.
 
-                "After your limit is determined, every " +
-                "2 vouches gained in .gg/chuppys increases " +
-                "your limit by $5.\n\n" +
-
-                `If you agree, please ping <@&${TICKET_SUPPORT_ROLE_ID}> ` +
-                "to assist you further. Thank you!"
+          if (
+            interaction.isButton() &&
+            interaction.customId === VERIFY_BUTTON_ID
+          ) {
+            return interaction.reply(
+              ephemeral(
+                "Automatic verification is disabled.\n\n" +
+                `Visit <#${VERIFY_CHANNEL_ID}> ` +
+                "and create a verification ticket."
               )
+            );
+          }
+
+          // Old verification button.
+
+          if (
+            interaction.isButton() &&
+            interaction.customId === VERIFY_SECURE_TICKET_BUTTON_ID
+          ) {
+            return interaction.reply(
+              ephemeral(
+                "This verification panel has been updated.\n\n" +
+                `Visit <#${VERIFY_CHANNEL_ID}> ` +
+                "and use the current verification ticket button."
+              )
+            );
+          }
+
+          // Self role selection.
+
+          if (interaction.isStringSelectMenu()) {
+            const type =
+              Object.keys(ROLE_MENU_CONFIG).find(
+                key =>
+                  ROLE_MENU_CONFIG[key].customId ===
+                  interaction.customId
+              );
+
+            if (type) {
+              return await handleRoleSelection(
+                interaction,
+                type
+              );
+            }
+          }
+
+          // /help
+
+          if (
+            interaction.isChatInputCommand() &&
+            interaction.commandName === "help"
+          ) {
+            if (!canUseHelp(interaction)) {
+              return interaction.reply(ephemeral("Only Chuppys staff and higher can use /help."));
+            }
+            await interaction.deferReply({ flags: EPHEMERAL });
+            const [guildCommands, globalCommands] = await Promise.all([
+              interaction.guild.commands.fetch().catch(() => new Map()),
+              client.application.commands.fetch().catch(() => new Map())
+            ]);
+            const pages = makeHelpEmbeds([...guildCommands.values(), ...globalCommands.values()]);
+            // One embed per private message avoids Discord's combined 6000-character limit.
+            await interaction.editReply({ embeds: [pages[0]], allowedMentions: NONE });
+            for (const page of pages.slice(1)) {
+              await interaction.followUp({ embeds: [page], flags: EPHEMERAL, allowedMentions: NONE });
+            }
+            return;
+          }
+
+          // /request
+
+          if (
+            interaction.isChatInputCommand() &&
+            interaction.commandName === "request"
+          ) {
+            if (
+              interaction.channelId !==
+              REQUEST_CHANNEL_ID
+            ) {
+              return interaction.reply(
+                ephemeral(
+                  `Please use /request in <#${REQUEST_CHANNEL_ID}>.`
+                )
+              );
+            }
+
+            const category =
+              interaction.options.getString(
+                "category",
+                true
+              );
+
+            const items =
+              interaction.options.getString(
+                "items",
+                true
+              ).trim();
+
+            if (!items) {
+              return interaction.reply(
+                ephemeral(
+                  "Please enter the requested items."
+                )
+              );
+            }
+
+            await interaction.deferReply({
+              flags: EPHEMERAL
+            });
+
+            const embed = whiteEmbed(
+              `${category} Request`,
+
+              `**Requested by:** <@${interaction.user.id}>\n\n` +
+              `**Category:** ${category}\n\n` +
+
+              "**What they'd like Chuppys to stock up on:**\n" +
+              safeText(items)
+            )
+              .setTimestamp();
+
+            const channel =
+              await client.channels.fetch(
+                REQUEST_CHANNEL_ID
+              );
+
+            await channel.send({
+              embeds: [embed],
+              allowedMentions: NONE
+            });
+
+            return interaction.editReply(
+              `Your **${category}** request has been submitted!`
+            );
+          }
+
+          // Client role button.
+
+          if (
+            interaction.isButton() &&
+            interaction.customId === CLIENT_BUTTON_ID
+          ) {
+            if (!interaction.inGuild()) {
+              return interaction.reply(
+                ephemeral(
+                  "This button only works in the server."
+                )
+              );
+            }
+
+            await interaction.deferReply({
+              flags: EPHEMERAL
+            });
+
+            const key =
+              `${interaction.guildId}:${interaction.user.id}`;
+
+            if (!lock(locks.roleSelect, key)) {
+              return interaction.editReply(
+                "Your previous role selection is still processing."
+              );
+            }
+
+            try {
+              const member =
+                await interaction.guild.members.fetch({
+                  user: interaction.user.id,
+                  force: true
+                });
+
+              if (await isBlacklisted(member)) {
+                return interaction.editReply(
+                  "You cannot claim the client role while blacklisted."
+                );
+              }
+
+              if (
+                !member.roles.cache.has(
+                  CHUPPYS_ROLE_ID
+                )
+              ) {
+                return interaction.editReply(
+                  "You must complete staff-approved verification " +
+                  `in <#${VERIFY_CHANNEL_ID}> before claiming the client role.`
+                );
+              }
+
+              if (
+                member.roles.cache.has(
+                  CLIENT_ROLE_ID
+                )
+              ) {
+                return interaction.editReply(
+                  "You already have the client role!"
+                );
+              }
+
+              await member.roles.add(
+                CLIENT_ROLE_ID,
+                "Verified member claimed the Chuppys client role."
+              );
+
+              return interaction.editReply(
+                `You've received the client role! ` +
+                "You can now submit your vouch."
+              );
+
+            } finally {
+              locks.roleSelect.delete(key);
+            }
+          }
+
+          // /question
+
+          if (
+            interaction.isChatInputCommand() &&
+            interaction.commandName === "question"
+          ) {
+            if (
+              interaction.channelId !==
+              QUESTION_CHANNEL_ID
+            ) {
+              return interaction.reply(
+                ephemeral(
+                  `Please use /question in <#${QUESTION_CHANNEL_ID}>.`
+                )
+              );
+            }
+
+            const questionText =
+              interaction.options.getString(
+                "question",
+                true
+              );
+
+            const picture =
+              interaction.options.getAttachment(
+                "picture"
+              );
+
+            if (
+              picture &&
+              !picture.contentType?.startsWith("image/")
+            ) {
+              return interaction.reply(
+                ephemeral(
+                  "The picture must be an image."
+                )
+              );
+            }
+
+            await interaction.deferReply({
+              flags: EPHEMERAL
+            });
+
+            const embed = whiteEmbed(
+              `Question from ${interaction.user.username}`,
+
+              `**Question**\n${safeText(questionText)}`
+            )
               .setFooter({
-                text: BRAND
+                text:
+                  `${BRAND} • Question User ID: ${interaction.user.id}`
+              })
+              .setTimestamp();
+
+            if (picture) {
+              embed.setImage(picture.url);
+            }
+
+            const buttons =
+              new ActionRowBuilder().addComponents(
+                new ButtonBuilder()
+                  .setCustomId("question_ticket")
+                  .setLabel("Make a Support Ticket")
+                  .setStyle(ButtonStyle.Secondary),
+
+                new ButtonBuilder()
+                  .setCustomId("question_reply")
+                  .setLabel("Reply to Question")
+                  .setStyle(ButtonStyle.Secondary)
+              );
+
+            await interaction.channel.send({
+              embeds: [embed],
+              components: [buttons],
+              allowedMentions: NONE
+            });
+
+            return interaction.editReply(
+              "Your question has been submitted!"
+            );
+          }
+
+          // Question ticket button.
+
+          if (
+            interaction.isButton() &&
+            interaction.customId === "question_ticket"
+          ) {
+            const embed =
+              new EmbedBuilder()
+                .setColor(WHITE)
+                .setDescription(
+                  "This question requires a support ticket.\n\n" +
+
+                  `Please make one in <#${QUESTION_TICKET_CHANNEL_ID}> ` +
+                  "using the ticket dropdown menu.\n\n" +
+
+                  `Our <@&${TICKET_SUPPORT_ROLE_ID}> team ` +
+                  "will assist you there.\n\n" +
+
+                  "Thank you!"
+                )
+                .setFooter({
+                  text: BRAND
+                });
+
+            return interaction.reply({
+              embeds: [embed],
+              flags: EPHEMERAL,
+              allowedMentions: NONE
+            });
+          }
+
+          // Question reply button.
+
+          if (
+            interaction.isButton() &&
+            interaction.customId.startsWith("question_reply")
+          ) {
+            if (!canReplyToQuestion(interaction)) {
+              return interaction.reply(
+                ephemeral(
+                  "Only Ticket Support and moderators can reply."
+                )
+              );
+            }
+
+            const footer =
+              interaction.message?.embeds?.[0]
+                ?.footer?.text || "";
+
+            const userId =
+              footer.match(
+                /Question User ID:\s*(\d{17,20})/
+              )?.[1] ||
+              interaction.customId.match(
+                /^question_reply:(\d{17,20})$/
+              )?.[1] ||
+              null;
+
+            const suffix =
+              userId
+                ? `${userId}:${interaction.message.id}`
+                : interaction.message.id;
+
+            const modal =
+              new ModalBuilder()
+                .setCustomId(
+                  `question_reply_modal:${suffix}`
+                )
+                .setTitle("Reply to Question");
+
+            const input =
+              new TextInputBuilder()
+                .setCustomId("question_reply_text")
+                .setLabel("Your response")
+                .setPlaceholder("Write your response...")
+                .setStyle(TextInputStyle.Paragraph)
+                .setRequired(true)
+                .setMaxLength(2000);
+
+            modal.addComponents(
+              new ActionRowBuilder()
+                .addComponents(input)
+            );
+
+            return interaction.showModal(modal);
+          }
+
+          // Question reply modal.
+
+          if (
+            interaction.isModalSubmit() &&
+            interaction.customId.startsWith(
+              "question_reply_modal:"
+            )
+          ) {
+            if (!canReplyToQuestion(interaction)) {
+              return interaction.reply(
+                ephemeral(
+                  "You cannot reply to questions."
+                )
+              );
+            }
+
+            await interaction.deferReply({
+              flags: EPHEMERAL
+            });
+
+            const parts =
+              interaction.customId.split(":");
+
+            const messageId =
+              parts.length === 3
+                ? parts[2]
+                : parts[1];
+
+            const fallbackId =
+              parts.length === 3
+                ? parts[1]
+                : null;
+
+            const channel =
+              await client.channels.fetch(
+                QUESTION_CHANNEL_ID
+              );
+
+            const questionMessage =
+              await channel?.messages?.fetch(
+                messageId
+              ).catch(() => null);
+
+            if (!questionMessage) {
+              return interaction.editReply(
+                "Original question not found."
+              );
+            }
+
+            const footer =
+              questionMessage.embeds[0]?.footer?.text ||
+              "";
+
+            const userId =
+              footer.match(
+                /Question User ID:\s*(\d+)/
+              )?.[1] ||
+              fallbackId;
+
+            if (!userId) {
+              return interaction.editReply(
+                "Couldn't identify the question author."
+              );
+            }
+
+            const user =
+              await client.users.fetch(
+                userId
+              ).catch(() => null);
+
+            if (!user) {
+              return interaction.editReply(
+                "Couldn't find the user."
+              );
+            }
+
+            const answer =
+              interaction.fields.getTextInputValue(
+                "question_reply_text"
+              );
+
+            const embed = whiteEmbed(
+              "Response to Your Question",
+
+              `**Replied by:** ` +
+              `${interaction.user.username}\n\n` +
+              `**Response:**\n${safeText(answer)}`
+            )
+              .setTimestamp();
+
+            try {
+              await user.send({
+                embeds: [embed],
+                allowedMentions: NONE
               });
 
-          await upsertApplicationMessage(
-            message.channel,
-            "seller",
-
-            msg =>
-              msg.embeds.some(
-                existing =>
-                  (existing.description || "").includes(
-                    "Interested in selling at .gg/chuppys"
-                  )
-              ),
-
-            {
-              content: "",
-              embeds: [embed],
-              components: [],
-              allowedMentions: NONE
+            } catch {
+              return interaction.editReply(
+                "I couldn't DM the user. Their DMs may be disabled."
+              );
             }
-          );
 
-        } finally {
-          locks.seller.delete(
-            message.channel.id
-          );
-        }
-
-        return;
-      }
-
-      // Robux cashout.
-
-      if (cmd === "!robuxcashout") {
-        if (!canManageServer(message.member)) {
-          return reply(
-            "You need Manage Server permission."
-          );
-        }
-
-        await sendRobuxCashoutEmbed(
-          await client.channels.fetch(
-            ROBUX_CASHOUT_CHANNEL_ID
-          )
-        );
-
-        return reply(
-          "Robux Cash Out message updated successfully!"
-        );
-      }
-
-      // Admin service commands.
-
-      const adminCommands = [
-        "!nitro",
-        ",nitro",
-        "!decor",
-        ",decor",
-        "!boosties",
-        ",boosties",
-        ",digital",
-        "!sellers",
-        ",sellers",
-        "!staff",
-        ",staff"
-      ];
-
-      if (adminCommands.includes(cmd)) {
-        if (!canManageServer(message.member)) {
-          return reply(
-            "You need Manage Server permission."
-          );
-        }
-
-        if (
-          ["!nitro", ",nitro"].includes(cmd)
-        ) {
-          await sendNitroServices(
-            await client.channels.fetch(
-              NITRO_CHANNEL_ID
-            )
-          );
-
-          return reply(
-            "Nitro message updated successfully."
-          );
-        }
-
-        if (
-          ["!decor", ",decor"].includes(cmd)
-        ) {
-          await sendDecorServices(
-            await client.channels.fetch(
-              DECOR_CHANNEL_ID
-            )
-          );
-
-          return reply(
-            "Decor message updated successfully."
-          );
-        }
-
-        if (
-          ["!boosties", ",boosties"].includes(cmd)
-        ) {
-          await sendBoostiesServices(
-            await client.channels.fetch(
-              BOOSTIES_CHANNEL_ID
-            )
-          );
-
-          return reply(
-            "Boosties message updated successfully."
-          );
-        }
-
-        if (cmd === ",digital") {
-          await sendDigitalShop(message.channel);
-          return reply("jays digital shop embed updated successfully.");
-        }
-
-        if (
-          ["!sellers", ",sellers"].includes(cmd)
-        ) {
-          const key = message.guild.id;
-          if (key !== GUILD_ID) return;
-          if (sellerRosterLocks.has(key)) return reply("A seller update is already processing.");
-          sellerRosterLocks.add(key);
-          try {
-            await sendEmbedToChannel(message.guild, SELLERS_CHANNEL_ID, makeSellersEmbed(loadSellerRows(key)), "Sellers");
-            return reply("The sellers message was updated!");
-          } finally { sellerRosterLocks.delete(key); }
-        }
-
-        if (
-          ["!staff", ",staff"].includes(cmd)
-        ) {
-          await sendEmbedToChannel(
-            message.guild,
-            STAFF_CHANNEL_ID,
-            makeStaffEmbed(),
-            "Staff"
-          );
-
-          return reply(
-            "The staff message was updated!"
-          );
-        }
-      }
-
-      // Test welcome.
-
-      if (cmd === "!testwelcome") {
-        const channel =
-          await client.channels.fetch(
-            WELCOME_CHANNEL_ID
-          );
-
-        const embed = makeMemberWelcomeEmbed(message.author.id, message.guild.name);
-
-        await channel.send(welcomeFooterPayload({
-          content: `<@${message.author.id}>`,
-          embeds: [embed],
-
-          allowedMentions: {
-            parse: [],
-            users: [
-              message.author.id
-            ]
+            return interaction.editReply(
+              `Your response was sent privately to **${user.username}**.`
+            );
           }
-        }));
 
-        return;
+        } catch (error) {
+          await interactionError(
+            interaction,
+            error
+          );
+        }
+      }
+    );
+
+    // ============================================================
+    // MESSAGE COMMANDS
+    // ============================================================
+
+    const BOOM_GIF_PATH = path.join(__dirname, "boom.gif");
+    const BOOM_EMOJI = "<:chuppy:1579949406843838495>";
+    const BOOM_PING_NAMES = Object.freeze({
+      "1530733554869473320": "minitwxn",
+      "1490962480963260466": "twxn"
+    });
+    const boomCooldowns = new Map();
+    const processedBoomMessages = new Set();
+
+    // Use the deployed attachment when available; otherwise use the GitHub GIF.
+    const BOOM_GIF_URL = "https://raw.githubusercontent.com/twxnluvsbunnii/chuppys/main/boom.gif";
+
+    async function sendBoom(message, names = []) {
+      // Discord deduplicates sends with the same nonce, even across bot processes.
+      const delivery = { nonce: message.id, enforceNonce: true, allowedMentions: NONE };
+      const embed = new EmbedBuilder().setColor(WHITE);
+      if (names.length) {
+        embed.setDescription(names.map(name =>
+          `-# ${name} will be right with you ! ${BOOM_EMOJI}`
+        ).join("\n"));
+        // Ping responses are text-only; never attach the boom GIF.
+        return message.channel.send({ embeds: [embed], ...delivery });
       }
 
-      // Test goodbye.
+      // Only the manual ,boom command reaches the GIF delivery below.
+      if (fs.existsSync(BOOM_GIF_PATH)) {
+        embed.setImage("attachment://boom.gif");
+        return message.channel.send({
+          embeds: [embed],
+          files: [{ attachment: BOOM_GIF_PATH, name: "boom.gif" }],
+          ...delivery
+        });
+      }
 
-      if (cmd === "!testgoodbye") {
-        const channel =
-          await client.channels.fetch(
-            GOODBYE_CHANNEL_ID
+      // Never send a missing-file warning to Discord.
+      embed.setImage(BOOM_GIF_URL);
+      return message.channel.send({ embeds: [embed], ...delivery });
+    }
+
+    async function handleBoom(message, raw) {
+      if (message.guild.id !== GUILD_ID) return false;
+      const manual = /^,boom$/i.test(raw);
+      if (!manual && /^[,!/]/.test(raw)) return false;
+      const ids = Object.keys(BOOM_PING_NAMES).filter(id =>
+        id !== message.author.id && message.mentions.users.has(id) && new RegExp(`<@!?${id}>`).test(raw));
+      if (!manual && !ids.length) return false;
+      if (!rememberEvent(processedBoomMessages, message.id)) return manual;
+      const key = `${message.channel.id}:${manual ? "manual" : "ping"}`;
+      const now = Date.now();
+      if (now - (boomCooldowns.get(key) || 0) < 10000) return manual;
+      boomCooldowns.set(key, now);
+      const timer = setTimeout(() => { if (boomCooldowns.get(key) === now) boomCooldowns.delete(key); }, 10000);
+      timer.unref?.();
+      console.log(`[BOOM] Handling ${message.id} in process ${process.pid}`);
+      await sendBoom(message, manual ? [] : ids.map(id => BOOM_PING_NAMES[id]));
+      return manual;
+    }
+
+    client.on(
+      Events.MessageCreate,
+
+      async message => {
+        if (
+          !message.guild ||
+          message.author.bot
+        ) {
+          return;
+        }
+
+        const raw =
+          message.content.trim();
+
+        const cmd =
+          raw.toLowerCase();
+
+        // Ticket commands belong to tickets.js.
+
+        if (
+          /^,(?:claim|forceclaim|close|reopen|delete|recoverlogs|savelog)(?:\s|$)/i
+            .test(raw)
+        ) {
+          return;
+        }
+
+        // Prevent duplicate handling of the same message.
+
+        if (!rememberEvent(
+          processedMessages,
+          message.id
+        )) {
+          console.log(
+            `[DUPLICATE COMMAND] Ignored ${message.id}`
           );
 
-        const embed = whiteEmbed(
-          `Goodbye`,
+          return;
+        }
 
-          `**${message.author.username}** has left ` +
-          `**${message.guild.name}**.\n\n` +
+        const reply =
+          content =>
+            message.reply({
+              content,
+              allowedMentions: NONE
+            });
 
-          "We hope to see you again!"
-        )
-          .setThumbnail(
-            CHUPPY_THUMBNAILS.leave
+        try {
+          if (/^,winner(?:\s|$)/i.test(raw)) {
+            if (GUILD_ID && message.guild.id !== GUILD_ID) return;
+            if (!isVerificationStaff(message.member)) return await reply("Only authorized staff can assign the winner role.");
+            const match = raw.match(/^,winner\s+<@!?(\d{17,20})>$/i);
+            if (!match) return await reply("Usage: `,winner @user`");
+            const target = await message.guild.members.fetch(match[1]).catch(() => null);
+            if (!target || target.user.bot) return await reply("Please mention a valid member.");
+            const role = await message.guild.roles.fetch("1559346431935123567").catch(() => null);
+            if (!role || !role.editable || role.managed || role.id === message.guild.id) return await reply("I cannot assign the winner role. Check my Manage Roles permission and role hierarchy.");
+            if (target.roles.cache.has(role.id)) return await reply(`<@${target.id}> already has the winner role.`);
+            try {
+              await target.roles.add(role, `Winner role assigned by ${message.author.id}`);
+              return await message.channel.send({ embeds: [new EmbedBuilder().setColor(WHITE).setTitle("Winner Role Added").setDescription(`**Member:** <@${target.id}>\n**Role:** <@&${role.id}>`).setFooter({ text: BRAND }).setTimestamp()], allowedMentions: NONE });
+            } catch (error) {
+              console.error("[WINNER ROLE]", error);
+              return await reply("I couldn't assign the winner role. Check my permissions and role hierarchy.");
+            }
+          }
+          if (/^,(?:ticketremind|remind)(?:\s|$)/i.test(raw)) return await handleTicketReminder(message, raw);
+          if ([",loyaltut", ",loyaltutorial"].includes(cmd)) return await handleLoyalTutorial(message);
+          if ([",refreshquestions", ",fixquestions"].includes(cmd)) return await handleRefreshQuestions(message);
+          if ([",refreshwelcome", ",fixwelcome"].includes(cmd)) return await handleRefreshWelcome(message);
+          if ([",refreshall", ",refresheverything", ",fixall", ",fixemojis"].includes(cmd)) return await handleRefreshAll(message);
+          if (/^,(?:rules|refreshrules)(?:\s|$)/i.test(raw)) return await handleMainRulesRefresh(message, raw);
+          if (cmd === ",sellerrules") return await handleSellerRules(message);
+
+          // Dman seller payment methods.
+          if (cmd === ",dman") {
+            const key = `dman:${message.channel.id}`;
+            if (!lock(locks.payment, key)) return;
+            try {
+              await sendDmanPaymentEmbed(message.channel);
+            } catch (error) {
+              console.error("[DMAN PAY]", error);
+              await reply("I couldn't send Dman's payment methods. Please check my channel permissions.").catch(console.error);
+            } finally {
+              locks.payment.delete(key);
+            }
+            return;
+          }
+
+          // Vynx seller payment methods.
+          if (cmd === ",vynx") {
+            const key = `vynx:${message.channel.id}`;
+            if (!lock(locks.payment, key)) return;
+            try {
+              await sendVynxPaymentEmbed(message.channel);
+            } catch (error) {
+              console.error("[VYNX PAY]", error);
+              await reply("I couldn't send Vynx's payment methods. Please check my channel permissions.").catch(console.error);
+            } finally {
+              locks.payment.delete(key);
+            }
+            return;
+          }
+
+          // Pay.
+
+          if (cmd === ",pay") {
+            console.log(`[PAY] Command received in ${message.channel.id}`);
+
+            if (!lock(
+              locks.payment,
+              message.channel.id
+            )) {
+              console.log(`[PAY] Another payment send is in progress in ${message.channel.id}`);
+              return;
+            }
+
+            try {
+              await sendPaymentEmbed(
+                message.channel
+              );
+
+            } catch (error) {
+              console.error(
+                "[PAY] Error:",
+                error
+              );
+
+              await reply(
+                "I couldn't send the payment methods. Please check my channel permissions."
+              ).catch(replyError => console.error("[PAY] Reply failed:", replyError));
+
+            } finally {
+              locks.payment.delete(
+                message.channel.id
+              );
+            }
+
+            return;
+          }
+
+          // Verification welcome command.
+          if (cmd === ",verify") {
+            console.log(`[VERIFY] Command received in ${message.channel.id}`);
+            return await handleWelcomeCommand(message);
+          }
+
+          if (await handleBoom(message, raw)) return;
+
+          // Old verification close commands.
+
+          if (
+            cmd === ",vclose" ||
+            cmd === ",vcancel"
+          ) {
+            if (
+              await isOfficialVerificationTicket(
+                message.channel
+              )
+            ) {
+              const hidden =
+                await hideVerificationCommand(message);
+
+              if (hidden) {
+                await privateNotice(
+                  message.author,
+                  "Verification tickets now use the normal ticket controls."
+                );
+              }
+            }
+
+            return;
+          }
+
+          // Hidden manual verification.
+
+          const verifyCommand =
+            raw.match(
+              /^,r\s+<@!?(\d{17,20})>\s+c\s*$/i
+            );
+
+          if (verifyCommand) {
+            if (!isVerificationStaff(message.member)) {
+              return;
+            }
+
+            const hidden =
+              await hideVerificationCommand(message);
+
+            if (!hidden) {
+              return;
+            }
+
+            return await approveVerification(
+              message,
+              verifyCommand[1]
+            );
+          }
+
+          if (cmd === ",clearvouchhearts") return await clearBotWhiteHearts(message);
+
+          // Refresh all role panels.
+
+          if (
+            cmd === ",refreshroles" ||
+            cmd === ",fixroles"
+          ) {
+            return await handleRefreshRolesCommand(
+              message
+            );
+          }
+
+          // Individual role panels.
+
+          if (
+            Object.prototype.hasOwnProperty.call(
+              ROLE_COMMANDS,
+              cmd
+            )
+          ) {
+            return await handleRolePanelCommand(
+              message,
+              ROLE_COMMANDS[cmd]
+            );
+          }
+
+          // Test the actual booster announcement without assigning roles.
+          if (cmd === ",testboost") {
+            if (!canManageServer(message.member)) {
+              return reply("You need Manage Server permission.");
+            }
+            if (message.guild.id !== GUILD_ID) return;
+            await sendBoostThankYou(message.guild, message.author.id);
+            await deleteCommandMessage(message);
+            console.log(`[BOOST TEST] Sent for ${message.author.id}`);
+            return;
+          }
+
+          // Booster perks.
+
+          if (BOOSTER_PERKS_COMMANDS.includes(cmd)) {
+            return await handleBoosterPerksCommand(
+              message
+            );
+          }
+
+          // Greeting.
+
+          if (
+            /^(?:hi+|hey+|hello+|heya+)[!.?,\s]*$/i
+              .test(raw)
+          ) {
+            return reply(
+              `Hi !`
+            );
+          }
+
+          // AFK.
+
+          if (await handleAFK(message)) {
+            return;
+          }
+
+          // Appeal panel.
+
+          if (
+            [
+              ",appealpanel",
+              ",unblacklistpanel"
+            ].includes(cmd)
+          ) {
+            await handleUnblacklistPanelCommand(message);
+            return;
+          }
+
+          // Client panel.
+
+          if (cmd === ",client") {
+            if (!lock(
+              locks.client,
+              message.channel.id
+            )) {
+              return;
+            }
+
+            try {
+              await upsertApplicationMessage(
+                message.channel,
+                "client",
+
+                msg =>
+                  msg.components.some(
+                    row =>
+                      row.components.some(
+                        component =>
+                          component.customId === CLIENT_BUTTON_ID
+                      )
+                  ) ||
+                  msg.embeds.some(
+                    embed =>
+                      (embed.description || "").includes(
+                        "Please click the button below for the client role"
+                      )
+                  ),
+
+                {
+                  content: "",
+                  embeds: [
+                    makeClientEmbed()
+                  ],
+                  components: [
+                    makeClientButton()
+                  ],
+                  allowedMentions: NONE
+                }
+              );
+
+            } finally {
+              locks.client.delete(
+                message.channel.id
+              );
+            }
+
+            return;
+          }
+
+          // Promoter.
+
+          if (cmd === ",promoter") {
+            if (!lock(
+              locks.promoter,
+              message.channel.id
+            )) {
+              return;
+            }
+
+            try {
+              await upsertApplicationMessage(
+                message.channel,
+                "promoter",
+
+                msg =>
+                  msg.embeds.some(
+                    embed =>
+                      embed.title ===
+                      ".gg/chuppys promoter information"
+                  ),
+
+                {
+                  content: "",
+                  embeds: [
+                    makePromoterEmbed()
+                  ],
+                  components: [],
+                  allowedMentions: NONE
+                }
+              );
+
+            } finally {
+              locks.promoter.delete(
+                message.channel.id
+              );
+            }
+
+            return;
+          }
+
+          // Vouch tutorials.
+
+          if (
+            Object.prototype.hasOwnProperty.call(
+              VOUCH_TUTORIAL_COMMANDS,
+              cmd
+            )
+          ) {
+            await handleVouchTutorialCommand(
+              message,
+              VOUCH_TUTORIAL_COMMANDS[cmd]
+            );
+
+            return;
+          }
+
+          // Ranked roles.
+
+          if (cmd === "!ranked") {
+            if (!canManageServer(message.member)) {
+              return reply(
+                "You need Manage Server permission."
+              );
+            }
+
+            await sendRankedRoles(message.guild);
+
+            return reply(
+              "The ranked roles embed has been updated!"
+            );
+          }
+
+          // ,r @user commands.
+
+          if (/^,r(?:\s|$)/i.test(raw)) {
+            const match =
+              raw.match(
+                /^,r\s+<@!?(\d{17,20})>\s+(ub|b|r|rmarket|rinv|rgive|rconv|rmm|rall|seller)(?:\s+([\s\S]*))?$/i
+              );
+
+            if (!match) {
+              return reply(
+                "**Chuppys Staff Commands**\n\n" +
+                "`,r @user seller` — Assign seller role and announce\n" +
+                "`,r @user seller test` — Preview without role changes or pings\n" +
+                "`,r @user b reason` — Blacklist\n" +
+                "`,r @user ub` — Unblacklist and grant verified Chuppy role\n" +
+
+                "`,r @user r` — Market\n" +
+                "`,r @user rmarket` — Market\n" +
+                "`,r @user rinv` — Invite Challenge\n" +
+                "`,r @user rgive` — Giveaway\n" +
+                "`,r @user rconv` — Converter\n" +
+                "`,r @user rmm` — Middleman\n" +
+                "`,r @user rall` — All categories"
+              );
+            }
+
+            const [
+              ,
+              targetId,
+              actionRaw,
+              reason = ""
+            ] = match;
+
+            const action =
+              actionRaw.toLowerCase();
+
+            if (action === "seller") {
+              const mode = reason.trim().toLowerCase();
+              if (mode && mode !== "test") return reply("Usage: `,r @user seller` or `,r @user seller test`");
+              return await handleSellerRoleCommand(message, targetId, mode === "test");
+            }
+            if (action === "ub") return await handleUnblacklistCommand(message, targetId);
+
+            if (action === "b") {
+              return await handleBlacklistCommand(
+                message,
+                targetId,
+                reason
+              );
+            }
+
+            if (!isVerificationStaff(message.member)) {
+              return reply(
+                "Only authorized staff can send vouch reminders."
+              );
+            }
+
+            const target =
+              await message.guild.members.fetch(
+                targetId
+              ).catch(() => null);
+
+            if (!target) {
+              return reply(
+                "I couldn't find that member."
+              );
+            }
+
+            const reminderType =
+              VOUCH_REMINDER_TYPES[action];
+
+            if (reminderType) {
+              await sendVouchReminder(
+                message,
+                target,
+                reminderType
+              );
+
+              return;
+            }
+          }
+
+          // Partner.
+
+          if (cmd === ",partner") {
+            if (!isTicketSupport(message.member)) {
+              return reply(
+                "Only Ticket Support can use this command."
+              );
+            }
+
+            const embed = whiteEmbed(
+              ".gg/chuppys partnership",
+
+              "Please make sure all questions from the " +
+              ".gg/chuppys ticket bot are answered!\n\n" +
+
+              "1. **How many vouches? Please show proof!**\n\n" +
+
+              "2. **How many server members?**\n\n" +
+
+              "After answering, copy and paste your server ad " +
+              "in the ticket. Staff will post it in " +
+              "<#1552387314049618041>.\n\n" +
+
+              "Go to <#1552387259276329110> to copy " +
+              "Chuppys' ad and send screenshot proof."
+            );
+
+            await upsertApplicationMessage(
+                message.channel,
+                "partner",
+
+              msg =>
+                msg.embeds.some(
+                  existing =>
+                    (existing.description || "").includes(
+                      ".gg/chuppys partnership"
+                    ) ||
+                    existing.title ===
+                      ".gg/chuppys partnership"
+                ),
+
+              {
+                content: "",
+                embeds: [embed],
+                components: [],
+                allowedMentions: NONE
+              }
+            );
+
+            return;
+          }
+
+          // Mod.
+
+          if (cmd === ",mod") {
+            if (!isTicketSupport(message.member)) {
+              return reply(
+                "Only Ticket Support can use this command."
+              );
+            }
+
+            await upsertApplicationMessage(
+                message.channel,
+                "mod",
+
+              msg =>
+                msg.embeds.some(
+                  embed =>
+                    embed.title ===
+                    ".gg/chuppys moderator responsibilities"
+                ),
+
+              {
+                content: "",
+                embeds: [
+                  makeModEmbed()
+                ],
+                components: [],
+                allowedMentions: NONE
+              }
+            );
+
+            return;
+          }
+
+          // Seller.
+
+          if (cmd === ",seller") {
+            if (!lock(
+              locks.seller,
+              message.channel.id
+            )) {
+              return;
+            }
+
+            try {
+              const embed =
+                new EmbedBuilder()
+                  .setColor(WHITE)
+                  .setDescription(
+                    "**Interested in selling at .gg/chuppys**\n\n" +
+
+                    "**Permanent fees**\n\n" +
+
+                    "$10 - permanent fee with no personal commands\n\n" +
+
+                    "$15 - permanent fee with personal commands\n\n" +
+
+                    "Personal commands are commands we can create " +
+                    "for you or insert your code for.\n\n" +
+
+                    "Your limit is based primarily on your " +
+                    "personal vouches. Server vouches from " +
+                    "other sellers do not increase your limit.\n\n" +
+
+                    "After your limit is determined, every " +
+                    "2 vouches gained in .gg/chuppys increases " +
+                    "your limit by $5.\n\n" +
+
+                    `If you agree, please ping <@&${TICKET_SUPPORT_ROLE_ID}> ` +
+                    "to assist you further. Thank you!"
+                  )
+                  .setFooter({
+                    text: BRAND
+                  });
+
+              await upsertApplicationMessage(
+                message.channel,
+                "seller",
+
+                msg =>
+                  msg.embeds.some(
+                    existing =>
+                      (existing.description || "").includes(
+                        "Interested in selling at .gg/chuppys"
+                      )
+                  ),
+
+                {
+                  content: "",
+                  embeds: [embed],
+                  components: [],
+                  allowedMentions: NONE
+                }
+              );
+
+            } finally {
+              locks.seller.delete(
+                message.channel.id
+              );
+            }
+
+            return;
+          }
+
+          // Robux cashout.
+
+          if (cmd === "!robuxcashout") {
+            if (!canManageServer(message.member)) {
+              return reply(
+                "You need Manage Server permission."
+              );
+            }
+
+            await sendRobuxCashoutEmbed(
+              await client.channels.fetch(
+                ROBUX_CASHOUT_CHANNEL_ID
+              )
+            );
+
+            return reply(
+              "Robux Cash Out message updated successfully!"
+            );
+          }
+
+          // Admin service commands.
+
+          const adminCommands = [
+            "!nitro",
+            ",nitro",
+            "!decor",
+            ",decor",
+            "!boosties",
+            ",boosties",
+            ",digital",
+            "!sellers",
+            ",sellers",
+            "!staff",
+            ",staff"
+          ];
+
+          if (adminCommands.includes(cmd)) {
+            if (!canManageServer(message.member)) {
+              return reply(
+                "You need Manage Server permission."
+              );
+            }
+
+            if (
+              ["!nitro", ",nitro"].includes(cmd)
+            ) {
+              await sendNitroServices(
+                await client.channels.fetch(
+                  NITRO_CHANNEL_ID
+                )
+              );
+
+              return reply(
+                "Nitro message updated successfully."
+              );
+            }
+
+            if (
+              ["!decor", ",decor"].includes(cmd)
+            ) {
+              await sendDecorServices(
+                await client.channels.fetch(
+                  DECOR_CHANNEL_ID
+                )
+              );
+
+              return reply(
+                "Decor message updated successfully."
+              );
+            }
+
+            if (
+              ["!boosties", ",boosties"].includes(cmd)
+            ) {
+              await sendBoostiesServices(
+                await client.channels.fetch(
+                  BOOSTIES_CHANNEL_ID
+                )
+              );
+
+              return reply(
+                "Boosties message updated successfully."
+              );
+            }
+
+            if (cmd === ",digital") {
+              await sendDigitalShop(message.channel);
+              return reply("jays digital shop embed updated successfully.");
+            }
+
+            if (
+              ["!sellers", ",sellers"].includes(cmd)
+            ) {
+              const key = message.guild.id;
+              if (key !== GUILD_ID) return;
+              if (sellerRosterLocks.has(key)) return reply("A seller update is already processing.");
+              sellerRosterLocks.add(key);
+              try {
+                await sendEmbedToChannel(message.guild, SELLERS_CHANNEL_ID, makeSellersEmbed(loadSellerRows(key)), "Sellers");
+                return reply("The sellers message was updated!");
+              } finally { sellerRosterLocks.delete(key); }
+            }
+
+            if (
+              ["!staff", ",staff"].includes(cmd)
+            ) {
+              await sendEmbedToChannel(
+                message.guild,
+                STAFF_CHANNEL_ID,
+                makeStaffEmbed(),
+                "Staff"
+              );
+
+              return reply(
+                "The staff message was updated!"
+              );
+            }
+          }
+
+          // Test welcome.
+
+          if (cmd === "!testwelcome") {
+            const channel =
+              await client.channels.fetch(
+                WELCOME_CHANNEL_ID
+              );
+
+            const embed = makeMemberWelcomeEmbed(message.author.id, message.guild.name);
+
+            await channel.send(welcomeFooterPayload({
+              content: `<@${message.author.id}>`,
+              embeds: [embed],
+
+              allowedMentions: {
+                parse: [],
+                users: [
+                  message.author.id
+                ]
+              }
+            }));
+
+            return;
+          }
+
+          // Test goodbye.
+
+          if (cmd === "!testgoodbye") {
+            const channel =
+              await client.channels.fetch(
+                GOODBYE_CHANNEL_ID
+              );
+
+            const embed = whiteEmbed(
+              `Goodbye`,
+
+              `**${message.author.username}** has left ` +
+              `**${message.guild.name}**.\n\n` +
+
+              "We hope to see you again!"
+            )
+              .setThumbnail(
+                CHUPPY_THUMBNAILS.leave
+              )
+              .setFooter({
+                text: message.guild.name
+              });
+
+            await channel.send(announcementFooterPayload({
+              embeds: [embed],
+              allowedMentions: NONE
+            }));
+
+            return;
+          }
+
+        } catch (error) {
+          console.error(
+            "[MESSAGE COMMAND] Error:",
+            error
+          );
+
+          await reply(
+            `Something went wrong: ${safeText(error.message)}`
+          ).catch(() => {});
+        }
+      }
+    );
+
+    // ============================================================
+    // INVITE BOT REACTIONS
+    // ============================================================
+
+    client.on(
+      Events.MessageCreate,
+
+      async message => {
+        if (!message.guild) {
+          return;
+        }
+
+        if (
+          message.channel.id !== INVITE_CHANNEL_ID ||
+          message.author.id !== INVITE_BOT_ID
+        ) {
+          return;
+        }
+
+        try {
+          await message.react(
+            INVITE_REACTION_EMOJI
+          );
+
+        } catch (error) {
+          console.error(
+            "[INVITE REACTION]",
+            error
+          );
+        }
+      }
+    );
+
+    // ============================================================
+    // VOUCH REACTIONS / ROUTING / COUNTERS
+    // ============================================================
+
+    client.on(
+      Events.MessageCreate,
+
+      async message => {
+        if (
+          !message.guild ||
+          !VOUCH_SOURCE_CHANNEL_IDS.includes(
+            message.channel.id
           )
-          .setFooter({
-            text: message.guild.name
-          });
+        ) {
+          return;
+        }
 
-        await channel.send(announcementFooterPayload({
-          embeds: [embed],
-          allowedMentions: NONE
-        }));
+        try {
+          if (looksLikeVouch(message)) {
+            await reactToVouch(message);
+          }
 
-        return;
+          if (AUTO_ROUTE_VOUCHES) {
+            await routeVouch(message);
+          }
+
+        } catch (error) {
+          console.error(
+            "[VOUCH MESSAGE] Error:",
+            error
+          );
+        }
+
+        scheduleVouchCounterUpdate();
       }
+    );
 
-    } catch (error) {
-      console.error(
-        "[MESSAGE COMMAND] Error:",
-        error
-      );
+    // ============================================================
+    // VOUCH MESSAGE DELETE
+    // ============================================================
 
-      await reply(
-        `Something went wrong: ${safeText(error.message)}`
-      ).catch(() => {});
-    }
-  }
-);
+    client.on(
+      Events.MessageDelete,
 
-// ============================================================
-// INVITE BOT REACTIONS
-// ============================================================
-
-client.on(
-  Events.MessageCreate,
-
-  async message => {
-    if (!message.guild) {
-      return;
-    }
-
-    if (
-      message.channel.id !== INVITE_CHANNEL_ID ||
-      message.author.id !== INVITE_BOT_ID
-    ) {
-      return;
-    }
-
-    try {
-      await message.react(
-        INVITE_REACTION_EMOJI
-      );
-
-    } catch (error) {
-      console.error(
-        "[INVITE REACTION]",
-        error
-      );
-    }
-  }
-);
-
-// ============================================================
-// VOUCH REACTIONS / ROUTING / COUNTERS
-// ============================================================
-
-client.on(
-  Events.MessageCreate,
-
-  async message => {
-    if (
-      !message.guild ||
-      !VOUCH_SOURCE_CHANNEL_IDS.includes(
-        message.channel.id
-      )
-    ) {
-      return;
-    }
-
-    try {
-      if (looksLikeVouch(message)) {
-        await reactToVouch(message);
-      }
-
-      if (AUTO_ROUTE_VOUCHES) {
-        await routeVouch(message);
-      }
-
-    } catch (error) {
-      console.error(
-        "[VOUCH MESSAGE] Error:",
-        error
-      );
-    }
-
-    scheduleVouchCounterUpdate();
-  }
-);
-
-// ============================================================
-// VOUCH MESSAGE DELETE
-// ============================================================
-
-client.on(
-  Events.MessageDelete,
-
-  message => {
-    if (
-      message.channel &&
-      VOUCH_SOURCE_CHANNEL_IDS.includes(
-        message.channel.id
-      )
-    ) {
-      scheduleVouchCounterUpdate();
-    }
-  }
-);
-
-// ============================================================
-// VOUCH BULK DELETE
-// ============================================================
-
-client.on(
-  Events.MessageBulkDelete,
-
-  messages => {
-    if (
-      messages.some(
-        message =>
+      message => {
+        if (
           message.channel &&
           VOUCH_SOURCE_CHANNEL_IDS.includes(
             message.channel.id
           )
-      )
-    ) {
-      scheduleVouchCounterUpdate();
-    }
-  }
-);
-
-// ============================================================
-// VOUCH MESSAGE UPDATE
-// ============================================================
-
-client.on(
-  Events.MessageUpdate,
-
-  (oldMessage, newMessage) => {
-    const channelId =
-      newMessage.channelId ||
-      oldMessage.channelId;
-
-    if (
-      VOUCH_SOURCE_CHANNEL_IDS.includes(
-        channelId
-      )
-    ) {
-      scheduleVouchCounterUpdate();
-    }
-  }
-);
-
-// ============================================================
-// AUTOMATIC BOOST THANK-YOU ANNOUNCEMENTS
-// ============================================================
-// Uses Discord's native boost system messages, including extra boosts.
-// Enable server boost notifications in Server Settings > Overview.
-
-const processedBoostMessages = new Set();
-const recentBoostSignals = new Map();
-const BOOST_SIGNAL_WINDOW = 30000;
-
-// Correlate the native message with the member-update fallback without
-// suppressing multiple separate native boost messages from the same user.
-async function announceBoostSignal(guild, userId, source) {
-  const key = `${guild.id}:${userId}`;
-  const previous = recentBoostSignals.get(key);
-  if (previous && previous.source !== source && Date.now() - previous.at < BOOST_SIGNAL_WINDOW) {
-    recentBoostSignals.delete(key);
-    return;
-  }
-  const signal = { source, at: Date.now() };
-  recentBoostSignals.set(key, signal);
-  const timer = setTimeout(() => {
-    if (recentBoostSignals.get(key) === signal) recentBoostSignals.delete(key);
-  }, BOOST_SIGNAL_WINDOW);
-  timer.unref?.();
-  try { await sendBoostThankYou(guild, userId); }
-  catch (error) {
-    if (recentBoostSignals.get(key) === signal) recentBoostSignals.delete(key);
-    throw error;
-  }
-}
-
-async function sendBoostThankYou(guild, userId) {
-  const channel = await guild.channels.fetch(BOOST_ANNOUNCEMENT_CHANNEL_ID);
-  if (!channel?.send) throw new Error("Boost announcement channel unavailable.");
-
-  const embed = whiteEmbed(
-    "Thank you for boosting .gg/chuppys!",
-    `Thank you <@${userId}> for supporting our server!\n\n` +
-    `Visit <#${BOOSTER_PERKS_CHANNEL_ID}> to see what perks you have gained!`
-  );
-
-  return channel.send(announcementFooterPayload({
-    content: `<@${userId}>`,
-    embeds: [embed],
-    allowedMentions: { parse: [], users: [userId] }
-  }));
-}
-
-client.on(Events.MessageCreate, async message => {
-  if (!message.guild || message.guild.id !== GUILD_ID) return;
-
-  // Stable API values work with old and new discord.js enum names.
-  if (![8, 9, 10, 11].includes(message.type)) return;
-
-  if (!rememberEvent(processedBoostMessages, message.id)) return;
-
-  try {
-    await announceBoostSignal(message.guild, message.author.id, "native");
-    console.log(`[BOOST] Thank-you sent for ${message.author.id}`);
-  } catch (error) {
-    console.error("[BOOST] Announcement failed:", error);
-  }
-});
-
-// First boost fallback when Discord system boost messages are disabled.
-client.on(Events.GuildMemberUpdate, async (oldMember, newMember) => {
-  if (newMember.guild.id !== GUILD_ID || oldMember.premiumSinceTimestamp || !newMember.premiumSinceTimestamp) return;
-  try { await announceBoostSignal(newMember.guild, newMember.id, "member"); }
-  catch (error) { console.error("[BOOST FALLBACK]", error); }
-});
-
-// ============================================================
-// AUTOMATIC MEMBER WELCOME
-// ============================================================
-
-client.on(
-  Events.GuildMemberAdd,
-
-  async member => {
-    try {
-      // Assign the unverified role immediately, not the welcome ping role.
-      if (!GUILD_ID || member.guild.id === GUILD_ID) {
-        try {
-          const role = await findNonChuppyRole(member.guild);
-          await member.roles.add(role.id, "Automatic Non Chuppy role on join");
-        } catch (error) {
-          console.error("[WELCOME] Non Chuppy role:", error);
+        ) {
+          scheduleVouchCounterUpdate();
         }
       }
+    );
 
-      const channel =
-        await member.guild.channels.fetch(
-          WELCOME_CHANNEL_ID
-        );
+    // ============================================================
+    // VOUCH BULK DELETE
+    // ============================================================
 
-      if (!channel?.send) {
-        return;
-      }
+    client.on(
+      Events.MessageBulkDelete,
 
-      const embed = makeMemberWelcomeEmbed(member.id, member.guild.name);
-
-      await channel.send(welcomeFooterPayload({
-        content: `${member}`,
-        embeds: [embed],
-
-        allowedMentions: {
-          parse: [],
-          users: [member.id]
+      messages => {
+        if (
+          messages.some(
+            message =>
+              message.channel &&
+              VOUCH_SOURCE_CHANNEL_IDS.includes(
+                message.channel.id
+              )
+          )
+        ) {
+          scheduleVouchCounterUpdate();
         }
-      }));
+      }
+    );
 
-    } catch (error) {
-      console.error(
-        "[WELCOME] Error:",
-        error
-      );
-    }
-  }
-);
+    // ============================================================
+    // VOUCH MESSAGE UPDATE
+    // ============================================================
 
-// ============================================================
-// GOODBYE
-// ============================================================
+    client.on(
+      Events.MessageUpdate,
 
-client.on(
-  Events.GuildMemberRemove,
+      (oldMessage, newMessage) => {
+        const channelId =
+          newMessage.channelId ||
+          oldMessage.channelId;
 
-  async member => {
-    try {
-      const channel =
-        await member.guild.channels.fetch(
-          GOODBYE_CHANNEL_ID
-        );
+        if (
+          VOUCH_SOURCE_CHANNEL_IDS.includes(
+            channelId
+          )
+        ) {
+          scheduleVouchCounterUpdate();
+        }
+      }
+    );
 
-      if (!channel?.send) {
+    // ============================================================
+    // AUTOMATIC BOOST THANK-YOU ANNOUNCEMENTS
+    // ============================================================
+    // Uses Discord's native boost system messages, including extra boosts.
+    // Enable server boost notifications in Server Settings > Overview.
+
+    const processedBoostMessages = new Set();
+    const recentBoostSignals = new Map();
+    const BOOST_SIGNAL_WINDOW = 30000;
+
+    // Correlate the native message with the member-update fallback without
+    // suppressing multiple separate native boost messages from the same user.
+    async function announceBoostSignal(guild, userId, source) {
+      const key = `${guild.id}:${userId}`;
+      const previous = recentBoostSignals.get(key);
+      if (previous && previous.source !== source && Date.now() - previous.at < BOOST_SIGNAL_WINDOW) {
+        recentBoostSignals.delete(key);
         return;
       }
+      const signal = { source, at: Date.now() };
+      recentBoostSignals.set(key, signal);
+      const timer = setTimeout(() => {
+        if (recentBoostSignals.get(key) === signal) recentBoostSignals.delete(key);
+      }, BOOST_SIGNAL_WINDOW);
+      timer.unref?.();
+      try { await sendBoostThankYou(guild, userId); }
+      catch (error) {
+        if (recentBoostSignals.get(key) === signal) recentBoostSignals.delete(key);
+        throw error;
+      }
+    }
+
+    async function sendBoostThankYou(guild, userId) {
+      const channel = await guild.channels.fetch(BOOST_ANNOUNCEMENT_CHANNEL_ID);
+      if (!channel?.send) throw new Error("Boost announcement channel unavailable.");
 
       const embed = whiteEmbed(
-        `Goodbye`,
+        "Thank you for boosting .gg/chuppys!",
+        `Thank you <@${userId}> for supporting our server!\n\n` +
+        `Visit <#${BOOSTER_PERKS_CHANNEL_ID}> to see what perks you have gained!`
+      );
 
-        `**${member.user.username}** has left ` +
-        `**${member.guild.name}**.\n\n` +
-
-        "We hope to see you again!"
-      )
-        .setThumbnail(
-          CHUPPY_THUMBNAILS.leave
-        )
-        .setFooter({
-          text: member.guild.name
-        });
-
-      await channel.send(announcementFooterPayload({
+      return channel.send(announcementFooterPayload({
+        content: `<@${userId}>`,
         embeds: [embed],
-        allowedMentions: NONE
+        allowedMentions: { parse: [], users: [userId] }
       }));
+    }
 
-    } catch (error) {
+    client.on(Events.MessageCreate, async message => {
+      if (!message.guild || message.guild.id !== GUILD_ID) return;
+
+      // Stable API values work with old and new discord.js enum names.
+      if (![8, 9, 10, 11].includes(message.type)) return;
+
+      if (!rememberEvent(processedBoostMessages, message.id)) return;
+
+      try {
+        await announceBoostSignal(message.guild, message.author.id, "native");
+        console.log(`[BOOST] Thank-you sent for ${message.author.id}`);
+      } catch (error) {
+        console.error("[BOOST] Announcement failed:", error);
+      }
+    });
+
+    // First boost fallback when Discord system boost messages are disabled.
+    client.on(Events.GuildMemberUpdate, async (oldMember, newMember) => {
+      if (newMember.guild.id !== GUILD_ID || oldMember.premiumSinceTimestamp || !newMember.premiumSinceTimestamp) return;
+      try { await announceBoostSignal(newMember.guild, newMember.id, "member"); }
+      catch (error) { console.error("[BOOST FALLBACK]", error); }
+    });
+
+    // ============================================================
+    // AUTOMATIC MEMBER WELCOME
+    // ============================================================
+
+    client.on(
+      Events.GuildMemberAdd,
+
+      async member => {
+        try {
+          // Assign the unverified role immediately, not the welcome ping role.
+          if (!GUILD_ID || member.guild.id === GUILD_ID) {
+            try {
+              const role = await findNonChuppyRole(member.guild);
+              await member.roles.add(role.id, "Automatic Non Chuppy role on join");
+            } catch (error) {
+              console.error("[WELCOME] Non Chuppy role:", error);
+            }
+          }
+
+          const channel =
+            await member.guild.channels.fetch(
+              WELCOME_CHANNEL_ID
+            );
+
+          if (!channel?.send) {
+            return;
+          }
+
+          const embed = makeMemberWelcomeEmbed(member.id, member.guild.name);
+
+          await channel.send(welcomeFooterPayload({
+            content: `${member}`,
+            embeds: [embed],
+
+            allowedMentions: {
+              parse: [],
+              users: [member.id]
+            }
+          }));
+
+        } catch (error) {
+          console.error(
+            "[WELCOME] Error:",
+            error
+          );
+        }
+      }
+    );
+
+    // ============================================================
+    // GOODBYE
+    // ============================================================
+
+    client.on(
+      Events.GuildMemberRemove,
+
+      async member => {
+        try {
+          const channel =
+            await member.guild.channels.fetch(
+              GOODBYE_CHANNEL_ID
+            );
+
+          if (!channel?.send) {
+            return;
+          }
+
+          const embed = whiteEmbed(
+            `Goodbye`,
+
+            `**${member.user.username}** has left ` +
+            `**${member.guild.name}**.\n\n` +
+
+            "We hope to see you again!"
+          )
+            .setThumbnail(
+              CHUPPY_THUMBNAILS.leave
+            )
+            .setFooter({
+              text: member.guild.name
+            });
+
+          await channel.send(announcementFooterPayload({
+            embeds: [embed],
+            allowedMentions: NONE
+          }));
+
+        } catch (error) {
+          console.error(
+            "[GOODBYE] Error:",
+            error
+          );
+        }
+      }
+    );
+
+    // ============================================================
+    // ERROR HANDLING
+    // ============================================================
+
+    client.on("error", error => {
       console.error(
-        "[GOODBYE] Error:",
+        "[DISCORD CLIENT]",
         error
       );
+    });
+
+    process.on("unhandledRejection", error => {
+      console.error(
+        "[PROCESS] Unhandled rejection:",
+        error
+      );
+    });
+
+    // ============================================================
+    // GRACEFUL SHUTDOWN
+    // ============================================================
+
+    let shuttingDown = false;
+
+    async function shutdown(signal) {
+      if (shuttingDown) {
+        return;
+      }
+
+      shuttingDown = true;
+
+      console.log(
+        `[SHUTDOWN] Received ${signal}`
+      );
+
+      clearTimeout(vouchCounterTimer);
+
+      try {
+        await client.destroy();
+
+      } catch (error) {
+        console.error(
+          "[SHUTDOWN]",
+          error
+        );
+
+      } finally {
+        process.exit(0);
+      }
     }
-  }
-);
 
-// ============================================================
-// ERROR HANDLING
-// ============================================================
-
-client.on("error", error => {
-  console.error(
-    "[DISCORD CLIENT]",
-    error
-  );
-});
-
-process.on("unhandledRejection", error => {
-  console.error(
-    "[PROCESS] Unhandled rejection:",
-    error
-  );
-});
-
-// ============================================================
-// GRACEFUL SHUTDOWN
-// ============================================================
-
-let shuttingDown = false;
-
-async function shutdown(signal) {
-  if (shuttingDown) {
-    return;
-  }
-
-  shuttingDown = true;
-
-  console.log(
-    `[SHUTDOWN] Received ${signal}`
-  );
-
-  clearTimeout(vouchCounterTimer);
-
-  try {
-    await client.destroy();
-
-  } catch (error) {
-    console.error(
-      "[SHUTDOWN]",
-      error
+    process.once(
+      "SIGTERM",
+      () => void shutdown("SIGTERM")
     );
 
-  } finally {
-    process.exit(0);
-  }
-}
-
-process.once(
-  "SIGTERM",
-  () => void shutdown("SIGTERM")
-);
-
-process.once(
-  "SIGINT",
-  () => void shutdown("SIGINT")
-);
-
-// ============================================================
-// LOGIN
-// ============================================================
-
-if (!TOKEN) {
-  console.error(
-    "[LOGIN] DISCORD_BOT_TOKEN is missing."
-  );
-
-} else if (!GUILD_ID) {
-  console.error(
-    "[LOGIN] DISCORD_GUILD_ID is missing."
-  );
-
-} else {
-  client.login(TOKEN).catch(error => {
-    console.error(
-      "[LOGIN] Discord login failed:",
-      error
+    process.once(
+      "SIGINT",
+      () => void shutdown("SIGINT")
     );
-  });
-}
 
-// ============================================================
-// END OF CHUPPYS MAIN BOT INDEX.JS
-// ============================================================
+    // ============================================================
+    // LOGIN
+    // ============================================================
+
+    if (!TOKEN) {
+      console.error(
+        "[LOGIN] DISCORD_BOT_TOKEN is missing."
+      );
+
+    } else if (!GUILD_ID) {
+      console.error(
+        "[LOGIN] DISCORD_GUILD_ID is missing."
+      );
+
+    } else {
+      client.login(TOKEN).catch(error => {
+        console.error(
+          "[LOGIN] Discord login failed:",
+          error
+        );
+      });
+    }
+
+    // ============================================================
+    // END OF CHUPPYS MAIN BOT INDEX.JS
+    // ============================================================
