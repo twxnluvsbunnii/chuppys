@@ -706,7 +706,9 @@ const PAYMENT_METHODS_TEXT =
   "> Apple Pay\n" +
   "> Venmo\n" +
   "> Cash App\n" +
-  "> Chime";
+  "> Chime\n" +
+  "> PayPal\n" +
+  "> Zelle";
 
 const EXTRA_PAYMENT_METHODS = [5, 6].map(n => ({
   name: process.env[`PAYMENT_METHOD_${n}_NAME`] || "",
@@ -5636,7 +5638,7 @@ function makeHelpEmbeds(registered = []) {
       const detail = descriptions[command] || registeredDescriptions[command] ||
         (ROLE_COMMANDS[command] ? `Post ${ROLE_COMMANDS[command]} role panel` :
           BOOSTER_PERKS_COMMANDS.includes(command) ? "Post booster perks" :
-          /^[,!](nitro|decor|boosties|sellers|staff)$/.test(command) ? `Post ${command.slice(1)} information` : "Run this command");
+          /^[,!](nitro|decor|boosties|digital|sellers|staff)$/.test(command) ? `Post ${command.slice(1)} information` : "Run this command");
       const line = `\`\`\`\n${command}\n\`\`\`\n-# ${detail}\n`;
       if (section.length + line.length + 1 > 3500) {
         sections.push(section);
@@ -5883,17 +5885,19 @@ async function updateServiceMessage(
         const description =
           existing.description || "";
 
-        if (serviceName === "Decor") {
-          return description.includes("# DECOR");
+        if (serviceName.toLowerCase() === "decor") {
+          return description.toLowerCase().includes("# decor") || description.toLowerCase().includes("jays digital shop • decors");
         }
 
-        if (serviceName === "Nitro") {
-          return description.includes("# NITRO");
+        if (serviceName.toLowerCase() === "nitro") {
+          return description.toLowerCase().includes("nitro");
         }
-
+        if (serviceName === "Digital") {
+          return description.toLowerCase().includes("jays digital shop");
+        }
         return (
-          description.includes("# 1 month") ||
-          description.includes("# 3 months")
+          description.toLowerCase().includes("1 month boost") ||
+          description.toLowerCase().includes("3 month boost")
         );
       }),
 
@@ -5913,51 +5917,28 @@ async function updateServiceMessage(
 // ============================================================
 
 async function sendDecorServices(channel) {
-  const embed =
-    new EmbedBuilder()
-      .setColor(WHITE)
-      .setDescription(
-        `# jay's decor's ${SERVICE_EMOJI}\n\n` +
-
-        "*original price • our price*\n\n" +
-
-        "$4.99 • **$1.90**\n" +
-        "$5.99 • **$2.50**\n" +
-        "$6.99 • **$3.00**\n" +
-        "$8.99 • **$4.00**\n" +
-        "$9.99 • **$5.00**\n" +
-        "$10.99 • **$6.00**\n" +
-        "$11.99 • **$6.25**\n" +
-        "$12.99 • **$6.50**\n" +
-        "$15.99 • **$8.00**\n" +
-        "$17.99 • **$9.00**\n" +
-        "$21.99 • **$11.00**\n" +
-        "$22.99 • **$11.50**\n\n" +
-
-        `# BUNDLES ${SERVICE_EMOJI}\n\n` +
-
-        "*original price • our price*\n\n" +
-
-        "$8.99 • **$6.50**\n" +
-        "$10.99 • **$7.50**\n" +
-        "$12.99 • **$8.50**\n" +
-        "$14.99 • **$9.50**\n" +
-        "$17.99 • **$13.50**\n" +
-        "$21.99 • **$15.00**\n" +
-        "$22.99 • **$16.00**\n\n" +
-
-        "All legally purchased and sent the same day!\n\n" +
-
-        `${PAYMENT_METHODS_TEXT}\n\n` +
-
-        "**.gg/chuppys**"
-      );
-
-  return updateServiceMessage(
-    channel,
-    embed,
-    "DECOR"
-  );
+  const embed = new EmbedBuilder()
+    .setColor(WHITE)
+    .setDescription(
+      `# jays digital shop • decors ${SERVICE_EMOJI}\n\n` +
+      "*original price • our price*\n\n" +
+      "$4.99 • **$1.90**\n" +
+      "$5.99 • **$2.50**\n" +
+      "$6.99 • **$3.00**\n" +
+      "$8.99 • **$4.00**\n" +
+      "$9.99 • **$5.00**\n" +
+      "$10.99 • **$6.00**\n" +
+      "$11.99 • **$6.25**\n" +
+      "$12.99 • **$6.50**\n" +
+      "$15.99 • **$8.00**\n" +
+      "$17.99 • **$9.00**\n" +
+      "$21.99 • **$11.00**\n" +
+      "$22.99 • **$11.50**\n\n" +
+      "All legally purchased and sent the same day!\n\n" +
+      `${PAYMENT_METHODS_TEXT}\n\n` +
+      "**jays digital shop**"
+    );
+  return updateServiceMessage(channel, embed, "DECOR");
 }
 
 // ============================================================
@@ -5969,7 +5950,7 @@ async function sendNitroServices(channel) {
     new EmbedBuilder()
       .setColor(WHITE)
       .setDescription(
-        `# Jay's Nitro ${SERVICE_EMOJI}\n\n` +
+        `# jays digital shop • nitro ${SERVICE_EMOJI}\n\n` +
 
         "**1 Month + No War — $6.00**\n\n" +
 
@@ -5977,7 +5958,7 @@ async function sendNitroServices(channel) {
 
         `${PAYMENT_METHODS_TEXT}\n\n` +
 
-        "**.gg/chuppys**"
+        "**jays digital shop**"
       );
 
   return updateServiceMessage(
@@ -6031,17 +6012,17 @@ async function sendBoostiesServices(channel) {
     new EmbedBuilder()
       .setColor(WHITE)
       .setDescription(
-        `# jay's 1 month boost ${BOOST_EMOJI}\n\n` +
+        `# jays digital shop • 1 month boost ${BOOST_EMOJI}\n\n` +
 
         `${lines(one)}\n\n` +
 
-        `# jay's 3 month boost ${BOOST_EMOJI}\n\n` +
+        `# jays digital shop • 3 month boost ${BOOST_EMOJI}\n\n` +
 
         `${lines(three)}\n\n` +
 
         `${PAYMENT_METHODS_TEXT}\n\n` +
 
-        "**.gg/chuppys**"
+        "**jays digital shop**"
       );
 
   return updateServiceMessage(
@@ -6049,6 +6030,85 @@ async function sendBoostiesServices(channel) {
     embed,
     "Boosties"
   );
+}
+
+// ============================================================
+// JAYS DIGITAL SHOP
+// ============================================================
+
+async function sendDigitalShop(channel) {
+  const sections = [
+    ["max lifetime", ["max lifetime — $0.58", "max full access lifetime — $3.78"]],
+    ["crunchyroll lifetime", ["mega fan member, full access — $7.40", "mega fan private slot — $1.64"]],
+    ["dazn lifetime", ["random — $1.07", "fútbol es — $1.40", "motor es — $1.81", "total es — $5.12", "premium es — $3.70"]],
+    ["disney + lifetime", ["only disney + — $0.15", "disney + & hulu — $0.25", "disney + & hulu & espn + — $1.07", "disney + premium — $7.66"]],
+    ["youtube premium", ["youtube premium full access lifetime — $4.69", "youtube family owner — $7.40"]],
+    ["capcut lifetime", ["capcut lifetime — $1.57", "capcut full access lifetime — $4.60"]],
+    ["gemini plus link", ["gemini plus — 12 months — $11.49"]],
+    ["spotify premium", ["spotify autopay, full access — $4.11", "spotify key, lifetime warranty — $9.85"]],
+    ["additional services", ["apple tv — $4.11", "ufc lifetime — $1.40", "movistar+ es lifetime — $2.47", "uber eats discounts — $5.75", "steam lifetime — $0.09", "expressvpn lifetime — $0.15", "amc+ lifetime — $0.15", "atresplayer lifetime — $0.15", "fivem ready account full access — $0.42", "cyberghost vpn lifetime — $1.07", "canva pro — 3 years — $4.92", "lovable lite full access — 12 months — $13.14"]]
+  ];
+  const description = sections.map(([heading, items]) =>
+    `**${heading}**\n${items.map(item => `• ${item}`).join("\n")}`
+  ).join("\n\n");
+  const embed = new EmbedBuilder()
+    .setColor(WHITE)
+    .setTitle("jays digital shop")
+    .setDescription(`${description}\n\n${PAYMENT_METHODS_TEXT}`)
+    .setFooter({ text: "jays digital shop • open a ticket for services" });
+  const row = new ActionRowBuilder().addComponents(
+    new ButtonBuilder()
+      .setCustomId("jays_digital_service_ticket")
+      .setLabel("buy / service ticket")
+      .setStyle(ButtonStyle.Secondary)
+  );
+  return upsertBotMessage(channel, message =>
+    message.embeds.some(existing => (existing.title || "").toLowerCase() === "jays digital shop"),
+    { content: "", embeds: [embed], components: [row], allowedMentions: NONE },
+    10
+  );
+}
+
+async function openDigitalServiceTicket(interaction) {
+  const guild = interaction.guild;
+  if (!guild || !interaction.member) {
+    return interaction.reply({ content: "Please open this from inside the server.", flags: EPHEMERAL });
+  }
+  await interaction.deferReply({ flags: EPHEMERAL });
+  const categoryName = "chuppy services";
+  await guild.channels.fetch();
+  let category = guild.channels.cache.find(channel =>
+    channel.type === ChannelType.GuildCategory && channel.name.toLowerCase() === categoryName
+  );
+  if (!category) {
+    category = await guild.channels.create({ name: categoryName, type: ChannelType.GuildCategory });
+  }
+  const existing = guild.channels.cache.find(channel =>
+    channel.type === ChannelType.GuildText && channel.parentId === category.id &&
+    channel.topic === `jays digital shop service ticket | ${interaction.user.id}`
+  );
+  if (existing) {
+    return interaction.editReply({ content: `You already have an open service ticket: <#${existing.id}>` });
+  }
+  const safeName = interaction.user.username.toLowerCase().replace(/[^a-z0-9-]/g, "-").replace(/-+/g, "-").slice(0, 18) || "customer";
+  const channel = await guild.channels.create({
+    name: `service-${safeName}`.slice(0, 90),
+    type: ChannelType.GuildText,
+    parent: category.id,
+    topic: `jays digital shop service ticket | ${interaction.user.id}`,
+    permissionOverwrites: [
+      { id: guild.roles.everyone.id, deny: [PermissionFlagsBits.ViewChannel] },
+      { id: interaction.user.id, allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.ReadMessageHistory, PermissionFlagsBits.AttachFiles] },
+      { id: client.user.id, allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.ReadMessageHistory, PermissionFlagsBits.ManageChannels] },
+      ...[...new Set([...VERIFICATION_STAFF_ROLE_IDS, SELLER_ROLE_ID])].filter(Boolean).map(id => ({ id, allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.ReadMessageHistory] }))
+    ]
+  });
+  const ticketEmbed = new EmbedBuilder()
+    .setColor(WHITE)
+    .setTitle("jays digital shop • service ticket")
+    .setDescription(`Welcome <@${interaction.user.id}>!\n\nTell Jay which service you want to purchase and include any required details. Staff will assist you here.\n\n**Accepted payment methods**\nApple Pay • Venmo • Cash App • Chime • PayPal • Zelle`);
+  await channel.send({ content: `<@${interaction.user.id}>`, embeds: [ticketEmbed], allowedMentions: { parse: [], users: [interaction.user.id] } });
+  return interaction.editReply({ content: `Your service ticket is ready: <#${channel.id}>` });
 }
 
 // ============================================================
@@ -6922,6 +6982,18 @@ client.on(
   Events.InteractionCreate,
 
   async interaction => {
+
+    // Jay's Digital Shop service-ticket button.
+    if (interaction.isButton() && interaction.customId === "jays_digital_service_ticket") {
+      try {
+        return await openDigitalServiceTicket(interaction);
+      } catch (error) {
+        console.error("[DIGITAL SERVICE TICKET]", error);
+        const payload = { content: "I couldn't create your service ticket. Please contact staff.", flags: EPHEMERAL };
+        if (interaction.deferred || interaction.replied) return interaction.followUp(payload).catch(() => {});
+        return interaction.reply(payload).catch(() => {});
+      }
+    }
 
     // Ticket module interactions.
 
@@ -8255,6 +8327,7 @@ client.on(
         ",decor",
         "!boosties",
         ",boosties",
+        ",digital",
         "!sellers",
         ",sellers",
         "!staff",
@@ -8308,6 +8381,11 @@ client.on(
           return reply(
             "Boosties message updated successfully."
           );
+        }
+
+        if (cmd === ",digital") {
+          await sendDigitalShop(message.channel);
+          return reply("jays digital shop embed updated successfully.");
         }
 
         if (
