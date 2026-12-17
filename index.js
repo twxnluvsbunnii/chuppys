@@ -680,10 +680,10 @@ const INVITE_REACTION_EMOJI =
 
 
 const SERVICE_EMOJI =
-  "<a:aBouncyDiscord:1557138733717782599>";
+  "<:chuppykiss:1579970442259730473>";
 
 const BOOST_EMOJI =
-  "<:white_nitro_boost:1557165507600326756>";
+  "<:chuppykiss:1579970442259730473>";
 
 
 const VOUCH_TUTORIAL_IMAGES = {
