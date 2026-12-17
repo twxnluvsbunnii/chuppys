@@ -5883,17 +5883,17 @@ async function updateServiceMessage(
         const description =
           existing.description || "";
 
-        if (serviceName === "DECOR") {
+        if (serviceName === "Decor") {
           return description.includes("# DECOR");
         }
 
-        if (serviceName === "NITRO") {
+        if (serviceName === "Nitro") {
           return description.includes("# NITRO");
         }
 
         return (
-          description.includes("# 1 MONTH") ||
-          description.includes("# 3 MONTHS")
+          description.includes("# 1 month") ||
+          description.includes("# 3 months")
         );
       }),
 
@@ -5917,17 +5917,22 @@ async function sendDecorServices(channel) {
     new EmbedBuilder()
       .setColor(WHITE)
       .setDescription(
-        `# DECOR ${SERVICE_EMOJI}\n\n` +
+        `# jay's decor's ${SERVICE_EMOJI}\n\n` +
 
         "*original price • our price*\n\n" +
 
-        "$4.99-$5.99 • **$3.00**\n" +
-        "$6.99-$8.99 • **$5.00**\n" +
-        "$9.99-$11.99 • **$8.00**\n" +
-        "$12.99-$14.99 • **$9.00**\n" +
-        "$15.99-$17.99 • **$10.00**\n" +
-        "$18.99-$20.00 • **$13.00**\n" +
-        "$21.99-$23.99 • **$15.00**\n\n" +
+        "$4.99 • **$1.90**\n" +
+        "$5.99 • **$2.50**\n" +
+        "$6.99 • **$3.00**\n" +
+        "$8.99 • **$4.00**\n" +
+        "$9.99 • **$5.00**\n" +
+        "$10.99 • **$6.00**\n" +
+        "$11.99 • **$6.25**\n" +
+        "$12.99 • **$6.50**\n" +
+        "$15.99 • **$8.00**\n" +
+        "$17.99 • **$9.00**\n" +
+        "$21.99 • **$11.00**\n" +
+        "$22.99 • **$11.50**\n\n" +
 
         `# BUNDLES ${SERVICE_EMOJI}\n\n` +
 
@@ -5964,11 +5969,11 @@ async function sendNitroServices(channel) {
     new EmbedBuilder()
       .setColor(WHITE)
       .setDescription(
-        `# NITRO ${SERVICE_EMOJI}\n\n` +
+        `# Jay's Nitro ${SERVICE_EMOJI}\n\n` +
 
-        "**1 Month + No War — $7.25**\n\n" +
+        "**1 Month + No War — $6.00**\n\n" +
 
-        "**1 Month + War — $9.25**\n\n" +
+        "**1 Month + War — $8.00**\n\n" +
 
         `${PAYMENT_METHODS_TEXT}\n\n` +
 
@@ -5978,7 +5983,7 @@ async function sendNitroServices(channel) {
   return updateServiceMessage(
     channel,
     embed,
-    "NITRO"
+    "Nitro"
   );
 }
 
@@ -5988,31 +5993,31 @@ async function sendNitroServices(channel) {
 
 async function sendBoostiesServices(channel) {
   const one = [
-    [2, "$1.25"],
-    [4, "$2.50"],
-    [6, "$3.75"],
-    [8, "$4.00"],
-    [10, "$5.25"],
-    [12, "$6.50"],
-    [14, "$7.00"],
-    [16, "$8.50"],
-    [18, "$9.00"],
-    [20, "$9.50"],
-    [30, "$11.00"]
+    [2, "$0.60"],
+    [4, "$1.20"],
+    [6, "$1.80"],
+    [8, "$2.40"],
+    [10, "$3.00"],
+    [12, "$3.60"],
+    [14, "$4.20"],
+    [16, "$4.80"],
+    [18, "$5.40"],
+    [20, "$6.00"],
+    [30, "$9.00"]
   ];
 
   const three = [
-    [2, "$2.00"],
-    [4, "$4.00"],
-    [6, "$6.00"],
-    [8, "$8.00"],
-    [10, "$10.00"],
-    [12, "$12.00"],
-    [14, "$14.00"],
-    [16, "$16.00"],
-    [18, "$18.00"],
-    [20, "$20.00"],
-    [30, "$27.00"]
+    [2, "$1.00"],
+    [4, "$2.00"],
+    [6, "$3.00"],
+    [8, "$4.00"],
+    [10, "$5.00"],
+    [12, "$6.00"],
+    [14, "$7.00"],
+    [16, "$8.00"],
+    [18, "$9.00"],
+    [20, "$10.00"],
+    [30, "$15.00"]
   ];
 
   const lines =
@@ -6026,11 +6031,11 @@ async function sendBoostiesServices(channel) {
     new EmbedBuilder()
       .setColor(WHITE)
       .setDescription(
-        `# 1 MONTH ${BOOST_EMOJI}\n\n` +
+        `# jay's 1 month boost ${BOOST_EMOJI}\n\n` +
 
         `${lines(one)}\n\n` +
 
-        `# 3 MONTHS ${BOOST_EMOJI}\n\n` +
+        `# jay's 3 month boost ${BOOST_EMOJI}\n\n` +
 
         `${lines(three)}\n\n` +
 
@@ -6042,7 +6047,7 @@ async function sendBoostiesServices(channel) {
   return updateServiceMessage(
     channel,
     embed,
-    "BOOSTIES"
+    "Boosties"
   );
 }
 
@@ -6058,7 +6063,8 @@ const DEFAULT_SELLER_ROWS = [
     ["1473335012769267807", "seller", "$350"],
     ["607007033891225601", "seller", "$350"],
     ["1484688432470036628", "seller", "$200"],
-    ["1457452077918847199", "seller", "$75"]
+    ["1457452077918847199", "seller", "$75"],
+    ["979242820093227089", "seller", "$20"]
 ];
 
 const SELLER_COMMAND = new SlashCommandBuilder()
