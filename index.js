@@ -3677,17 +3677,11 @@
     }
 
     function vouchDestination(type, message) {
-      if (type === "middleman") return MIDDLEMAN_VOUCH_CHANNEL_ID;
-      if (type === "converter") {
-        return CONVERTER_VOUCH_CHANNEL_ID;
-      }
-
-      if (type === "giveaway") {
-        return GIVEAWAY_VOUCH_CHANNEL_ID;
-      }
-
-      if (type === "invite") {
-        return INVITE_VOUCH_CHANNEL_ID;
+      // Only two public vouch destinations remain:
+      // PERSONAL_VOUCH_CHANNEL_ID = chuppy-vouches
+      // VOUCH_CHANNEL_ID = market-vouches
+      if (["middleman", "converter", "giveaway", "invite"].includes(type)) {
+        return PERSONAL_VOUCH_CHANNEL_ID;
       }
 
       if (type === "market") {
@@ -3739,6 +3733,7 @@
 
           return restyleLegacyEmbed(json)
             .setThumbnail(bunny.url("vouch"))
+            .setTimestamp(message.createdAt || new Date(message.createdTimestamp))
             .setFooter({
               text:
                 `${previousFooter ? previousFooter + " • " : ""}` +
@@ -3758,6 +3753,7 @@
                 3500
               )
             )
+            .setTimestamp(message.createdAt || new Date(message.createdTimestamp))
             .setFooter({
               text:
                 `${VOUCH_ORIGIN_MARKER}:${origin}`
@@ -4421,192 +4417,148 @@
       }
 
       vouchCounterUpdateRunning = true;
-
       try {
-        const guild =
-          client.guilds.cache.get(GUILD_ID) ||
-          await client.guilds.fetch(GUILD_ID);
-
-        const [
-          personalMessages,
-          marketMessages,
-          inviteMessages,
-          giveawayMessages,
-          converterMessages,
-          middlemanMessages
-        ] = await Promise.all([
-          fetchChannelVouches(
-            PERSONAL_VOUCH_CHANNEL_ID
-          ),
-
-          fetchChannelVouches(
-            VOUCH_CHANNEL_ID
-          ),
-
-          fetchChannelVouches(
-            INVITE_VOUCH_CHANNEL_ID
-          ),
-
-          fetchChannelVouches(
-            GIVEAWAY_VOUCH_CHANNEL_ID
-          ),
-
-          fetchChannelVouches(
-            CONVERTER_VOUCH_CHANNEL_ID
-          ),
-          fetchChannelVouches(MIDDLEMAN_VOUCH_CHANNEL_ID)
+        const guild = client.guilds.cache.get(GUILD_ID) || await client.guilds.fetch(GUILD_ID);
+        const [chuppyMessages, marketMessages] = await Promise.all([
+          fetchChannelVouches(PERSONAL_VOUCH_CHANNEL_ID),
+          fetchChannelVouches(VOUCH_CHANNEL_ID)
         ]);
 
-        const personalCount =
-          uniqueVouches(personalMessages);
+        const chuppyTotal = uniqueVouches(chuppyMessages);
+        const marketTotal = uniqueVouches(marketMessages);
+        const serverTotal = uniqueVouches([...chuppyMessages, ...marketMessages]);
 
-        const marketCount =
-          uniqueVouches(marketMessages);
-
-        const inviteCount =
-          uniqueVouches(inviteMessages);
-
-        const giveawayCount =
-          uniqueVouches(giveawayMessages);
-
-        const converterCount =
-          uniqueVouches(converterMessages);
-
-        const chuppyTotal =
-          uniqueVouches([
-            ...personalMessages,
-            ...inviteMessages,
-            ...giveawayMessages,
-            ...converterMessages.filter(record => record.converterId !== NAT_CONVERTER_ID),
-            ...middlemanMessages
-          ]);
-
-        const serverTotal =
-          uniqueVouches([
-            ...personalMessages,
-            ...marketMessages,
-            ...inviteMessages,
-            ...giveawayMessages,
-            ...converterMessages,
-            ...middlemanMessages
-          ]);
-
-        const personalCounter =
-          await guild.channels.fetch(
-            CHUPPY_COUNT_CHANNEL_ID
-          );
-
-        const serverCounter =
-          await guild.channels.fetch(
-            SERVER_COUNT_CHANNEL_ID
-          );
-
-        if (!personalCounter || !serverCounter) {
-          throw new Error(
-            "Original counter channels missing."
-          );
+        const [chuppyChannel, marketChannel] = await Promise.all([
+          guild.channels.fetch(PERSONAL_VOUCH_CHANNEL_ID),
+          guild.channels.fetch(VOUCH_CHANNEL_ID)
+        ]);
+        if (!chuppyChannel?.setName || !marketChannel?.setName) {
+          throw new Error("The chuppy-vouches or market-vouches destination channel is unavailable.");
         }
 
-        const inviteCounter =
-          await findOrCreateCountChannel(
-            guild,
-            INVITE_COUNT_CHANNEL_ID,
-            COUNT_NAMES.invite
-          );
-
-        const giveawayCounter =
-          await findOrCreateCountChannel(
-            guild,
-            GIVEAWAY_COUNT_CHANNEL_ID,
-            COUNT_NAMES.giveaway
-          );
-
-        const converterCounter =
-          await findOrCreateCountChannel(
-            guild,
-            CONVERTER_COUNT_CHANNEL_ID,
-            COUNT_NAMES.converter
-          );
-
-        const updates =
-          await Promise.allSettled([
-            renameCounterChannel(
-              personalCounter,
-              `${COUNT_NAMES.personal}${chuppyTotal}`
-            ),
-
-            renameCounterChannel(
-              inviteCounter,
-              `${COUNT_NAMES.invite}${inviteCount}`
-            ),
-
-            renameCounterChannel(
-              giveawayCounter,
-              `${COUNT_NAMES.giveaway}${giveawayCount}`
-            ),
-
-            renameCounterChannel(
-              converterCounter,
-              `${COUNT_NAMES.converter}${converterCount}`
-            ),
-
-            renameCounterChannel(
-              serverCounter,
-              `${COUNT_NAMES.server}${serverTotal}`
-            )
-          ]);
-
+        const updates = await Promise.allSettled([
+          renameCounterChannel(chuppyChannel, `┃・chuppy・vouches・${chuppyTotal}`),
+          renameCounterChannel(marketChannel, `┃・market・vouches・${marketTotal}`)
+        ]);
         for (const result of updates) {
-          if (result.status === "rejected") {
-            console.error(
-              "[VOUCH COUNTER] Rename failed:",
-              result.reason
-            );
+          if (result.status === "rejected") console.error("[VOUCH COUNTER] Channel rename failed:", result.reason);
+        }
+
+        counterCache = {
+          chuppy: chuppyTotal,
+          market: marketTotal,
+          serverTotal,
+          checkedAt: new Date().toISOString()
+        };
+        console.log("[VOUCH COUNTER] Recount:", counterCache);
+      } catch (error) {
+        console.error("[VOUCH COUNTER] Recount failed:", error);
+      } finally {
+        vouchCounterUpdateRunning = false;
+        if (vouchCounterRecountRequested) {
+          vouchCounterRecountRequested = false;
+          scheduleVouchCounterUpdate();
+        }
+      }
+    }
+
+    // Copy legacy category vouches into chuppy-vouches in original date order.
+    // Originals are deliberately retained until staff verifies the migration.
+    const VOUCH_MIGRATION_SOURCE_IDS = Object.freeze([
+      MIDDLEMAN_VOUCH_CHANNEL_ID,
+      INVITE_VOUCH_CHANNEL_ID,
+      GIVEAWAY_VOUCH_CHANNEL_ID,
+      CONVERTER_VOUCH_CHANNEL_ID
+    ]);
+    const vouchMigrationLocks = new Set();
+
+    async function fetchAllMessagesForMigration(channel) {
+      const all = [];
+      let before;
+      while (true) {
+        const batch = await channel.messages.fetch({ limit: 100, cache: false, ...(before ? { before } : {}) });
+        if (!batch.size) break;
+        all.push(...batch.values());
+        const next = batch.last()?.id;
+        if (batch.size < 100 || !next || next === before) break;
+        before = next;
+      }
+      return all;
+    }
+
+    async function migrateLegacyVouches(message) {
+      const guild = message.guild;
+      if (!guild || guild.id !== GUILD_ID) return;
+      if (!canManageServer(message.member)) {
+        await message.reply({ content: "You need Manage Server permission to migrate vouches.", allowedMentions: NONE });
+        return;
+      }
+      if (vouchMigrationLocks.has(guild.id)) {
+        await message.reply({ content: "A vouch migration is already running.", allowedMentions: NONE });
+        return;
+      }
+      vouchMigrationLocks.add(guild.id);
+      let copied = 0, skipped = 0, failed = 0;
+      try {
+        await message.reply({ content: "Starting vouch migration. I will copy legacy vouches into chuppy-vouches in oldest-to-newest date order. Original messages will NOT be deleted.", allowedMentions: NONE });
+        const destination = await guild.channels.fetch(PERSONAL_VOUCH_CHANNEL_ID);
+        if (!destination?.send || !destination?.messages?.fetch) throw new Error("Chuppy vouch destination is unavailable.");
+        const botMember = await guild.members.fetchMe();
+        const permissions = destination.permissionsFor(botMember);
+        if (!permissions?.has([PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.EmbedLinks, PermissionFlagsBits.AttachFiles])) {
+          throw new Error("The bot needs View Channel, Send Messages, Embed Links and Attach Files in chuppy-vouches.");
+        }
+
+        const existingMessages = await fetchAllMessagesForMigration(destination);
+        const existingOrigins = new Set(existingMessages.map(getMoveOrigin).filter(Boolean));
+        const pending = [];
+        for (const channelId of VOUCH_MIGRATION_SOURCE_IDS) {
+          const source = await guild.channels.fetch(channelId).catch(() => null);
+          if (!source?.messages?.fetch) { console.warn(`[VOUCH MIGRATION] Source unavailable: ${channelId}`); failed++; continue; }
+          const history = await fetchAllMessagesForMigration(source);
+          for (const original of history) {
+            if (!looksLikeVouch(original)) continue;
+            const origin = `${original.channel.id}:${original.id}`;
+            if (existingOrigins.has(origin) || getMoveOrigin(original)) { skipped++; continue; }
+            pending.push(original);
           }
         }
 
-        await orderVouchCounters(
-          guild,
-          personalCounter,
-          inviteCounter,
-          giveawayCounter,
-          converterCounter,
-          serverCounter
-        ).catch(console.error);
-
-        counterCache = {
-          personal: personalCount,
-          market: marketCount,
-          invite: inviteCount,
-          giveaway: giveawayCount,
-          converter: converterCount,
-          middleman: uniqueVouches(middlemanMessages),
-          chuppyTotal,
-          serverTotal,
-
-          checkedAt:
-            new Date().toISOString()
-        };
-
-        console.log(
-          "[VOUCH COUNTER] Recount:",
-          counterCache
-        );
-
-      } catch (error) {
-        console.error(
-          "[VOUCH COUNTER] Recount failed:",
-          error
-        );
-
-      } finally {
-        vouchCounterUpdateRunning = false;
-
-        if (vouchCounterRecountRequested) {
-          vouchCounterRecountRequested = false;
-
-          scheduleVouchCounterUpdate();
+        pending.sort((a, b) => a.createdTimestamp - b.createdTimestamp || a.id.localeCompare(b.id));
+        for (const original of pending) {
+          const payload = buildMovedVouch(original);
+          if (existingOrigins.has(payload.origin)) { skipped++; continue; }
+          try {
+            const files = payload.attachmentUrls.map((url, index) => ({ attachment: url, name: `vouch-proof-${index + 1}` }));
+            await destination.send({
+              content: payload.content,
+              embeds: payload.embeds,
+              files,
+              allowedMentions: NONE
+            });
+            existingOrigins.add(payload.origin);
+            copied++;
+          } catch (error) {
+            failed++;
+            console.error(`[VOUCH MIGRATION] Failed ${original.id}:`, error.message);
+          }
         }
+
+        await recountAllVouches();
+        await message.channel.send({
+          content: `Vouch migration finished.
+• Copied: **${copied}**
+• Already present/skipped: **${skipped}**
+• Errors: **${failed}**
+
+Original vouch messages were kept. Check chuppy-vouches before deleting the old invite, giveaway, converter and middleman channels.`,
+          allowedMentions: NONE
+        });
+      } catch (error) {
+        console.error("[VOUCH MIGRATION]", error);
+        await message.channel.send({ content: `Vouch migration stopped: ${safeText(error.message)}`, allowedMentions: NONE }).catch(() => {});
+      } finally {
+        vouchMigrationLocks.delete(guild.id);
       }
     }
 
@@ -4645,7 +4597,7 @@
         description: "**1.** Run the command above in the server.\n" +
           "**2.** Select minitwxn or twxn and enter what was traded.\n" +
           "**3.** Rate 1–5, attach screenshot proof and submit. Feedback is optional.\n\n" +
-          `**Vouches:** <#${MIDDLEMAN_VOUCH_CHANNEL_ID}>\n` +
+          `**Vouches:** <#${PERSONAL_VOUCH_CHANNEL_ID}>\n` +
           "Only vouch after your trade is complete. No duplicates.",
         images: []
       },
@@ -4675,7 +4627,7 @@
         description: "**1.** Run the command above in the server.\n" +
           "**2.** Select minitwxn or twxn after receiving your invite reward.\n" +
           "**3.** Rate 1–5, attach screenshot proof and submit.\n\n" +
-          `**Vouches:** <#${INVITE_VOUCH_CHANNEL_ID}>\n` +
+          `**Vouches:** <#${PERSONAL_VOUCH_CHANNEL_ID}>\n` +
           "Only vouch after completion. No duplicates.",
         images: []
       },
@@ -4685,7 +4637,7 @@
         description: "**1.** Run the command above in the server.\n" +
           "**2.** Select your giveaway host after receiving your prize.\n" +
           "**3.** Rate 1–5, attach screenshot proof and submit.\n\n" +
-          `**Vouches:** <#${GIVEAWAY_VOUCH_CHANNEL_ID}>\n` +
+          `**Vouches:** <#${PERSONAL_VOUCH_CHANNEL_ID}>\n` +
           "Only vouch after completion. No duplicates.",
         images: []
       },
@@ -4695,7 +4647,7 @@
         description: "**1.** Run the command above in the server.\n" +
           "**2.** Select minitwxn or twxn and enter the conversion details and fee.\n" +
           "**3.** Rate 1–5, attach screenshot proof and submit.\n\n" +
-          `**Vouches:** <#${CONVERTER_VOUCH_CHANNEL_ID}>\n` +
+          `**Vouches:** <#${PERSONAL_VOUCH_CHANNEL_ID}>\n` +
           "Only vouch after completion. No duplicates.",
         images: []
       },
@@ -7605,28 +7557,23 @@
     async function sendBoom(message, names = []) {
       // Discord deduplicates sends with the same nonce, even across bot processes.
       const delivery = { nonce: message.id, enforceNonce: true, allowedMentions: NONE };
-      const embed = new EmbedBuilder().setColor(WHITE);
       if (names.length) {
-        embed.setDescription(names.map(name =>
+        const content = names.map(name =>
           `-# ${name} will be right with you ! ${BOOM_EMOJI}`
-        ).join("\n"));
-        // Ping responses are text-only; never attach the boom GIF.
-        return message.channel.send({ embeds: [embed], ...delivery });
+        ).join("\n");
+        return message.channel.send({ content, ...delivery });
       }
 
-      // Only the manual ,boom command reaches the GIF delivery below.
+      // Manual ,boom sends the GIF itself, with no embed wrapper.
       if (fs.existsSync(BOOM_GIF_PATH)) {
-        embed.setImage("attachment://boom.gif");
         return message.channel.send({
-          embeds: [embed],
           files: [{ attachment: BOOM_GIF_PATH, name: "boom.gif" }],
           ...delivery
         });
       }
 
-      // Never send a missing-file warning to Discord.
-      embed.setImage(BOOM_GIF_URL);
-      return message.channel.send({ embeds: [embed], ...delivery });
+      // Fallback: post the direct GIF URL as ordinary message content.
+      return message.channel.send({ content: BOOM_GIF_URL, ...delivery });
     }
 
     async function handleBoom(message, raw) {
@@ -7845,6 +7792,8 @@
               verifyCommand[1]
             );
           }
+
+          if (cmd === ",migratevouches") return await migrateLegacyVouches(message);
 
           if (cmd === ",clearvouchhearts") return await clearBotWhiteHearts(message);
 
