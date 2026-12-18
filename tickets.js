@@ -298,12 +298,16 @@ const PREFIX_COMMANDS = new Set([
 // ============================================================
 
 const SELLERS = { other: ['Felony','Dman','Vow','Kitako','Grief','Vynx','Lv','LGM','Not sure / doesn’t matter'], duo: ['Chuppy'], jay: ['Jay'] };
-const PANEL_CHANNELS = {other: IDS.panel, duo: '1583555420730036364', jay: '1583559319545192610'};
+const PANEL_CHANNELS = {other: IDS.panel, duo: '1583555420730036364', jay: '1583559319545192610', staff: '1583590455432708246'};
 const SELLER_IDS = {minitwxn:'1530733554869473320',twxn:'1490962480963260466',Jay:'1398772218359451668',Felony:'1079241163455873074',Kitako:'1473335012769267807',Dman:'607007033891225601',Vynx:'1457452077918847199',Lv:'1484688432470036628',LGM:'780184708059234335',Grief:'1318095981031719015',Vow:'979242820093227089'};
 const CHUPPY_IDS = [SELLER_IDS.minitwxn, SELLER_IDS.twxn];
 function isChuppy(state) { return state.panel === 'duo'; }
 function routedSellerIds(state) { return isChuppy(state) ? CHUPPY_IDS : [state.sellerId].filter(Boolean); }
+const STAFF_TICKET_ROLES = [IDS.owner, IDS.admin, IDS.mod];
+const STAFF_TICKET_TYPES = {application: "Applications", support: "Support", question: "Questions"};
 const TYPES = Object.freeze({
+ application: {label:"Application", env:"APPLICATION_TICKET_CATEGORY_ID", categories:["Applications"], description:"Please explain what you are applying for."},
+ question: {label:"Question", env:"QUESTION_TICKET_CATEGORY_ID", categories:["Questions"], description:"Please ask your question."},
   service: {label:'Service',env:'JAY_TICKET_CATEGORY_ID',categories:['chuppys-jay'],description:'Jay will assist you shortly.'},
  purchase: {
    label: "Purchase",
@@ -493,7 +497,7 @@ function ticketSlug(value, fallback) {
 function ticketName(type, number, closed = false, vouched = false, state = {}) {
   return (
     `${closed ? "closed-" : ""}` +
-    `${type}-${numberText(number)}${state.sellerName ? "-" + ticketSlug(state.sellerName,"unassigned").slice(0,30) + "-" + ticketSlug(state.item,"unspecified").slice(0,40) : ""}${vouched ? "-vouched" : ""}`
+    `${type}-${numberText(number)}${state.panel === "staff" ? "-" + ticketSlug(state.item,"customer").slice(0,40) : state.sellerName ? "-" + ticketSlug(state.sellerName,"unassigned").slice(0,30) + "-" + ticketSlug(state.item,"unspecified").slice(0,40) : ""}${vouched ? "-vouched" : ""}`
   ).slice(0, 100);
 }
 
@@ -505,7 +509,7 @@ function normalizeCategoryName(value) {
 
 function parseTicketName(name) {
  const match = String(name || "").match(
-    /^(closed-)?(purchase|purchasing|cashout|cash-out|service|giveaway|partnership|support|verification|unblacklist)-(\d+)(?:-[a-z0-9]+(?:-[a-z0-9]+)*)?$/i
+    /^(closed-)?(purchase|purchasing|cashout|cash-out|service|giveaway|partnership|application|question|support|verification|unblacklist)-(\d+)(?:-[a-z0-9]+(?:-[a-z0-9]+)*)?$/i
  );
 
     if (!match) return null;
@@ -733,6 +737,7 @@ function isAppealTicket(state) {
 }
 
 function canClaim(member, state) {
+ if (state.panel === "staff") return isAppealStaff(member);
  if (isChuppy(state)) return CHUPPY_IDS.includes(member.id);
  if (state.panel) return isVerificationStaff(member) || member.id === state.sellerId || (state.sellerName === "up-for-grabs" && (state.claimedBy ? member.id === state.claimedBy : Object.values(SELLER_IDS).includes(member.id)));
  if (isAppealTicket(state)) {
@@ -762,6 +767,7 @@ function canClaim(member, state) {
 }
 
 function canManage(member, state) {
+ if (state.panel === "staff") return isAppealStaff(member);
  if (isChuppy(state)) return CHUPPY_IDS.includes(member.id);
  if (state.panel) return isVerificationStaff(member) || member.id === state.sellerId || (state.sellerName === "up-for-grabs" && (state.claimedBy ? member.id === state.claimedBy : Object.values(SELLER_IDS).includes(member.id)));
  if (isAppealTicket(state)) {
@@ -2155,7 +2161,7 @@ async function permissions(guild, state) {
 });
 
 if (state.panel) {
-  if (!isChuppy(state)) for (const id of VERIFICATION_STAFF_ROLES) allowRole(id);
+  if (!isChuppy(state)) for (const id of (state.panel === "staff" ? STAFF_TICKET_ROLES : VERIFICATION_STAFF_ROLES)) allowRole(id);
   for (const id of routedSellerIds(state)) if (await ticketMemberExists(guild,id)) allowMember(id);
   if (state.sellerName === "up-for-grabs" && !state.claimedBy && state.status !== "closed") {
     for (const id of Object.values(SELLER_IDS)) if (await ticketMemberExists(guild,id)) allowMember(id);
@@ -2281,7 +2287,7 @@ async function checkPrivacy(channel, state) {
 let allowedRoles;
 
 if (state.panel) {
-  allowedRoles = new Set(isChuppy(state) ? [] : VERIFICATION_STAFF_ROLES);
+  allowedRoles = new Set(isChuppy(state) ? [] : state.panel === "staff" ? STAFF_TICKET_ROLES : VERIFICATION_STAFF_ROLES);
 } else if (isVerificationTicket(state)) {
   allowedRoles =
     new Set(VERIFICATION_STAFF_ROLES);
@@ -2948,7 +2954,7 @@ if (existing) {
 }
 
 const parent =
- await (routing ? routedCategory(guild,routing.sellerName) : category(guild, type));
+ await (routing?.panel === "staff" ? staffTicketCategory(guild,type) : routing ? routedCategory(guild,routing.sellerName) : category(guild, type));
 
 if (parent.children.cache.size >= 50) {
   throw new TicketUserError(
@@ -3090,7 +3096,7 @@ if (type === "verification") {
 
      "\n\nOur team will assist you shortly.";
 }
- if (routing) pingRoles = isChuppy(state) ? [] : [IDS.support];
+ if (routing) pingRoles = state.panel === "staff" ? STAFF_TICKET_ROLES : isChuppy(state) ? [] : [IDS.support];
  pingRoles = [
     ...new Set(pingRoles)
  ].filter(
@@ -7288,7 +7294,17 @@ async function routedCategory(guild,seller) {
  await guild.channels.fetch();
  return guild.channels.cache.find(c=>c.type===ChannelType.GuildCategory && c.name===name) || guild.channels.create({name,type:ChannelType.GuildCategory,permissionOverwrites:[{id:guild.id,deny:[P.ViewChannel]},{id:guild.client.user.id,allow:BOT_PERMISSIONS},...(seller === 'Chuppy' ? CHUPPY_IDS.map(id=>({id,type:OverwriteType.Member,allow:FULL})) : VERIFICATION_STAFF_ROLES.filter(id=>guild.roles.cache.has(id)).map(id=>({id,allow:FULL})))]});
 }
+async function staffTicketCategory(guild,type) {
+ const name = STAFF_TICKET_TYPES[type];
+ if (!name) throw new TicketUserError('Invalid support ticket type.');
+ await guild.channels.fetch();
+ const permissionOverwrites = [{id:guild.id,type:OverwriteType.Role,deny:[P.ViewChannel]},{id:guild.client.user.id,type:OverwriteType.Member,allow:BOT_PERMISSIONS},...STAFF_TICKET_ROLES.filter(id=>guild.roles.cache.has(id)).map(id=>({id,type:OverwriteType.Role,allow:FULL}))];
+ const existing = guild.channels.cache.find(c=>c.type===ChannelType.GuildCategory && c.name===name);
+ if (existing) return existing;
+ return guild.channels.create({name,type:ChannelType.GuildCategory,permissionOverwrites});
+}
 function routeMenu(panel) {
+ if (panel === 'staff') return new ActionRowBuilder().addComponents(new StringSelectMenuBuilder().setCustomId('chuppys_ticket_route:staff').setPlaceholder('How can we help?').addOptions(Object.entries(STAFF_TICKET_TYPES).map(([value,label])=>({value,label}))));
  return new ActionRowBuilder().addComponents(new StringSelectMenuBuilder().setCustomId('chuppys_ticket_route:'+panel).setPlaceholder('Which seller?').addOptions(SELLERS[panel].map((label,i)=>({label,value:String(i)}))));
 }
 async function panelCommand(interaction) {
@@ -7296,23 +7312,31 @@ async function panelCommand(interaction) {
  await interaction.deferReply({flags:EPHEMERAL});
  for (const [panel,id] of Object.entries(PANEL_CHANNELS)) {
   const channel=await textChannel(interaction.guild,id,'Ticket panel');
-  const payload=customerTicketPayload({embeds:[whiteEmbed({other:'Market Tickets',duo:'Chuppy Tickets',jay:'Jays Tickets'}[panel],'Choose your seller to open a private ticket.')],components:[routeMenu(panel)],allowedMentions:NONE});
+  const payload=customerTicketPayload({embeds:[whiteEmbed({other:'Market Tickets',duo:'Chuppy Tickets',jay:'Jays Tickets',staff:'Support Tickets'}[panel],panel==='staff'?'Choose an option to open a private ticket.':'Choose your seller to open a private ticket.')],components:[routeMenu(panel)],allowedMentions:NONE});
   const messages=await channel.messages.fetch({limit:100});
   const existing=messages.find(m=>m.author.id===interaction.client.user.id && m.components.some(row=>row.components.some(c=>SELECT_IDS.has(c.customId)||c.customId==='chuppys_ticket_route:'+panel)));
   if(existing) await existing.edit({...payload,attachments:[]}); else await channel.send(payload);
  }
- return reply(interaction,'All three ticket panels updated.');
+ return reply(interaction,'All four ticket panels updated.');
 }
 async function routedInteraction(i) {
  const [kind,panel,index,type]=i.customId.split(':');
+ if (panel === 'staff') {
+  if (kind !== 'chuppys_ticket_route' || !i.isStringSelectMenu() || i.channelId !== PANEL_CHANNELS.staff) throw new TicketUserError('Invalid support panel.');
+  const selected = i.values[0];
+  if (!Object.hasOwn(STAFF_TICKET_TYPES,selected)) throw new TicketUserError('Invalid support ticket type.');
+  await i.deferReply({flags:EPHEMERAL});
+  const result = await createTicket(i,selected,[],{panel:'staff',sellerId:null,sellerName:null,item:i.user.username,details:TYPES[selected].description});
+  return reply(i,result.existing?`You already have an open ticket: ${result.channel}`:`Your ticket is ready: ${result.channel}`);
+ }
  if (!SELLERS[panel]) throw new TicketUserError('Invalid panel.');
  const n=panel==='duo'?0:kind==='chuppys_ticket_route'?Number(i.values[0]):Number(index);
  const seller=SELLERS[panel][n];
  if(!seller) throw new TicketUserError('Invalid seller.');
  if(kind==='chuppys_ticket_route' && panel!=='jay') return i.reply({flags:EPHEMERAL,content:'Purchase or cashout?',components:[new ActionRowBuilder().addComponents(...['purchase','cashout'].map(t=>new ButtonBuilder().setCustomId(`chuppys_ticket_kind:${panel}:${n}:${t}`).setLabel(t==='purchase'?'Purchase':'Cashout').setStyle(ButtonStyle.Primary)))]});
- const chosen=panel==='jay'?'service':type;
- if(!['purchase','cashout','service'].includes(chosen)) throw new TicketUserError('Invalid transaction.');
- const questions=['What are you buying or selling?','Payment method','Roblox username'];
+ const chosen=panel==='jay'?'purchase':type;
+ if(!['purchase','cashout'].includes(chosen)) throw new TicketUserError('Invalid transaction.');
+ const questions=[chosen==='cashout'?'What are you selling?':'What are you buying?','Payment method','Roblox username'];
  if(!i.isModalSubmit()) {
   const modal=new ModalBuilder().setCustomId(`chuppys_ticket_routedform:${panel}:${n}:${chosen}`).setTitle(panel==='jay'?'Jay • Digital Shop':'Transaction details');
   questions.forEach((q,j)=>modal.addComponents(new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('answer_'+j).setLabel(q).setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(250))));
@@ -7348,6 +7372,7 @@ async function selectTicket(interaction) {
     }
 
     if (["purchase","cashout"].includes(type)) return reply(interaction,"Please use the new seller panel.");
+    if (["application","question"].includes(type)) return reply(interaction,"Please use the Support Tickets panel.");
     if (TYPES[type].questions?.length) {
       return interaction.showModal(
          ticketForm(type)
@@ -7386,6 +7411,7 @@ async function submitForm(interaction) {
   );
 
     if (["purchase","cashout"].includes(type)) return reply(interaction,"Please use the new seller panel.");
+    if (["application","question"].includes(type)) return reply(interaction,"Please use the Support Tickets panel.");
     if (!TYPES[type]?.questions?.length) {
       return reply(
          interaction,
@@ -8261,7 +8287,7 @@ client.on(
 // ============================================================
 
 module.exports = setupTickets;
-module.exports.openJay = i => i.showModal(new ModalBuilder().setCustomId("chuppys_ticket_routedform:jay:0:service").setTitle("Jay • Digital Shop").addComponents(...["What are you buying or selling?","Payment method","Roblox username"].map((q,j)=>new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId("answer_"+j).setLabel(q).setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(250)))));
+module.exports.openJay = i => i.showModal(new ModalBuilder().setCustomId("chuppys_ticket_routedform:jay:0:purchase").setTitle("Jay • Digital Shop").addComponents(...["What are you buying?","Payment method","Roblox username"].map((q,j)=>new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId("answer_"+j).setLabel(q).setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(250)))));
 module.exports.commands = managementCommands;
 
 module.exports.command =
