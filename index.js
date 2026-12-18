@@ -6039,13 +6039,6 @@
         .setThumbnail(bunny.url("chuppy"))
         .setFooter({ text: BRAND });
 
-      const row = new ActionRowBuilder().addComponents(
-        new ButtonBuilder()
-          .setCustomId("jays_digital_service_ticket")
-          .setLabel("buy / service ticket")
-          .setStyle(ButtonStyle.Secondary)
-      );
-
       return upsertBotMessage(
         channel,
         message => message.embeds.some(
@@ -6054,7 +6047,7 @@
         {
           content: "",
           embeds: [embed],
-          components: [row],
+          components: [],
           allowedMentions: NONE
         },
         10
