@@ -10,7 +10,9 @@ const VOUCH_BEIGE = 0xF8E8D8; // matched from the uploaded Chuppys art
 const EPHEMERAL = MessageFlags.Ephemeral;
 const CLIENT_ROLE_ID = "1550373434301878282";
 
-const CHANNELS = Object.freeze({personal:"1562227276051910676",market:"1530811494168657980",giveaway:"1572974320781885450",invite:"1572972324930724041",converter:"1573189115162402857",middleman:"1579294838396813363"});
+// The server now has only two public vouch destinations.
+// personal = chuppy-vouches; market = market-vouches.
+const CHANNELS = Object.freeze({personal:"1562227276051910676",market:"1530811494168657980",giveaway:"1562227276051910676",invite:"1562227276051910676",converter:"1562227276051910676",middleman:"1562227276051910676"});
 const SELLERS = [
  ["1530733554869473320","minitwxn",true],
  ["1490962480963260466","twxn",true],
