@@ -774,6 +774,14 @@
       .setDescription("Chuppys transaction commands.")
       .addSubcommand(subcommand =>
         subcommand
+          .setName("request")
+          .setDescription("Request a custom payment without using stock inventory.")
+          .addUserOption(option => option.setName("customer").setDescription("Who should receive the payment request?").setRequired(true))
+          .addNumberOption(option => option.setName("amount").setDescription("Amount in USD, for example 12.50.").setMinValue(0.01).setMaxValue(1000000).setRequired(true))
+          .addStringOption(option => option.setName("reason").setDescription("What is this payment for? (optional)").setMaxLength(1000).setRequired(false))
+      );
+
+    const BILL_COMMAND = new SlashCommandBuilder()
           .setName("bill")
           .setDescription("Create a purchase or cash-out bill for a customer to confirm.")
           .addUserOption(option =>
@@ -814,16 +822,7 @@
               .setDescription("Purchase or Cash-out (defaults to ticket type or Purchase).")
               .setRequired(false)
               .addChoices({ name: "Purchase", value: "purchase" }, { name: "Cash-out", value: "cashout" })
-          )
-      )
-      .addSubcommand(subcommand =>
-        subcommand
-          .setName("request")
-          .setDescription("Request a custom payment without using stock inventory.")
-          .addUserOption(option => option.setName("customer").setDescription("Who should receive the payment request?").setRequired(true))
-          .addNumberOption(option => option.setName("amount").setDescription("Amount in USD, for example 12.50.").setMinValue(0.01).setMaxValue(1000000).setRequired(true))
-          .addStringOption(option => option.setName("reason").setDescription("What is this payment for? (optional)").setMaxLength(1000).setRequired(false))
-      );
+          );
 
     const HELP_COMMAND = new SlashCommandBuilder()
       .setName("help")
@@ -3251,6 +3250,8 @@
           REQUEST_COMMAND,
           HELP_COMMAND,
           CHUPPY_COMMAND,
+          BILL_COMMAND,
+          ...ticketModule.commands,
           ticketModule.command,
           timerModule.command,
           calculatorModule.command,
@@ -5513,7 +5514,7 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
 
     function makeHelpEmbeds(registered = []) {
       const groups = [
-        ["General Commands", ["/help", "/question", "/request", "/vouch", "/chuppy bill", "/chuppy request", ",pay", ",dman", ",vynx", ",boom", ",afk [reason]", ",client", ",verify"]],
+        ["General Commands", ["/help", "/question", "/request", "/vouch", "/bill", "/chuppy request", ",pay", ",dman", ",vynx", ",boom", ",afk [reason]", ",client", ",verify"]],
         ["Commissions", ["/schedule", "/fastpass", "/prices", "/portfolio", "/queue add", "/queue list", "/queue panel"]],
         ["Giveaways", [",winner @user", "/giveaway start", "/giveaway end", "/giveaway reroll", "/giveaway cancel", "/giveaway list", "/giveaway refresh"]],
         ["Utilities", ["/timer create", "/timer list", "/timer cancel", "/calculator"]],
@@ -5531,7 +5532,7 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
         ["Testing", ["!testwelcome", "!testgoodbye"]]
       ];
       // Discover slash commands, including module subcommands, from this bot only.
-      const slash = new Set(["/vouch", "/help", "/question", "/request", "/chuppy bill", "/chuppy request", "/ticketpanel"]);
+      const slash = new Set(["/vouch", "/help", "/question", "/request", "/bill", "/chuppy request", "/ticketpanel"]);
       const registeredDescriptions = {};
       function walk(prefix, options, description) {
         const children = (options || []).filter(o => o.type === 1 || o.type === 2);
@@ -5553,7 +5554,7 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
         "/giveaway start": "Start a giveaway", "/giveaway end": "End a giveaway early", "/giveaway reroll": "Replace one selected winner or reroll all", "/giveaway cancel": "Cancel a giveaway", "/giveaway list": "View active giveaways",
         "!ranked": "Post ranked roles", "!robuxcashout": "Post Robux cash-out information",
         "/help": "Command menu", "/question": "Ask a question", "/request": "Request stock",
-        "/vouch": "Submit a vouch", "/chuppy bill": "Create a customer bill", "/chuppy request": "Request a custom payment without stock",
+        "/vouch": "Submit a vouch", "/bill": "Create a customer bill", "/chuppy request": "Request a custom payment without stock",
         ",pay": "Payment methods", ",dman": "Dman payment methods", ",vynx": "Vynx payment methods", ",boom": "Boom message",
         ",afk [reason]": "Set AFK", ",client": "Client role panel", ",verify": "Verification welcome embed",
         "/timer create": "Create a reminder", "/timer list": "View your timers",
@@ -6923,7 +6924,7 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
         // Jay's Digital Shop service-ticket button.
         if (interaction.isButton() && interaction.customId === "jays_digital_service_ticket") {
           try {
-            return await openDigitalServiceTicket(interaction);
+            return await ticketModule.openJay(interaction);
           } catch (error) {
             console.error("[DIGITAL SERVICE TICKET]", error);
             const payload = { content: "I couldn't create your service ticket. Please contact staff.", flags: EPHEMERAL };
@@ -6933,6 +6934,7 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
         }
 
         // Ticket module interactions.
+        if (interaction.customId && /^chuppys_ticket_(route|kind|routedform):/.test(interaction.customId)) return;
 
         if (
           interaction.isButton() &&
@@ -6956,6 +6958,7 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
           interaction.isChatInputCommand() &&
           [
             "ticketpanel",
+            "claim","unclaim","forceclaim","close","reopen","delete","savelog","recoverlogs",
             "vouch"
           ].includes(interaction.commandName)
         ) {
@@ -7019,6 +7022,7 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
           }
 
           // Purchase bill command and buttons.
+          if (interaction.isChatInputCommand() && interaction.commandName === "bill") return await handleChuppyBill(interaction);
           if (interaction.isChatInputCommand() && interaction.commandName === "chuppy") {
             if (interaction.options.getSubcommand() === "bill") {
               return await handleChuppyBill(interaction);
