@@ -303,6 +303,7 @@ const SELLER_IDS = {minitwxn:'1530733554869473320',twxn:'1490962480963260466',Ja
 const CHUPPY_IDS = [SELLER_IDS.minitwxn, SELLER_IDS.twxn];
 function isChuppy(state) { return state.panel === 'duo'; }
 function routedSellerIds(state) { return isChuppy(state) ? CHUPPY_IDS : [state.sellerId].filter(Boolean); }
+function eligibleGrabSellers(state) { return Object.entries(SELLER_IDS).filter(([name]) => state.type !== "cashout" || name !== "Jay").map(([,id]) => id); }
 const STAFF_TICKET_ROLES = [IDS.owner, IDS.admin, IDS.mod];
 const STAFF_TICKET_TYPES = {application: "Applications", support: "Support", question: "Questions"};
 const TYPES = Object.freeze({
@@ -413,7 +414,7 @@ unblacklist: {
 // SLASH COMMAND
 // ============================================================
 
-const managementNames = ["claim","unclaim","forceclaim","close","reopen","delete","savelog","recoverlogs"];
+const managementNames = ["open","claim","unclaim","forceclaim","close","reopen","delete","savelog","recoverlogs"];
 const managementCommands = managementNames.map(name=>{const c=new SlashCommandBuilder().setName(name).setDescription("Ticket: "+name); if(name==="close"||name==="recoverlogs") c.addStringOption(o=>o.setName(name==="close"?"reason":"filter").setDescription("Optional reason or ticket number/date")); return c;});
 const command = new SlashCommandBuilder()
  .setName("ticketpanel")
@@ -739,7 +740,7 @@ function isAppealTicket(state) {
 function canClaim(member, state) {
  if (state.panel === "staff") return isAppealStaff(member);
  if (isChuppy(state)) return CHUPPY_IDS.includes(member.id);
- if (state.panel) return isVerificationStaff(member) || member.id === state.sellerId || (state.sellerName === "up-for-grabs" && (state.claimedBy ? member.id === state.claimedBy : Object.values(SELLER_IDS).includes(member.id)));
+ if (state.panel) return isVerificationStaff(member) || member.id === state.sellerId || (state.sellerName === "up-for-grabs" && (state.claimedBy ? member.id === state.claimedBy : eligibleGrabSellers(state).includes(member.id)));
  if (isAppealTicket(state)) {
    return isAppealStaff(member);
  }
@@ -769,7 +770,7 @@ function canClaim(member, state) {
 function canManage(member, state) {
  if (state.panel === "staff") return isAppealStaff(member);
  if (isChuppy(state)) return CHUPPY_IDS.includes(member.id);
- if (state.panel) return isVerificationStaff(member) || member.id === state.sellerId || (state.sellerName === "up-for-grabs" && (state.claimedBy ? member.id === state.claimedBy : Object.values(SELLER_IDS).includes(member.id)));
+ if (state.panel) return isVerificationStaff(member) || member.id === state.sellerId || (state.sellerName === "up-for-grabs" && (state.claimedBy ? member.id === state.claimedBy : eligibleGrabSellers(state).includes(member.id)));
  if (isAppealTicket(state)) {
    return isAppealStaff(member);
  }
@@ -2164,7 +2165,7 @@ if (state.panel) {
   if (!isChuppy(state)) for (const id of (state.panel === "staff" ? STAFF_TICKET_ROLES : VERIFICATION_STAFF_ROLES)) allowRole(id);
   for (const id of routedSellerIds(state)) if (await ticketMemberExists(guild,id)) allowMember(id);
   if (state.sellerName === "up-for-grabs" && !state.claimedBy && state.status !== "closed") {
-    for (const id of Object.values(SELLER_IDS)) if (await ticketMemberExists(guild,id)) allowMember(id);
+    for (const id of eligibleGrabSellers(state)) if (await ticketMemberExists(guild,id)) allowMember(id);
   }
 } else if (isVerificationTicket(state)) {
   for (
@@ -2323,7 +2324,7 @@ if (state.panel) {
 const allowedMembers = new Set([
   state.ownerId,
   ...routedSellerIds(state),
-  ...(state.sellerName === "up-for-grabs" && !state.claimedBy && state.status !== "closed" ? Object.values(SELLER_IDS) : []),
+  ...(state.sellerName === "up-for-grabs" && !state.claimedBy && state.status !== "closed" ? eligibleGrabSellers(state) : []),
   state.claimedBy,
   channel.guild.ownerId,
   channel.client.user.id
@@ -5621,6 +5622,13 @@ const previous = {
   ...state
 };
 
+if (state.sellerName === "up-for-grabs") {
+ const seller = Object.keys(SELLER_IDS).find(name => SELLER_IDS[name] === member.id);
+ if (!seller || !eligibleGrabSellers(state).includes(member.id)) return privateReply(context,"Only eligible registered sellers can claim this ticket.");
+ const shared = CHUPPY_IDS.includes(member.id);
+ const name = shared ? "Chuppy" : seller;
+ await transferSellerRoute(channel,entry,{panel:shared?"duo":seller==="Jay"?"jay":"other",sellerId:shared?SELLER_IDS.minitwxn:member.id,sellerName:name,claimedBy:member.id},name);
+} else {
 state.claimedBy = member.id;
 state.revision++;
 
@@ -5647,6 +5655,8 @@ try {
     ).catch(console.error);
 
     throw error;
+}
+
 }
 
 await removeInvocation(context);
@@ -7518,6 +7528,36 @@ function actionFor(customId) {
 // RUN TICKET ACTION
 // ============================================================
 
+async function transferSellerRoute(channel, entry, changes, categoryName) {
+ const state = entry.state;
+ const previous = {...state};
+ const previousParent = channel.parentId;
+ const target = await routedCategory(channel.guild, categoryName);
+ Object.assign(state, changes, {revision: state.revision + 1});
+ try {
+  await channel.setParent(target.id, {lockPermissions:false, reason:"Ticket seller transfer"});
+  await applyPermissions(channel,state);
+  await saveState(channel,entry);
+ } catch (error) {
+  Object.assign(state,previous);
+  await applyPermissions(channel,state).catch(console.error);
+  await channel.setParent(previousParent,{lockPermissions:false}).catch(console.error);
+  await saveState(channel,entry).catch(console.error);
+  throw error;
+ }
+ await updateControls(channel,state);
+ scheduleRename(channel);
+}
+
+async function openChuppyTicket(context,channel,entry) {
+ const member = await getMember(context);
+ if (!CHUPPY_IDS.includes(member.id) || !isChuppy(entry.state) || entry.state.status !== "open")
+  return privateReply(context,"Only Chuppy sellers can release an active Chuppy ticket.");
+ await transferSellerRoute(channel,entry,{panel:"other",sellerId:null,sellerName:"up-for-grabs",claimedBy:null},"up-for-grabs");
+ await channel.send({embeds:[whiteEmbed("Up for Grabs","This ticket is now available for registered sellers to claim.")],allowedMentions:NONE}).catch(console.error);
+ return privateReply(context,"Ticket moved to Up for Grabs.");
+}
+
 async function runTicketAction(
  context,
  channel,
@@ -7548,6 +7588,7 @@ async function runTicketAction(
       }
 
       switch (action) {
+       case "open": return openChuppyTicket(context,channel,entry);
        case "unclaim": {
         const member=await getMember(context);
         if (isChuppy(entry.state) ? !CHUPPY_IDS.includes(member.id) : !isVerificationStaff(member) && member.id!==entry.state.claimedBy) return privateReply(context,"You cannot unclaim this ticket.");
@@ -8039,6 +8080,7 @@ client.on(
            if (!interaction.inGuild()) return reply(interaction,'Server only.');
            if (routed) return await routedInteraction(interaction);
            await interaction.deferReply({flags:EPHEMERAL});
+           if(interaction.commandName==='open' && interaction.channel?.type !== ChannelType.GuildText) return reply(interaction,"Use this command inside a Chuppy ticket.");
            if(interaction.commandName==='recoverlogs') return await recoverLogs({interaction,guild:interaction.guild,channel:interaction.channel,content:',recoverlogs '+(interaction.options.getString('filter')||'')});
            return await runTicketAction(interaction,interaction.channel,interaction.commandName,interaction.commandName==='close'?(interaction.options.getString('reason')||''):'');
           } catch(e){return handleFailure(interaction,e);}
