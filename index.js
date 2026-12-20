@@ -5704,111 +5704,55 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
       }
     }
 
-    function makePaymentEmbed() {
-      const embed = whiteEmbed(
-        "Payment Methods",
-
-        "Choose a payment method below.\n\n" +
-        "Please confirm payment details before sending."
-      );
-
-      for (const method of paymentMethods()) {
-        embed.addFields({
-          name:
-            method.name.slice(0, 256),
-
-          value:
-            `\`${String(method.details || "Ask staff")
-              .replace(/`/g, "")
-              .slice(0, 1000)}\``
-        });
-      }
-
-      return embed;
+    const PRIVATE_PAY_PREFIX = "chuppys_privatepay:";
+    function sellerPaymentMethods(seller) {
+      if (seller === "dman") return [
+        {name:"Cash App", details:"$WhosDman", url:"https://cash.app/$WhosDman"},
+        {name:"PayPal", details:"PayPal.me/DennisBajao", url:"https://www.paypal.me/DennisBajao", note:"PayPal balance only. Use an accurate payment note and the appropriate purchase payment type."},
+        {name:"Zelle", details:"cali4dj@gmail.com"}
+      ];
+      if (seller === "vynx") return [
+        {name:"Apple Pay", details:"806-702-0248"},
+        {name:"Cash App", details:"$MarcusScott77", url:"https://cash.app/$MarcusScott77"},
+        {name:"Chime", details:"Skyler-Martinez-18"}
+      ];
+      return seller === "chuppy" ? paymentMethods() : [];
     }
-
-    function makePaymentButtons() {
-      const buttons =
-        paymentMethods()
-          .filter(
-            method => validPaymentUrl(method.url)
-          )
-          .slice(0, 5)
-          .map(
-            method =>
-              new ButtonBuilder()
-                .setLabel(
-                  method.name.slice(0, 80)
-                )
-                .setStyle(ButtonStyle.Link)
-                .setURL(method.url)
-          );
-
-      return buttons.length
-        ? [
-            new ActionRowBuilder().addComponents(
-              buttons
-            )
-          ]
-        : [];
+    function privatePaymentRows(seller, methods, customer = "any", reveal = false) {
+      const rows = [];
+      for (let i=0;i<methods.length;i+=5) rows.push(new ActionRowBuilder().addComponents(
+        methods.slice(i,i+5).map(method => new ButtonBuilder()
+          .setCustomId(`${PRIVATE_PAY_PREFIX}${seller}:${customer}:${requestPaymentKey(method)}`)
+          .setLabel((reveal ? "Reveal " : "") + method.name.slice(0,70)).setStyle(ButtonStyle.Secondary))));
+      return rows;
     }
-
+    function paymentRevealNote(method) {
+      const name = String(method.name).toLowerCase().replace(/\s/g, "");
+      if (name === "cashapp" || name === "zelle") return "Always use an accurate note describing your purchase.";
+      if (name === "paypal") return "Use your PayPal balance if available and select Family and Friends for purchases.";
+      return method.note || "";
+    }
+    async function handlePrivatePayment(interaction) {
+      const match = interaction.customId.match(/^chuppys_privatepay:(chuppy|dman|vynx):(any|\d{17,20}):([a-f0-9]{24})$/);
+      if (!match || !interaction.inGuild() || interaction.guildId !== GUILD_ID || interaction.message?.author?.id !== client.user.id) return interaction.reply(ephemeral("Payment details unavailable."));
+      const [,seller,customer,key] = match;
+      if (customer !== "any" && customer !== interaction.user.id) return interaction.reply(ephemeral("Only the selected customer can reveal this bill's payment details."));
+      const method = sellerPaymentMethods(seller).find(m => requestPaymentKey(m) === key);
+      if (!method) return interaction.reply(ephemeral("Payment method unavailable. Ask the seller."));
+      const embed = whiteEmbed(`${seller}'s ${method.name}`, `**Payment details**\n\`${String(method.details || "Ask staff").replace(/`/g, "").slice(0,1000)}\`\n\n${paymentRevealNote(method) ? paymentRevealNote(method) + "\n" : ""}Confirm the recipient before sending. Share your receipt with the seller.`).setThumbnail(bunny.url("bill")).setFooter(null);
+      const components = validPaymentUrl(method.url) ? [new ActionRowBuilder().addComponents(new ButtonBuilder().setLabel("Open " + method.name.slice(0,70)).setStyle(ButtonStyle.Link).setURL(method.url))] : [];
+      return interaction.reply({embeds:[embed],components,flags:EPHEMERAL,allowedMentions:NONE});
+    }
+    async function sendSellerPaymentMenu(channel, seller, nonce) {
+      const methods = sellerPaymentMethods(seller);
+      const embed = whiteEmbed(`${seller}'s payments`, "Please select a payment method below & show a screenshot after.\n\n" + methods.map(m=>`**${m.name.toLowerCase()}**`).join("\n")).setThumbnail(CHUPPY_THUMBNAILS.seller).setFooter(null);
+      return channel.send({embeds:[embed],components:privatePaymentRows(seller,methods),allowedMentions:NONE,...(nonce ? {nonce,enforceNonce:true}: {})});
+    }
     async function sendPaymentEmbed(channel, nonce) {
-      if (!channel?.send) {
-        throw new Error("Payment channel unavailable.");
-      }
-
-      const sent = await channel.send(panelFooterPayload({
-        embeds: [makePaymentEmbed()],
-        components: makePaymentButtons(),
-        ...(nonce ? { nonce, enforceNonce: true } : {}),
-        allowedMentions: NONE
-      }));
-
-      console.log(`[PAY] Payment embed sent: ${sent.id}`);
-      return sent;
+      return sendSellerPaymentMenu(channel,"chuppy",nonce);
     }
-
-    // ============================================================
-    // DMAN SELLER PAYMENT METHODS
-    // ============================================================
-
-    async function sendDmanPaymentEmbed(channel) {
-      const embed = whiteEmbed(
-        "Dman Payment Methods",
-        "Choose a payment method below.\n\n" +
-        "Please send a screenshot of your receipt after payment."
-      ).addFields(
-        { name: "Cash App", value: "`$WhosDman`\nUse an accurate payment note (food or groceries only if applicable)." },
-        { name: "PayPal", value: "`PayPal.me/DennisBajao`\nPayPal balance only. Use an accurate note and friends & family only for purchases." },
-        { name: "Zelle", value: "`cali4dj@gmail.com`" }
-      );
-      const buttons = new ActionRowBuilder().addComponents(
-        new ButtonBuilder().setLabel("Cash App").setStyle(ButtonStyle.Link).setURL("https://cash.app/$WhosDman"),
-        new ButtonBuilder().setLabel("PayPal").setStyle(ButtonStyle.Link).setURL("https://www.paypal.me/DennisBajao")
-      );
-      return channel.send(panelFooterPayload({ embeds: [embed], components: [buttons], allowedMentions: NONE }));
-    }
-
-    // ============================================================
-    // VYNX SELLER PAYMENT METHODS
-    // ============================================================
-
-    async function sendVynxPaymentEmbed(channel) {
-      const embed = whiteEmbed(
-        "Vynx Payment Methods",
-        "Choose a payment method below.\n\n" +
-        "Please send a screenshot of your receipt after payment."
-      ).addFields(
-        { name: "Apple Pay", value: "`806-702-0248`" },
-        { name: "Cash App", value: "`$MarcusScott77`" },
-        { name: "Chime", value: "`Skyler-Martinez-18`" }
-      );
-      const buttons = new ActionRowBuilder().addComponents(
-        new ButtonBuilder().setLabel("Cash App").setStyle(ButtonStyle.Link).setURL("https://cash.app/$MarcusScott77")
-      );
-      return channel.send(panelFooterPayload({ embeds: [embed], components: [buttons], allowedMentions: NONE }));
-    }
+    async function sendDmanPaymentEmbed(channel) { return sendSellerPaymentMenu(channel,"dman"); }
+    async function sendVynxPaymentEmbed(channel) { return sendSellerPaymentMenu(channel,"vynx"); }
 
     // ============================================================
     // SERVICE UPDATER
@@ -6720,6 +6664,7 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
       const details = String(method.details || "Ask staff").replace(/[`\r\n]/g, " ").slice(0, 1000);
       const embed = whiteEmbed(method.name.slice(0, 256),
         "**Payment details**\n" + `\`${details}\`\n\n` +
+        (paymentRevealNote(method) ? paymentRevealNote(method) + "\n\n" : "") +
         "Send the amount shown in your payment request. Please confirm the recipient before sending and share a screenshot of your receipt in your ticket for staff to verify."
       ).setThumbnail(bunny.url("bill")).setFooter(null);
       const components = validPaymentUrl(method.url) ? [new ActionRowBuilder().addComponents(
@@ -6896,10 +6841,12 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
             ? "**All transaction information has been confirmed.**\nPlease send proof of payment. The seller will be asked to verify it in 60 seconds."
             : "**The customer says some information is incorrect.**\nPlease let staff know what needs to be changed. A new bill must be issued.");
 
+        const selectedMethod = original.fields.find(f=>f.name === "Transaction")?.value === "Purchase" ? paymentMethods().find(m=>m.name === original.fields.find(f=>f.name === "Payment Method")?.value) : null;
+        const paymentRequestEmbed = selectedMethod ? whiteEmbed(`Chuppy's ${selectedMethod.name} payment`, `**Total: ${original.fields.find(f=>f.name === "Total")?.value || "See bill"}**\n\n*Please follow seller instructions.*`).setThumbnail(bunny.url("bill")).setFooter(null) : null;
         if (confirmed) await billFlow.accept(message);
         await message.edit({
-          embeds: [embed],
-          components: [makeBillButtons(customerId, true)],
+          embeds: [embed, ...(confirmed && selectedMethod ? [paymentRequestEmbed] : [])],
+          components: [makeBillButtons(customerId, true), ...(confirmed && selectedMethod ? privatePaymentRows("chuppy", [selectedMethod], customerId, true) : [])],
           allowedMentions: NONE
         });
 
@@ -7035,6 +6982,9 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
             }
           }
 
+          if (interaction.isButton() && interaction.customId.startsWith(PRIVATE_PAY_PREFIX)) {
+            return await handlePrivatePayment(interaction);
+          }
           if (interaction.isButton() && interaction.customId.startsWith(REQUEST_PAYMENT_PREFIX)) {
             return await handleRequestPaymentButton(interaction);
           }
