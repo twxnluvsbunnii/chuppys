@@ -1,5 +1,5 @@
 "use strict";
-const bunny = require("./chuppy-emojis");
+
 
 
 // ============================================================
@@ -38,7 +38,7 @@ const path = require("node:path");
 const { randomUUID } = require("node:crypto");
 
 const {
-  EmbedBuilder,
+  MessageFlags,
   ActionRowBuilder,
   ButtonBuilder,
   ButtonStyle,
@@ -55,9 +55,9 @@ const LIVE_CHANNEL_ID =
 
 
 
-const EMBED_COLOR = 0xF8E8D8;
 
-const FOOTER_TEXT = ".gg/chuppys";
+
+
 
 const CHECK_INTERVAL = 30 * 1000;
 
@@ -722,36 +722,21 @@ async function fetchLiveStatus(account) {
 // CREATE LIVE EMBED
 // ============================================================
 
-function createLiveEmbed(account, test = false) {
-  return new EmbedBuilder()
-
-    .setColor(EMBED_COLOR)
-
-    .setTitle(
-      test
-        ? `[TEST] ${account.displayName} is now live!`
-        : `${account.displayName} is now live!`
-    )
-
-    .setURL(
-      account.liveUrl
-    )
-
-    .setDescription(
-      "Join our TikTok live by pressing the link below!\n\n" +
-
-      `[**Click here to join live**](${account.liveUrl})`
-    )
-
-    .setThumbnail(
-      bunny.url("live")
-    )
-
-    .setFooter({
-      text: FOOTER_TEXT
-    })
-
-    .setTimestamp();
+function textBlock(content) { return {type: 10, content}; }
+function separator() { return {type: 14, divider: true, spacing: 1}; }
+function livePayload(account, test = false, sessionId = null) {
+  const row = createLiveButton(account).toJSON();
+  // Component IDs are invisible; a disabled metadata button is not needed.
+  // Use a deterministic numeric component ID for restart duplicate recovery.
+  if (sessionId) row.id = sessionMarker(account, sessionId);
+  return {flags: MessageFlags.IsComponentsV2 ?? 32768,
+    components: [{type: 17, components: [
+      textBlock(`${test ? "[TEST] " : "@here\n"}**${account.displayName} is now live!**`),
+      separator(), textBlock("Join our TikTok live using the button below."), row
+    ]}], allowedMentions: {parse: test ? [] : ["everyone"]}};
+}
+function sessionMarker(account, sessionId) {
+  return require("node:crypto").createHash("sha256").update(`${account.username}:${sessionId}`).digest().readUInt32BE(0) % 2147483646 + 1;
 }
 
 // ============================================================
@@ -847,7 +832,7 @@ async function findPreviousAnnouncement(
         message.embeds.some(
           embed =>
             embed.footer?.text === marker
-        )
+        ) || (message.author.id === client.user.id && message.components.some(c => c.components?.some(row => row.id === sessionMarker(account, sessionId) && row.components?.some(button => button.url === account.liveUrl))))
     ) || null;
 
   } catch (error) {
@@ -884,35 +869,7 @@ async function sendLiveNotification(
   let message = existing;
 
   if (!message) {
-    const embed =
-      createLiveEmbed(account);
-
-    // A second hidden-in-practice metadata embed
-    // stores the session identifier for restart recovery.
-
-    const metadataEmbed =
-      new EmbedBuilder()
-        .setColor(EMBED_COLOR)
-        .setFooter({
-          text:
-            `TikTok Live: ${account.username}:${sessionId}`
-        });
-
-    message = await channel.send({
-      content: "@here",
-      embeds: [
-        embed,
-        metadataEmbed
-      ],
-
-      components: [
-        createLiveButton(account)
-      ],
-
-      allowedMentions: {
-        parse: ["everyone"]
-      }
-    });
+    message = await channel.send(livePayload(account, false, sessionId));
   }
 
   savedData[account.username] = {
@@ -1428,24 +1385,7 @@ async function testLiveAnnouncement(
     await getLiveChannel(client);
 
   const sent =
-    await channel.send({
-      embeds: [
-        createLiveEmbed(
-          account,
-          true
-        )
-      ],
-
-      components: [
-        createLiveButton(
-          account
-        )
-      ],
-
-      allowedMentions: {
-        parse: []
-      }
-    });
+    await channel.send(livePayload(account, true));
 
   console.log(
     `[TikTok] Test announcement sent: ${account.username}`
@@ -1508,23 +1448,7 @@ async function showTikTokStatus(
       )
     );
 
-  const embed = new EmbedBuilder()
-
-    .setColor(EMBED_COLOR)
-
-    .setTitle(
-      "Chuppys TikTok Live Status"
-    )
-
-    .setThumbnail(
-      bunny.url("live")
-    )
-
-    .setFooter({
-      text: FOOTER_TEXT
-    })
-
-    .setTimestamp();
+  const blocks = [textBlock("**Chuppys TikTok Live Status**")];
 
   for (const result of results) {
     const { account, status } = result;
@@ -1532,17 +1456,17 @@ async function showTikTokStatus(
     const label =
       status.state === "live"
 
-        ? "🟢 LIVE"
+        ? "LIVE"
 
         : status.state === "offline"
 
-          ? "⚫ OFFLINE"
+          ? "OFFLINE"
 
           : status.state === "checking"
 
-            ? "🟡 CHECKING"
+            ? "CHECKING"
 
-            : "🔴 DETECTION ERROR";
+            : "DETECTION ERROR";
 
     let value =
 
@@ -1573,44 +1497,12 @@ async function showTikTokStatus(
     value +=
       `\n[Open TikTok](${account.liveUrl})`;
 
-    embed.addFields({
-      name:
-        account.displayName,
-
-      value:
-        value.slice(0, 1024)
-    });
+    blocks.push(separator(), textBlock(`**${account.displayName}**\n${value.slice(0, 1024)}`));
   }
 
-  embed.addFields({
-    name:
-      "Configuration",
-
-    value:
-
-      `**Announcement Channel:** <#${LIVE_CHANNEL_ID}>\n` +
-
-      `**Check Delay:** ${CHECK_INTERVAL / 1000} seconds\n` +
-
-      `**API Key:** ${
-        process.env.TIKTOK_SIGN_API_KEY ||
-        process.env.SIGN_API_KEY
-          ? "Configured"
-          : "Not configured"
-      }`
-  });
-
-  await notice.edit({
-    content: "",
-
-    embeds: [
-      embed
-    ],
-
-    allowedMentions: {
-      parse: []
-    }
-  });
+  blocks.push(separator(), textBlock(`**Configuration**\n**Announcement Channel:** <#${LIVE_CHANNEL_ID}>\n**Check Delay:** ${CHECK_INTERVAL / 1000} seconds\n**API Key:** ${process.env.TIKTOK_SIGN_API_KEY || process.env.SIGN_API_KEY ? "Configured" : "Not configured"}`));
+  await notice.edit({content: null, embeds: [], flags: MessageFlags.IsComponentsV2 ?? 32768,
+    components: [{type: 17, components: blocks}], allowedMentions: {parse: []}});
 }
 
 // ============================================================
