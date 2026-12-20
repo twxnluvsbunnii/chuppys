@@ -119,7 +119,7 @@
     const GUILD_ID = process.env.DISCORD_GUILD_ID;
 
     const BRAND = ".gg/chuppys";
-    const WHITE = 0xF8E8D8; // Chuppys beige, including shared whiteEmbed helper
+    const WHITE = 0x2B2D31; // Chuppys beige, including shared whiteEmbed helper
     const EPHEMERAL = MessageFlags.Ephemeral;
     // Confirmed Chuppys thumbnail assignments; preserve customer media and log avatars.
     const CHUPPY_THUMBNAILS = Object.freeze({
@@ -911,6 +911,80 @@
       Object.defineProperty(prototype, key, { value: true });
     }
     installGrayButtonTheme();
+
+    // Clean theme: normalize outgoing bot messages across all loaded modules.
+    const cleanThemeText = value => typeof value !== 'string' ? value : value
+      .replace(/<a?:[\w]+:\d+>/g, '')
+      .replace(/[\p{Extended_Pictographic}\uFE0F\u200D\u20E3]/gu, '')
+      .replace(/[ᆞ›꒰꒱♡♥୨୧✧✦・]/gu, ' ')
+      .replace(/[ \t]{2,}/g, ' ').trim();
+    function cleanThemeEmbed(original) {
+      const e = {...original};
+      delete e.color; delete e.thumbnail;
+      if (e.footer) delete e.footer;
+      if (e.author) { e.author = {...e.author}; delete e.author.icon_url; e.author.name = cleanThemeText(e.author.name) || 'Chuppys'; }
+      if (e.image && /chuppys[-_]?footer|\/emojis\//i.test(e.image.url || '')) delete e.image;
+      for (const key of ['title','description']) if (typeof e[key] === 'string') { e[key] = cleanThemeText(e[key]); if (!e[key]) delete e[key]; }
+      if (e.fields) e.fields = e.fields.map(f => ({...f,name:cleanThemeText(f.name)||'Details',value:cleanThemeText(f.value)||'—'}));
+      return e;
+    }
+    function cleanThemeComponents(rows) {
+      return grayButtonComponents(rows).map(c => {
+        if (c.components) c.components = cleanThemeComponents(c.components);
+        if (c.accessory) c.accessory = cleanThemeComponents([c.accessory])[0];
+        if (c.type === 2) { if (c.emoji && !c.label) c.label = 'Select'; delete c.emoji; }
+        if (typeof c.label === 'string') c.label = cleanThemeText(c.label) || 'Select';
+        if (typeof c.placeholder === 'string') c.placeholder = cleanThemeText(c.placeholder) || 'Select an option';
+        if (c.options) c.options = c.options.map(o => { const n={...o,label:cleanThemeText(o.label)||'Option'};delete n.emoji;if(n.description)n.description=cleanThemeText(n.description)||undefined;return n; });
+        return c;
+      });
+    }
+    {
+      const proto = require('discord.js').MessagePayload.prototype;
+      const previous = proto.resolveBody;
+      proto.resolveBody = function (...args) {
+        const result = previous.apply(this,args);
+        const body = result.body;
+        if (body) {
+          if (Array.isArray(body.embeds)) body.embeds = body.embeds.map(cleanThemeEmbed);
+          if (Array.isArray(body.components)) body.components = cleanThemeComponents(body.components);
+        }
+        return result;
+      };
+    }
+    // Explicit owner-only migration; no reposts, no changes to customer messages.
+    let cleanMigrationRunning = false;
+    client.on(Events.MessageCreate, async message => {
+      if (!message.guild || message.author.bot || message.content.trim().toLowerCase() !== ',cleantheme' || (GUILD_ID && message.guild.id !== GUILD_ID)) return;
+      if (message.author.id !== message.guild.ownerId && !message.member?.roles.cache.has(OWNER_ROLE_ID)) return;
+      if (cleanMigrationRunning) return;
+      cleanMigrationRunning = true;
+      let updated=0, failed=0, skipped=0;
+      try {
+        const channels = await message.guild.channels.fetch();
+        for (const ch of channels.values()) {
+          if (!ch?.messages?.fetch || !ch.permissionsFor(message.guild.members.me)?.has([PermissionFlagsBits.ViewChannel,PermissionFlagsBits.ReadMessageHistory])) { skipped++; continue; }
+          let before;
+          try {
+            while (true) {
+              const batch = await ch.messages.fetch({limit:100,cache:false,...(before?{before}:{})});
+              if (!batch.size) break;
+              for (const post of batch.values()) {
+                if (post.author.id !== client.user.id || !post.editable || !post.embeds.length) continue;
+                const old = post.embeds.map(e=>e.toJSON());
+                const embeds = old.map(cleanThemeEmbed);
+                const oldRows = post.components.map(c=>c.toJSON());
+                const components = cleanThemeComponents(oldRows);
+                if (JSON.stringify(old)===JSON.stringify(embeds) && JSON.stringify(oldRows)===JSON.stringify(components)) continue;
+                try { await post.edit({embeds,components,allowedMentions:NONE});updated++; } catch(e) {failed++;console.warn('[CLEAN THEME]',post.id,e.message);}
+              }
+              const next=batch.last().id;if(next===before||batch.size<100)break;before=next;
+            }
+          } catch(e) {failed++;console.warn('[CLEAN THEME]',ch.id,e.message);}
+        }
+      } finally {cleanMigrationRunning=false;await message.channel.send({content:`Clean theme migration finished. Updated: ${updated}. Errors: ${failed}. Skipped channels: ${skipped}.`,allowedMentions:NONE}).catch(console.error);}
+    });
+
     bunny.bind(client);
 
     // ============================================================
@@ -5729,7 +5803,7 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
     function paymentRevealNote(method) {
       const name = String(method.name).toLowerCase().replace(/\s/g, "");
       if (name === "cashapp" || name === "zelle") return "Always use an accurate note describing your purchase.";
-      if (name === "paypal") return "Use your PayPal balance only and select Friends and Family for purchases.";
+      if (name === "paypal") return "Use your PayPal balance if available and select Goods and Services for purchases.";
       return method.note || "";
     }
     async function handlePrivatePayment(interaction) {
