@@ -113,26 +113,9 @@ const TICKET_BRAND_FILE = path.join(__dirname, "chuppys-footer.png");
 const TICKET_BRAND_URL = String(process.env.TICKET_BRANDING_IMAGE_URL || process.env.VOUCH_BRANDING_IMAGE_URL || "").trim();
 const TICKET_BRAND_NAME = "chuppys-ticket-footer.png";
 let warnedMissingTicketBrand = false;
-function customerTicketPayload(payload) {
-  const embeds = payload.embeds || [];
-  if (!embeds.length) return payload;
-  const imageEmbed = EmbedBuilder.from(embeds[embeds.length - 1]).setColor(0xF8E8D8);
-  if (!imageEmbed.data.thumbnail || /\/emojis\//i.test(imageEmbed.data.thumbnail.url || "")) imageEmbed.setThumbnail(bunny.url("ticket"));
-  let files = [...(payload.files || [])].filter(file => file.name !== TICKET_BRAND_NAME);
-  if (fs.existsSync(TICKET_BRAND_FILE)) {
-    imageEmbed.setImage(`attachment://${TICKET_BRAND_NAME}`);
-    files.push(new AttachmentBuilder(TICKET_BRAND_FILE, {name: TICKET_BRAND_NAME}));
-  } else if (/^https:\/\//i.test(TICKET_BRAND_URL)) {
-    imageEmbed.setImage(TICKET_BRAND_URL);
-  } else {
-    if (!warnedMissingTicketBrand) console.warn("[TICKETS] Missing chuppys-footer.png or TICKET_BRANDING_IMAGE_URL; ticket footer image omitted.");
-    warnedMissingTicketBrand = true;
-    return {...payload, embeds: [...embeds.slice(0,-1), imageEmbed]};
-  }
-  return {...payload, embeds: [...embeds.slice(0,-1), imageEmbed], ...(files.length ? {files} : {})};
-}
+function customerTicketPayload(payload) { return payload; }
 
-const WHITE = 0xF8E8D8;
+const WHITE = 0x2B2D31;
 const PREFIX = ",";
 const EPHEMERAL = MessageFlags.Ephemeral;
 const NONE = { parse: [] };
@@ -2572,7 +2555,7 @@ function refreshedControlPayload(message, components) {
   if (!message.embeds.length) return payload;
   const embeds = message.embeds.map(old => {
     const embed = EmbedBuilder.from(old).setColor(WHITE);
-    if (!old.thumbnail || /\/emojis\//i.test(old.thumbnail.url || "")) embed.setThumbnail(bunny.url("ticket"));
+    if (!old.thumbnail || /\/emojis\//i.test(old.thumbnail.url || "")) embed;
     const title = (old.title || "").replace(/^<a?:chuppyhi:\d+>\s*/i, "");
     if (title && title !== old.title) embed.setTitle(title);
     return embed;
