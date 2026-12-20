@@ -467,10 +467,9 @@
         title: "pings",
         placeholder: "choose your ping roles",
         instruction: "please choose your roles below",
-        roles: PING_ROLE_IDS,
+        roles: PING_ROLE_IDS.filter(id => id !== PING_ROLES.welcome),
 
         options: [
-          ["welc ping", PING_ROLES.welcome],
           ["annc ping", PING_ROLES.announcement],
           ["services ping", PING_ROLES.streaming],
           ["giveaway ping", PING_ROLES.giveaway],
@@ -844,6 +843,7 @@
     // Clean theme: normalize outgoing bot messages across all loaded modules.
     const cleanThemeText = value => typeof value !== 'string' ? value : value
       .replace(/<a?:[\w]+:\d+>/g, '')
+      .replace(/[0-9#*]\uFE0F?\u20E3/gu, '')
       .replace(/[\p{Extended_Pictographic}\uFE0F\u200D\u20E3]/gu, '')
       .replace(/[\p{Regional_Indicator}\p{Emoji_Modifier}]/gu, '')
       .replace(/[ᆞ›꒰꒱♡♥୨୧✧✦・]/gu, ' ')
@@ -878,7 +878,7 @@
         if (c.accessory) c.accessory = cleanThemeComponents([c.accessory])[0];
         if (c.type === 2 && c.emoji && !c.label) c.label = 'Select';
         delete c.emoji;
-        if (c.type === 10 && typeof c.content === "string") c.content = cleanThemeText(c.content) || "Details";
+        if (c.type === 10 && typeof c.content === "string") c.content = (cleanThemeText(c.content) || "Details").replace(/^(\s*)- (?=18(?:\s|$))/gm, "$1\\- ");
         if (typeof c.label === 'string') c.label = cleanThemeText(c.label) || 'Select';
         if (typeof c.placeholder === 'string') c.placeholder = cleanThemeText(c.placeholder) || 'Select an option';
         if (c.options) c.options = c.options.map(o => { const n={...o,label:cleanThemeText(o.label)||'Option'};delete n.emoji;if(n.description)n.description=cleanThemeText(n.description)||undefined;return n; });
@@ -947,6 +947,7 @@
               const batch = await ch.messages.fetch({limit:100,cache:false,...(before?{before}:{})});
               if (!batch.size) break;
               for (const post of batch.values()) {
+                for (const r of post.reactions.cache.values()) if (r.me) { try { await r.users.remove(client.user.id); reactionsRemoved++; } catch(e) { failed++; } }
                 if (post.author.id !== client.user.id || !post.editable) continue;
                 const roleType = Object.keys(ROLE_MENU_CONFIG).find(type => isRolePanelMessage(post,type));
                 if (roleType) {
@@ -969,7 +970,6 @@
                 const old = post.embeds.map(e=>e.toJSON());
                 const embeds = old.map(cleanThemeEmbed).filter(e=>e.title||e.description||e.fields?.length||e.image||e.author||e.footer);
                 const content = cleanThemeText(post.content);
-                for (const r of post.reactions.cache.values()) if (r.me) { try { await r.users.remove(client.user.id); reactionsRemoved++; } catch(e) { failed++; } }
                 const oldRows = post.components.map(c=>c.toJSON());
                 const components = cleanThemeComponents(oldRows);
                 if (!old.length && content === post.content && !removed && JSON.stringify(oldRows)===JSON.stringify(components)) continue;
@@ -2244,7 +2244,7 @@
       }
 
       const descriptions = {
-        pings: ["Get notified when new members are welcomed.", "Server announcements and updates.", "Service announcements and availability.", "New giveaways and prizes.", "Baddies stock and restocks.", "Cash-out availability and updates.", "Limited-time flash sales.", "New server partnerships.", "Adopt Me stock and updates.", "Robux stock and updates.", "MM2 stock and updates.", "Scammer alerts and safety notices.", "Limited items and restocks."],
+        pings: ["Server announcements and updates.", "Service announcements and availability.", "New giveaways and prizes.", "Baddies stock and restocks.", "Cash-out availability and updates.", "Limited-time flash sales.", "New server partnerships.", "Adopt Me stock and updates.", "Robux stock and updates.", "MM2 stock and updates.", "Scammer alerts and safety notices.", "Limited items and restocks."],
         age: ["Under 18 years old.", "18 to 20 years old.", "21 years old or older."],
         pronouns: ["She / her pronouns.", "He / him pronouns.", "They / them pronouns."],
         zone: ["Eastern time.", "Central time.", "Mountain time.", "Pacific time."]
@@ -8383,9 +8383,8 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
         }
 
         try {
-          await message.react(
-            INVITE_REACTION_EMOJI
-          );
+          // Automatic decorative invite reactions disabled.
+          return;
 
         } catch (error) {
           console.error(
