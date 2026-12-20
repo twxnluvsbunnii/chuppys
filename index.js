@@ -1096,7 +1096,7 @@
     // Keep the existing transaction module and its storage unchanged.
     // Adapt only its message listeners so existing history and rewards are reused.
     require("./transactions")(client);
-    const billFlow = require("./bill-flow")({ client, isVerificationStaff, ephemeral, whiteEmbed, NONE, GUILD_ID, sendPaymentEmbed, sendBillClientEmbed });
+    const billFlow = require("./bill-flow")({ client, isVerificationStaff, ephemeral, whiteEmbed, NONE, GUILD_ID, sendPaymentEmbed, sendBillClientEmbed, sendSelectedBillPayment });
     const ticketModule = require("./tickets");
 
     if (
@@ -5720,8 +5720,8 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
     }
     function privatePaymentRows(seller, methods, customer = "any", reveal = false) {
       const rows = [];
-      for (let i=0;i<methods.length;i+=5) rows.push(new ActionRowBuilder().addComponents(
-        methods.slice(i,i+5).map(method => new ButtonBuilder()
+      for (let i=0;i<methods.length;i+=3) rows.push(new ActionRowBuilder().addComponents(
+        methods.slice(i,i+3).map(method => new ButtonBuilder()
           .setCustomId(`${PRIVATE_PAY_PREFIX}${seller}:${customer}:${requestPaymentKey(method)}`)
           .setLabel((reveal ? "Reveal " : "") + method.name.slice(0,70)).setStyle(ButtonStyle.Secondary))));
       return rows;
@@ -5729,7 +5729,7 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
     function paymentRevealNote(method) {
       const name = String(method.name).toLowerCase().replace(/\s/g, "");
       if (name === "cashapp" || name === "zelle") return "Always use an accurate note describing your purchase.";
-      if (name === "paypal") return "Use your PayPal balance if available and select Family and Friends for purchases.";
+      if (name === "paypal") return "Use your PayPal balance only and select Friends and Family for purchases.";
       return method.note || "";
     }
     async function handlePrivatePayment(interaction) {
@@ -5747,6 +5747,13 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
       const methods = sellerPaymentMethods(seller);
       const embed = whiteEmbed(`${seller}'s payments`, "Please select a payment method below & show a screenshot after.\n\n" + methods.map(m=>`**${m.name.toLowerCase()}**`).join("\n")).setThumbnail(CHUPPY_THUMBNAILS.seller).setFooter(null);
       return channel.send({embeds:[embed],components:privatePaymentRows(seller,methods),allowedMentions:NONE,...(nonce ? {nonce,enforceNonce:true}: {})});
+    }
+    async function sendSelectedBillPayment(channel, bill) {
+      const method = paymentMethods().find(m => m.name === bill.payment);
+      if (!method) throw Error("Selected payment method unavailable; reissue the bill.");
+      const total = new Intl.NumberFormat("en-US", {style:"currency",currency:"USD"}).format(bill.total);
+      const embed = whiteEmbed(`Chuppy's ${method.name} payment`, `**Total: ${total}**\n\n*Please follow seller instructions.*`).setThumbnail(bunny.url("bill")).setFooter(null);
+      return channel.send({embeds:[embed],components:privatePaymentRows("chuppy",[method],bill.customerId,true),allowedMentions:NONE,nonce:"p"+bill.id,enforceNonce:true});
     }
     async function sendPaymentEmbed(channel, nonce) {
       return sendSellerPaymentMenu(channel,"chuppy",nonce);
@@ -6841,12 +6848,10 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
             ? "**All transaction information has been confirmed.**\nPlease send proof of payment. The seller will be asked to verify it in 60 seconds."
             : "**The customer says some information is incorrect.**\nPlease let staff know what needs to be changed. A new bill must be issued.");
 
-        const selectedMethod = original.fields.find(f=>f.name === "Transaction")?.value === "Purchase" ? paymentMethods().find(m=>m.name === original.fields.find(f=>f.name === "Payment Method")?.value) : null;
-        const paymentRequestEmbed = selectedMethod ? whiteEmbed(`Chuppy's ${selectedMethod.name} payment`, `**Total: ${original.fields.find(f=>f.name === "Total")?.value || "See bill"}**\n\n*Please follow seller instructions.*`).setThumbnail(bunny.url("bill")).setFooter(null) : null;
         if (confirmed) await billFlow.accept(message);
         await message.edit({
-          embeds: [embed, ...(confirmed && selectedMethod ? [paymentRequestEmbed] : [])],
-          components: [makeBillButtons(customerId, true), ...(confirmed && selectedMethod ? privatePaymentRows("chuppy", [selectedMethod], customerId, true) : [])],
+          embeds: [embed],
+          components: [makeBillButtons(customerId, true)],
           allowedMentions: NONE
         });
 
