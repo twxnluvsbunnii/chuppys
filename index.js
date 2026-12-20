@@ -935,17 +935,10 @@
       if (message.author.id !== message.guild.ownerId && !message.member?.roles.cache.has(OWNER_ROLE_ID)) return;
       if (cleanMigrationRunning) return;
       cleanMigrationRunning = true;
-      let updated=0, failed=0, skipped=0, renamed=0, reactionsRemoved=0;
+      let updated=0, failed=0, skipped=0, reactionsRemoved=0;
       try {
         const channels = await message.guild.channels.fetch();
         for (const ch of channels.values()) {
-          if (ch?.name && ch.manageable) {
-            const cleaned = cleanThemeText(ch.name).replace(/[\p{S}\p{P}]+/gu, '-').replace(/\s+/g, '-').replace(/-+/g, '-').replace(/^-|-$/g, '');
-            if (cleaned && cleaned !== ch.name && /[\p{Extended_Pictographic}\p{Regional_Indicator}ᆞ›꒰꒱♡♥୨୧✧✦・•│┃╭╰╮╯]/u.test(ch.name)) {
-              try { await ch.setName(cleaned, 'Owner requested clean theme'); renamed++; }
-              catch(e) { failed++; console.warn('[CLEAN CHANNEL]',ch.id,e.message); }
-            }
-          }
           if (!ch?.messages?.fetch || !ch.permissionsFor(message.guild.members.me)?.has([PermissionFlagsBits.ViewChannel,PermissionFlagsBits.ReadMessageHistory])) { skipped++; continue; }
           let before;
           try {
@@ -964,14 +957,14 @@
                 const oldRows = post.components.map(c=>c.toJSON());
                 const components = cleanThemeComponents(oldRows);
                 if (content === post.content && !removed && JSON.stringify(old)===JSON.stringify(embeds) && JSON.stringify(oldRows)===JSON.stringify(components)) continue;
-                if (!content && !embeds.length && !components.length && !keep.length) { try { await post.delete(); updated++; } catch(e) { failed++; } continue; }
+                if (!content && !embeds.length && !components.length && !keep.length) { skipped++; continue; }
                 try { await post.edit({content,embeds,components,attachments:keep.map(a=>({id:a.id})),allowedMentions:NONE});updated++; } catch(e) {failed++;console.warn('[CLEAN THEME]',post.id,e.message);}
               }
               const next=batch.last().id;if(next===before||batch.size<100)break;before=next;
             }
           } catch(e) {failed++;console.warn('[CLEAN THEME]',ch.id,e.message);}
         }
-      } finally {cleanMigrationRunning=false;await message.channel.send({content:`Clean theme migration finished. Updated: ${updated}. Renamed channels: ${renamed}. Bot reactions removed: ${reactionsRemoved}. Errors: ${failed}. Skipped channels: ${skipped}.`,allowedMentions:NONE}).catch(console.error);}
+      } finally {cleanMigrationRunning=false;await message.channel.send({content:`Clean theme migration finished. Updated: ${updated}. Channel names unchanged. Bot reactions removed: ${reactionsRemoved}. Errors: ${failed}. Skipped channels: ${skipped}.`,allowedMentions:NONE}).catch(console.error);}
     });
 
     bunny.bind(client);
