@@ -5,8 +5,8 @@ const bunny = require("./chuppy-emojis");
 const { SlashCommandBuilder, EmbedBuilder, MessageFlags, PermissionsBitField, Events } = require("discord.js");
 
 const BRAND = ".gg/chuppys";
-const WHITE = 0xF8E8D8;
-const VOUCH_BEIGE = 0xF8E8D8; // matched from the uploaded Chuppys art
+const WHITE = 0x2B2D31;
+const VOUCH_BEIGE = 0x2B2D31; // matched from the uploaded Chuppys art
 const EPHEMERAL = MessageFlags.Ephemeral;
 const CLIENT_ROLE_ID = "1550373434301878282";
 
@@ -25,7 +25,7 @@ const SELLERS = [
  ["780184708059234335", "lgm", false],
  ["1318095981031719015", "grief", false],
  ["979242820093227089", "vow", false]
-].map(([id,name,personal])=>({id,name:`ᆞ› ${name} ꒰ ꒱`,personal,plainName:name}));
+].map(([id,name,personal])=>({id,name:`${name}`,personal,plainName:name}));
 const SPECIAL_HOSTS=SELLERS.filter(s=>s.personal);
 const VOUCH_TYPES=Object.freeze({MARKET:"market",GIVEAWAY:"giveaway",INVITE:"invite",CONVERTER:"converter",MIDDLEMAN:"middleman"});
 const MARKET_TRANSACTIONS=Object.freeze({PURCHASE:"purchase",CASHOUT:"cashout"});
@@ -97,7 +97,7 @@ const vouchCommand=new SlashCommandBuilder().setName("vouch").setDescription("Su
 
 // Staff-only migration. Edits existing bot posts instead of reposting them.
 const refreshCommand=new SlashCommandBuilder().setName('refreshvouches')
- .setDescription('Refresh vouch colors, seller mentions, bunny reactions and old banners')
+ .setDescription('Refresh vouch colors, seller mentions, remove old emojis and banners')
  .setDefaultMemberPermissions(PermissionsBitField.Flags.ManageGuild)
  .addChannelOption(o=>o.setName('channel').setDescription('Optional: refresh just one vouch channel'))
  .addStringOption(o=>o.setName('before').setDescription('Optional: resume before a message ID (requires channel)'));
@@ -150,21 +150,8 @@ function findVouchRecipient(embed){
  return ids.size===1?[...ids][0]:null;
 }
 const OLD_VOUCH_REACTION_IDS = new Set(["1561094713153429746","1561197586554036318","1565501941675462719","1579970442259730473","1579949406843838495","1579995614047903795"]);
-function cleanVouchEmojiText(value){
- return typeof value === "string" ? value.replace(/<a?:[A-Za-z0-9_]+:(\d{17,20})>/g,(tag,id)=>OLD_VOUCH_REACTION_IDS.has(id)||/mocha|bear/i.test(tag)?bunny.tag("vouch"):tag) : value;
-}
-async function refreshVouchReaction(message){
- const target=bunny.id("vouch");
- let added=0,removed=0;
- if(!message.reactions.cache.some(r=>r.me&&r.emoji.id===target)){await message.react(target);added++;}
- for(const r of [...message.reactions.cache.values()]){
-  if(!r.me||r.emoji.id===target)continue;
-  if(OLD_VOUCH_REACTION_IDS.has(r.emoji.id)||/mocha|bear/i.test(r.emoji.name||"")||(!r.emoji.id&&r.emoji.name==="🤍")){
-   await r.users.remove(message.client.user.id);removed++;
-  }
- }
- return {added,removed};
-}
+function cleanVouchEmojiText(value){return typeof value==='string'?value.replace(/<a?:[A-Za-z0-9_]+:\d+>/g,'').replace(/[\p{Extended_Pictographic}\uFE0F\u200D]/gu,'').trim():value;}
+async function refreshVouchReaction(message){let removed=0;for(const r of message.reactions.cache.values())if(r.me){await r.users.remove(message.client.user.id);removed++;}return {added:0,removed};}
 function isVouchTitle(title){
  return /^(?:new vouch|(?:market|purchase|cash[ -]?out|giveaway|invite(?: challenge)?|converter|middle\s*man) vouch)$/i.test(String(title||'').replace(/<a?:[A-Za-z0-9_]+:\d+>/g,'').trim());
 }
@@ -211,12 +198,12 @@ async function refreshOneVouch(message,footerPath){
   const inUse=remaining.some(e=>[e===original&&replaceImage?replaceImage:e.image?.url,e.thumbnail?.url,e.footer?.iconURL,e.author?.iconURL].some(url=>imageName(url)===a.name));
   if(!inUse)remove.add(a.id);
  }
- let changed=newContent!==content||oldDivider.length>0||remove.size>0||!!replaceImage||original.color!==VOUCH_BEIGE||original.thumbnail?.url!==bunny.url("vouch");
+ let changed=newContent!==content||oldDivider.length>0||remove.size>0||!!replaceImage||original.color!==VOUCH_BEIGE||!!original.thumbnail;
  const embeds=remaining.map(e=>{
   const json=e.toJSON();
   if(e===original){
    json.color=VOUCH_BEIGE;
-    json.thumbnail={url:bunny.url("vouch")};
+    delete json.thumbnail;
     for(const part of [json.author,json.footer])if(part?.icon_url&&/\/emojis\//i.test(part.icon_url)){delete part.icon_url;changed=true;}
     for(const key of ["title","description"]){const cleaned=cleanVouchEmojiText(json[key]);if(cleaned!==json[key]){json[key]=cleaned;changed=true;}}
     for(const f of json.fields||[])for(const key of ["name","value"]){const cleaned=cleanVouchEmojiText(f[key]);if(cleaned!==f[key]){f[key]=cleaned;changed=true;}}
@@ -298,7 +285,7 @@ async function registerVouch(client){
 }
 
 function makeClientRequiredEmbed(){
- return new EmbedBuilder().setColor(WHITE).setThumbnail(bunny.url("verify")).setDescription("You need the **client** role to submit a vouch!\n\nThank you for shopping at **.gg/chuppys**.\n\nPlease visit the client verification message and click the **client** button to receive your role.\n\nOnce you have the role, you can use `/vouch` successfully.").setFooter({text:BRAND});
+ return new EmbedBuilder().setColor(WHITE).setDescription("You need the **client** role to submit a vouch!\n\nThank you for shopping at **.gg/chuppys**.\n\nPlease visit the client verification message and click the **client** button to receive your role.\n\nOnce you have the role, you can use `/vouch` successfully.").setFooter({text:BRAND});
 }
 
 function validateVouch({sellerId,userId,rating,proof,vouchType,transaction,items,conversion,fee,trade,feedback}){
@@ -356,7 +343,7 @@ function makeVouchEmbed({sellerId,userId,rating,proof,vouchType,transaction,item
 **proof:** 📎 ${safeText(proof.name||"Vouch proof",200)}
 
 *thank you for vouching! shop again ♡*`;
- const embed=new EmbedBuilder().setColor(VOUCH_BEIGE).setTitle("NEW VOUCH").setDescription(description).setThumbnail(bunny.url("vouch")).setTimestamp();
+ const embed=new EmbedBuilder().setColor(VOUCH_BEIGE).setTitle("NEW VOUCH").setDescription(description).setTimestamp();
  return embed.setImage(proof.url);
 }
 
