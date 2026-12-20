@@ -873,6 +873,7 @@
     }
     function cleanThemeComponents(rows) {
       return grayButtonComponents(rows).map(c => {
+        if (c.type === 17) delete c.accent_color;
         if (c.components) c.components = cleanThemeComponents(c.components);
         if (c.accessory) c.accessory = cleanThemeComponents([c.accessory])[0];
         if (c.type === 2 && c.emoji && !c.label) c.label = 'Select';
@@ -949,11 +950,20 @@
                 if (post.author.id !== client.user.id || !post.editable) continue;
                 const roleType = Object.keys(ROLE_MENU_CONFIG).find(type => isRolePanelMessage(post,type));
                 if (roleType) {
+                  if (ch.id === ROLES_CHANNEL_ID) continue; // use refreshroles to consolidate safely
                   try { await post.edit({...makeRolePanel(roleType),content:null,embeds:[]}); updated++; }
                   catch(e) { failed++; console.warn('[ROLE THEME]',post.id,e.message); }
                   continue;
                 }
-                if (post.flags?.has(32768)) { skipped++; continue; }
+                if (post.flags?.has(32768)) {
+                  const original = post.components.map(c=>c.toJSON());
+                  const components = cleanThemeComponents(original);
+                  if (JSON.stringify(original)!==JSON.stringify(components)) {
+                    try { await post.edit({components,allowedMentions:NONE}); updated++; }
+                    catch(e) { failed++; console.warn('[V2 THEME]',post.id,e.message); }
+                  }
+                  continue;
+                }
                 const keep = [...post.attachments.values()].filter(a=>!isThemeBrandFile(a));
                 const removed = keep.length !== post.attachments.size;
                 const old = post.embeds.map(e=>e.toJSON());
@@ -962,7 +972,7 @@
                 for (const r of post.reactions.cache.values()) if (r.me) { try { await r.users.remove(client.user.id); reactionsRemoved++; } catch(e) { failed++; } }
                 const oldRows = post.components.map(c=>c.toJSON());
                 const components = cleanThemeComponents(oldRows);
-                if (content === post.content && !removed && JSON.stringify(old)===JSON.stringify(embeds) && JSON.stringify(oldRows)===JSON.stringify(components)) continue;
+                if (!old.length && content === post.content && !removed && JSON.stringify(oldRows)===JSON.stringify(components)) continue;
                 if (!content && !embeds.length && !components.length && !keep.length) { skipped++; continue; }
                 try { await post.edit({content,embeds,components,attachments:keep.map(a=>({id:a.id})),allowedMentions:NONE});updated++; } catch(e) {failed++;console.warn('[CLEAN THEME]',post.id,e.message);}
               }
@@ -2206,14 +2216,8 @@
     // ============================================================
 
     function makeRolePanel(type) {
-      const config = ROLE_MENU_CONFIG[type];
-      if (!config) throw new Error(`Unknown role panel: ${type}`);
-      const labels = config.options.map(([label]) => cleanThemeText(label));
-      return {...cleanRolePanel(config.title, labels.join("\n"), [
-        {type:14,divider:true,spacing:1},
-        {type:10,content:cleanThemeText(config.instruction)},
-        makeRoleDropdown(type).toJSON()
-      ]), attachments:[]};
+      return {...cleanRolePanel("Select your roles", `Select your roles before verifying at <#${VERIFY_CHANNEL_ID}>.`,
+        ["pings", "pronouns", "age", "zone"].map(key => makeRoleDropdown(key).toJSON())), attachments:[]};
     }
 
     // ============================================================
@@ -2239,18 +2243,19 @@
         );
       }
 
-      const options =
-        config.options.map(
-          ([label, value]) => ({
-            label,
-            value
-          })
-        );
+      const descriptions = {
+        pings: ["Get notified when new members are welcomed.", "Server announcements and updates.", "Service announcements and availability.", "New giveaways and prizes.", "Baddies stock and restocks.", "Cash-out availability and updates.", "Limited-time flash sales.", "New server partnerships.", "Adopt Me stock and updates.", "Robux stock and updates.", "MM2 stock and updates.", "Scammer alerts and safety notices.", "Limited items and restocks."],
+        age: ["Under 18 years old.", "18 to 20 years old.", "21 years old or older."],
+        pronouns: ["She / her pronouns.", "He / him pronouns.", "They / them pronouns."],
+        zone: ["Eastern time.", "Central time.", "Mountain time.", "Pacific time."]
+      };
+      const placeholders = {pings:"Get your pings here",pronouns:"Get your pronouns here",age:"Get your ages here",zone:"Get your time zones here"};
+      const options = config.options.map(([label,value],i) => ({label:cleanThemeText(label),value,description:descriptions[type][i]}));
 
       const menu =
         new StringSelectMenuBuilder()
           .setCustomId(config.customId)
-          .setPlaceholder(config.placeholder)
+          .setPlaceholder(placeholders[type])
           .setMinValues(0)
           .setMaxValues(
             config.maxValues || options.length
@@ -2384,7 +2389,7 @@
         channel,
 
         message =>
-          isRolePanelMessage(message, type),
+          Object.keys(ROLE_MENU_CONFIG).some(key => isRolePanelMessage(message, key)),
 
         makeRolePanel(type),
 
@@ -2449,54 +2454,13 @@
     // ============================================================
 
     async function refreshAllRolePanels(guild) {
-      const types = [
-        "pings",
-        "age",
-        "pronouns",
-        "zone"
-      ];
-
-      const results = [];
-
-      for (const type of types) {
-        const key =
-          `${guild.id}:${type}`;
-
-        if (!lock(locks.role, key)) {
-          continue;
-        }
-
-        try {
-          const result =
-            await postRolePanel(guild, type);
-
-          results.push({
-            type,
-            success: true,
-            updated: result.updated
-          });
-
-          console.log(
-            `[ROLE REFRESH] ${type} completed.`
-          );
-
-        } catch (error) {
-          console.error(
-            `[ROLE REFRESH] ${type}:`,
-            error
-          );
-
-          results.push({
-            type,
-            success: false
-          });
-
-        } finally {
-          locks.role.delete(key);
-        }
+      try {
+        const result = await postRolePanel(guild, "pings");
+        return [{type:"all roles",success:true,updated:result.updated}];
+      } catch (error) {
+        console.error("[ROLE REFRESH]",error);
+        return [{type:"all roles",success:false}];
       }
-
-      return results;
     }
 
     async function handleRefreshRolesCommand(message) {
