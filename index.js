@@ -464,83 +464,83 @@
     const ROLE_MENU_CONFIG = {
       pings: {
         customId: ROLE_MENU_IDS.pings,
-        title: "ᆞ› pings ꒰ ꒱",
+        title: "pings",
         placeholder: "choose your ping roles",
         instruction: "please choose your roles below",
         roles: PING_ROLE_IDS,
 
         options: [
-          ["ᆞ› welc ping ꒰ ꒱", PING_ROLES.welcome],
-          ["ᆞ› annc ping ꒰ ꒱", PING_ROLES.announcement],
-          ["ᆞ› services ping ꒰ ꒱", PING_ROLES.streaming],
-          ["ᆞ› giveaway ping ꒰ ꒱", PING_ROLES.giveaway],
-          ["ᆞ› baddies ping ꒰ ꒱", PING_ROLES.stock],
-          ["ᆞ› cashout ping ꒰ ꒱", PING_ROLES.cashout],
-          ["ᆞ› flash sale ping ꒰ ꒱", PING_ROLES.flashsale],
-          ["ᆞ› partnership ping ꒰ ꒱", PING_ROLES.partnership],
-          ["ᆞ› adopt me ping ꒰ ꒱", PING_ROLES.adoptme],
-          ["ᆞ› robux ping ꒰ ꒱", PING_ROLES.robux],
-          ["ᆞ› mm2 ping ꒰ ꒱", PING_ROLES.mm2],
-          ["ᆞ› scammer ping ꒰ ꒱", PING_ROLES.scammer],
-          ["ᆞ› limiteds ping ꒰ ꒱", PING_ROLES.limiteds]
+          ["welc ping", PING_ROLES.welcome],
+          ["annc ping", PING_ROLES.announcement],
+          ["services ping", PING_ROLES.streaming],
+          ["giveaway ping", PING_ROLES.giveaway],
+          ["baddies ping", PING_ROLES.stock],
+          ["cashout ping", PING_ROLES.cashout],
+          ["flash sale ping", PING_ROLES.flashsale],
+          ["partnership ping", PING_ROLES.partnership],
+          ["adopt me ping", PING_ROLES.adoptme],
+          ["robux ping", PING_ROLES.robux],
+          ["mm2 ping", PING_ROLES.mm2],
+          ["scammer ping", PING_ROLES.scammer],
+          ["limiteds ping", PING_ROLES.limiteds]
         ],
 
         success:
-          "ᆞ› your ping roles have been updated ꒰ ꒱"
+          "your ping roles have been updated"
       },
 
       age: {
         customId: ROLE_MENU_IDS.age,
-        title: "ᆞ› age ꒰ ꒱",
+        title: "age",
         placeholder: "choose your age",
         instruction: "please choose your age below",
         roles: AGE_ROLE_IDS,
         maxValues: 1,
 
         options: [
-          ["ᆞ› - 18 ꒰ ꒱", AGE_ROLES.under18],
-          ["ᆞ› 18 - 20 ꒰ ꒱", AGE_ROLES.age18to20],
-          ["ᆞ› 21 + ꒰ ꒱", AGE_ROLES.age21plus]
+          ["- 18", AGE_ROLES.under18],
+          ["18 - 20", AGE_ROLES.age18to20],
+          ["21 +", AGE_ROLES.age21plus]
         ],
 
         success:
-          "ᆞ› your age role has been updated ꒰ ꒱"
+          "your age role has been updated"
       },
 
       pronouns: {
         customId: ROLE_MENU_IDS.pronouns,
-        title: "ᆞ› pronouns ꒰ ꒱",
+        title: "pronouns",
         placeholder: "choose your pronouns",
         instruction: "please choose your pronouns below",
         roles: PRONOUN_ROLE_IDS,
 
         options: [
-          ["ᆞ› she her ꒰ ꒱", PRONOUN_ROLES.sheher],
-          ["ᆞ› he him ꒰ ꒱", PRONOUN_ROLES.hehim],
-          ["ᆞ› they them ꒰ ꒱", PRONOUN_ROLES.theythem]
+          ["she her", PRONOUN_ROLES.sheher],
+          ["he him", PRONOUN_ROLES.hehim],
+          ["they them", PRONOUN_ROLES.theythem]
         ],
 
         success:
-          "ᆞ› your pronoun roles have been updated ꒰ ꒱"
+          "your pronoun roles have been updated"
       },
 
       zone: {
         customId: ROLE_MENU_IDS.zone,
-        title: "ᆞ› time zones ꒰ ꒱",
+        title: "time zones",
         placeholder: "choose your time zone",
         instruction: "please choose your time zone below",
         roles: TIMEZONE_ROLE_IDS,
         maxValues: 1,
 
         options: [
-          ["ᆞ› est ꒰ ꒱", TIMEZONE_ROLES.est],
-          ["ᆞ› cst ꒰ ꒱", TIMEZONE_ROLES.cst],
-          ["ᆞ› mst ꒰ ꒱", TIMEZONE_ROLES.mst],
-          ["ᆞ› pst ꒰ ꒱", TIMEZONE_ROLES.pst]
+          ["est", TIMEZONE_ROLES.est],
+          ["cst", TIMEZONE_ROLES.cst],
+          ["mst", TIMEZONE_ROLES.mst],
+          ["pst", TIMEZONE_ROLES.pst]
         ],
 
         success:
-          "ᆞ› your time zone role has been updated ꒰ ꒱"
+          "your time zone role has been updated"
       }
     };
 
@@ -563,7 +563,7 @@
     const BOOSTER_PERKS_CHANNEL_ID = "1573961905540964352";
 
     const BOOSTER_PERKS_TITLE =
-      "ᆞ› booster perks ꒰ ꒱";
+      "booster perks";
 
     const BOOSTER_PERKS_COMMANDS = [
       ",boosterperks",
@@ -860,10 +860,12 @@
     function cleanThemeEmbed(original) {
       const e = {...original};
       delete e.color; delete e.thumbnail;
-      if (e.footer) delete e.footer;
+      // Internal routing and archive markers must remain readable by the bot.
+      if (e.footer && !/CHUPPYS_|Question User ID:|VOUCH_ORIGIN|Private Ticket Storage/i.test(e.footer.text || '')) delete e.footer;
       if (e.author) { e.author = {...e.author}; delete e.author.icon_url; e.author.name = cleanThemeText(e.author.name) || 'Chuppys'; }
       if (e.image && isThemeBrandImage(e.image.url)) delete e.image;
       for (const key of ['title','description']) if (typeof e[key] === 'string') { e[key] = cleanThemeText(e[key]); if (!e[key]) delete e[key]; }
+      if (e.title && e.description && !/^[─━]{5,}/.test(e.description) && !e.description.includes('────────────────────') && e.description.length < 4050 && !e.footer) e.description = '────────────────────\n' + e.description;
       if (e.fields) e.fields = e.fields.map(f => ({...f,name:cleanThemeText(f.name)||'Details',value:cleanThemeText(f.value)||'—'}));
       return e;
     }
@@ -891,7 +893,8 @@
         const result = previous.apply(this,args);
         const body = result.body;
         if (body) {
-          if (Array.isArray(body.embeds)) body.embeds = body.embeds.map(cleanThemeEmbed);
+          if (typeof body.content === 'string') body.content = cleanThemeText(body.content);
+          if (Array.isArray(body.embeds)) body.embeds = body.embeds.map(cleanThemeEmbed).filter(e=>e.title||e.description||e.fields?.length||e.image||e.author||e.footer);
           if (Array.isArray(body.components)) body.components = cleanThemeComponents(body.components);
         }
         return result;
@@ -919,12 +922,14 @@
                 const keep = [...post.attachments.values()].filter(a=>!isThemeBrandFile(a));
                 const removed = keep.length !== post.attachments.size;
                 const old = post.embeds.map(e=>e.toJSON());
-                const embeds = old.map(cleanThemeEmbed);
+                const embeds = old.map(cleanThemeEmbed).filter(e=>e.title||e.description||e.fields?.length||e.image||e.author||e.footer);
+                const content = cleanThemeText(post.content);
+                for (const r of post.reactions.cache.values()) if (r.me && r.emoji.id && /chuppy|mocha|bear/i.test(r.emoji.name||"")) await r.users.remove(client.user.id).catch(()=>{});
                 const oldRows = post.components.map(c=>c.toJSON());
                 const components = cleanThemeComponents(oldRows);
-                if (!removed && JSON.stringify(old)===JSON.stringify(embeds) && JSON.stringify(oldRows)===JSON.stringify(components)) continue;
-                if (!post.content && !embeds.length && !components.length && !keep.length) { try { await post.delete(); updated++; } catch(e) { failed++; } continue; }
-                try { await post.edit({embeds,components,attachments:keep.map(a=>({id:a.id})),allowedMentions:NONE});updated++; } catch(e) {failed++;console.warn('[CLEAN THEME]',post.id,e.message);}
+                if (content === post.content && !removed && JSON.stringify(old)===JSON.stringify(embeds) && JSON.stringify(oldRows)===JSON.stringify(components)) continue;
+                if (!content && !embeds.length && !components.length && !keep.length) { try { await post.delete(); updated++; } catch(e) { failed++; } continue; }
+                try { await post.edit({content,embeds,components,attachments:keep.map(a=>({id:a.id})),allowedMentions:NONE});updated++; } catch(e) {failed++;console.warn('[CLEAN THEME]',post.id,e.message);}
               }
               const next=batch.last().id;if(next===before||batch.size<100)break;before=next;
             }
@@ -3808,14 +3813,7 @@
     // ============================================================
 
     // Use the Chuppys bunny reaction on vouches.
-    async function reactToVouch(message) {
-      if (!looksLikeVouch(message)) return;
-      try {
-        await message.react(bunny.id("vouch"));
-      } catch (error) {
-        console.error(`[VOUCH REACTION] ${message.id}:`, error.message);
-      }
-    }
+    async function reactToVouch(message) { return; }
 
     // Staff can replace the bot's legacy reactions with the Chuppys bunny.
     const heartCleanupLocks = new Set();
@@ -3828,7 +3826,7 @@
       heartCleanupLocks.add(guild.id);
       let removed = 0, restored = 0, scanned = 0, failed = 0;
       try {
-        await reply("Replacing this bot's legacy vouch reactions with the Chuppys bunny.");
+        await reply("Removing this bot's legacy vouch reactions.");
         for (const id of new Set(VOUCH_SOURCE_CHANNEL_IDS)) {
           try {
             const channel = await guild.channels.fetch(id);
@@ -3840,12 +3838,8 @@
               for (const post of batch.values()) {
                 scanned++;
                 if (!looksLikeVouch(post)) continue;
-                if (!post.reactions.cache.some(r => r.me && r.emoji.id === bunny.id("vouch"))) {
-                  try { await post.react(bunny.id("vouch")); restored++; }
-                  catch (error) { failed++; console.warn("[VOUCH REACTION REFRESH]", post.id, error.message); continue; }
-                }
                 for (const reaction of post.reactions.cache.values()) {
-                  if (!reaction.me || !looksLikeVouch(post) || reaction.emoji.id === bunny.id("vouch") || !(OLD_VOUCH_REACTION_IDS.has(reaction.emoji.id) || /mocha|bear/i.test(reaction.emoji.name || "") || (!reaction.emoji.id && reaction.emoji.name === String.fromCodePoint(0x1f90d)))) continue;
+                  if (!reaction.me || !looksLikeVouch(post) || !(OLD_VOUCH_REACTION_IDS.has(reaction.emoji.id) || /mocha|bear/i.test(reaction.emoji.name || "") || (!reaction.emoji.id && reaction.emoji.name === String.fromCodePoint(0x1f90d)))) continue;
                   try {
                     await reaction.users.remove(client.user.id);
                     removed++;
@@ -3859,7 +3853,7 @@
             }
           } catch (error) { failed++; console.warn("[HEART CLEANUP]", id, error.message); }
         }
-        await reply(`Vouch reaction refresh finished. Bunny reactions added: ${restored}. Old bot reactions removed: ${removed}. Messages checked: ${scanned}. Errors: ${failed}. Member reactions were left untouched.`);
+        await reply(`Vouch reaction refresh finished. Old bot reactions removed: ${removed}. Messages checked: ${scanned}. Errors: ${failed}. Member reactions were left untouched.`);
       } finally { heartCleanupLocks.delete(guild.id); }
     }
 
@@ -6734,7 +6728,7 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
 
       const price = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" }).format(amount);
       const embed = whiteEmbed(
-        "ᆞ› chuppy request ꒰ ꒱",
+        "chuppy request",
         `Payment requested from <@${customer.id}>.\n\n` +
         `**Amount due:** ${price} USD\n` +
         (reason ? `**For:** ${safeText(reason, 1000)}\n` : "") +
@@ -6797,7 +6791,7 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
       }).format(total);
 
       const embed = whiteEmbed(
-        "ᆞ› chuppy bill ꒰ ꒱",
+        "chuppy bill",
         "Please review your transaction information below.\n\n" +
         "**Is all this information correct?**\nIf so, press **Yes**. Otherwise, press **No**."
       )
