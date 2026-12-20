@@ -947,6 +947,12 @@
               if (!batch.size) break;
               for (const post of batch.values()) {
                 if (post.author.id !== client.user.id || !post.editable) continue;
+                const roleType = Object.keys(ROLE_MENU_CONFIG).find(type => isRolePanelMessage(post,type));
+                if (roleType) {
+                  try { await post.edit({...makeRolePanel(roleType),content:null,embeds:[]}); updated++; }
+                  catch(e) { failed++; console.warn('[ROLE THEME]',post.id,e.message); }
+                  continue;
+                }
                 if (post.flags?.has(32768)) { skipped++; continue; }
                 const keep = [...post.attachments.values()].filter(a=>!isThemeBrandFile(a));
                 const removed = keep.length !== post.attachments.size;
@@ -2199,25 +2205,15 @@
     // SELF ROLE EMBEDS
     // ============================================================
 
-    function makeRoleEmbed(type) {
-      const config =
-        ROLE_MENU_CONFIG[type];
-
-      if (!config) {
-        throw new Error(
-          `Unknown role panel: ${type}`
-        );
-      }
-
-      return whiteEmbed(
-        config.title,
-
-        config.roles
-          .map(id => `<@&${id}>`)
-          .join("\n\n") +
-
-        `\n\n${config.instruction}`
-      );
+    function makeRolePanel(type) {
+      const config = ROLE_MENU_CONFIG[type];
+      if (!config) throw new Error(`Unknown role panel: ${type}`);
+      const labels = config.options.map(([label]) => cleanThemeText(label));
+      return {...cleanRolePanel(config.title, labels.join("\n"), [
+        {type:14,divider:true,spacing:1},
+        {type:10,content:cleanThemeText(config.instruction)},
+        makeRoleDropdown(type).toJSON()
+      ]), attachments:[]};
     }
 
     // ============================================================
@@ -2289,10 +2285,8 @@
         return false;
       }
 
-      const components =
-        message.components.flatMap(
-          row => row.components || []
-        );
+      const flatten = rows => rows.flatMap(row => [row, ...flatten(row.components || [])]);
+      const components = flatten(message.components || []);
 
       // Exact dropdown ID.
 
@@ -2392,19 +2386,7 @@
         message =>
           isRolePanelMessage(message, type),
 
-        {
-          content: "",
-
-          embeds: [
-            makeRoleEmbed(type)
-          ],
-
-          components: [
-            makeRoleDropdown(type)
-          ],
-
-          allowedMentions: NONE
-        },
+        makeRolePanel(type),
 
         Infinity
       );
@@ -4986,7 +4968,7 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
       let embed = restyleLegacyEmbed(old);
       let components = refreshPanelComponents(message.components || []);
       if (kind === "verify") { embed = makeVerificationEmbed(); components = [makeVerificationButton()]; }
-      else if (kind.startsWith("role:")) { const type = kind.slice(5); embed = makeRoleEmbed(type); components = [makeRoleDropdown(type)]; }
+      else if (kind.startsWith("role:")) { return {kind,payload:{...makeRolePanel(kind.slice(5)),content:null,embeds:[]}}; }
       else if (kind.startsWith("tutorial:")) { embed = makeVouchTutorialEmbed(kind.slice(9)); }
       else if (kind === "client") { embed = makeClientEmbed(); components = [makeClientButton()]; }
       // Do not replace meaningful images. A decorative emoji image may be removed.
