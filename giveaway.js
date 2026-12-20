@@ -4,7 +4,7 @@ const {randomInt}=require('node:crypto');
 const {SlashCommandBuilder,EmbedBuilder,ActionRowBuilder,ButtonBuilder,ButtonStyle,MessageFlags,Events,ChannelType}=require('discord.js');
 const prefix='chuppys_giveaway:';
 const LOYAL_ROYAL='1567054817149325464';
-const BEIGE=0xF8E8D8;
+const BEIGE=0x2B2D31;
 const FOOTER_NAME='chuppys-footer.png';
 const FOOTER_PATH=path.join(__dirname,FOOTER_NAME);
 const FOOTER_URL=String(process.env.TICKET_BRANDING_IMAGE_URL||process.env.VOUCH_BRANDING_IMAGE_URL||'').trim();
@@ -17,7 +17,7 @@ command.addSubcommand(s=>s.setName('reroll').setDescription('Replace one winner,
  .addStringOption(o=>o.setName('winner_id').setDescription('ID of unclaimed winner who left the server; optional').setMaxLength(22)));
 command.addSubcommand(s=>s.setName('restore').setDescription('Restore a deleted giveaway without losing entries').addStringOption(o=>o.setName('message_id').setDescription('Original giveaway message ID').setRequired(true)));
 command.addSubcommand(s=>s.setName('list').setDescription('List active giveaways'));
-command.addSubcommand(s=>s.setName('refresh').setDescription('Refresh giveaway styling without changing entries or winners').addStringOption(o=>o.setName('message_id').setDescription('One giveaway ID; leave blank to refresh all active giveaways')));
+command.addSubcommand(s=>s.setName('refresh').setDescription('Refresh giveaway styling without changing entries or winners').addStringOption(o=>o.setName('message_id').setDescription('One giveaway ID; leave blank to refresh all saved giveaways')));
 module.exports={command,init({client,isVerificationStaff,roleId,emojiId,thumbnail,brand,guildId}){
 const dir=process.env.GIVEAWAY_DATA_DIR||process.env.SPENDING_DATA_DIR||process.env.BILL_DATA_DIR||__dirname;fs.mkdirSync(dir,{recursive:true});
 const file=path.join(dir,'giveaways.json'), data=fs.existsSync(file)?JSON.parse(fs.readFileSync(file,'utf8')):{};
@@ -28,19 +28,12 @@ function payload(g,existing=null){
  const active=g.status==='active', extra=g.extraEntries||[];
  const row=new ActionRowBuilder().addComponents(new ButtonBuilder().setCustomId(prefix+'entry').setLabel('Join').setStyle(ButtonStyle.Secondary).setDisabled(!active));
  if(g.allowExtra) row.addComponents(new ButtonBuilder().setCustomId(prefix+'extra').setLabel('Extra Entry').setStyle(ButtonStyle.Secondary).setDisabled(!active));
- const embed=new EmbedBuilder().setColor(BEIGE).setTitle(active?'giveaway':g.status==='cancelled'?'Giveaway cancelled':'Giveaway ended').setDescription(`**Prize:** ${clean(g.prize)}\n\n**Hosted by:** <@${g.host}>\n**Scheduled end:** <t:${Math.floor(g.end/1000)}:R>\n**Entries:** ${g.entries.length+extra.length}\n**Winners:** ${active?g.count:(g.winners||[]).map(id=>`<@${id}>`).join(', ')||'None'}${g.role?`\n**Required role:** <@&${g.role}>`:''}${g.allowExtra?`\n**Extra entry:** <@&${LOYAL_ROYAL}>` : ''}${active?'\n\nClick Join to enter!':''}`);
- embed.setThumbnail('https://cdn.discordapp.com/emojis/1579969883146424542.png?size=128&quality=lossless');
- const result={embeds:[embed],components:[row],allowedMentions:none};
- const previous=existing?.attachments ? [...existing.attachments.values()] : [];
- const oldFooter=previous.find(a=>a.name===FOOTER_NAME);
- if(fs.existsSync(FOOTER_PATH)){
-  embed.setImage(`attachment://${FOOTER_NAME}`);
-  // Retain a single existing footer to avoid re-uploading it on every entry.
-  if(!oldFooter)result.files=[{attachment:FOOTER_PATH,name:FOOTER_NAME}];
- }else if(oldFooter){embed.setImage(`attachment://${FOOTER_NAME}`);}
- else if(/^https:\/\//i.test(FOOTER_URL)){embed.setImage(FOOTER_URL);}
- else {embed.setFooter({text:brand||'.gg/chuppys'});}
- if(existing)result.attachments=previous.filter(a=>a.name!==FOOTER_NAME||a.id===oldFooter?.id).map(a=>({id:a.id}));
+ const time=Math.floor(g.end/1000);
+ const status=active?'This giveaway is active':g.status==='cancelled'?'This giveaway was cancelled':'This giveaway has ended';
+ const winners=(g.winners||[]).map(id=>`> <@${id}>`).join('\n')||'None';
+ const embed=new EmbedBuilder().setTitle(clean(g.prize)).setDescription(`${status}\n\n────────────────────\n**${active?'Ends':'Ended'}:** <t:${time}:R> (<t:${time}:F>)\n**Entries:** ${g.entries.length+extra.length}\n**Hosted by:** <@${g.host}>${g.role?`\n**Required role:** <@&${g.role}>`:''}${g.allowExtra?`\n**Extra entry:** <@&${LOYAL_ROYAL}>`:''}\n\n**Winners**\n${active?g.count:winners}`);
+ const result={embeds:[embed],components:active?[row]:[],allowedMentions:none};
+ if(existing)result.attachments=[...existing.attachments.values()].filter(a=>a.name!==FOOTER_NAME).map(a=>({id:a.id}));
  return result;
 }
 async function publish(g){
@@ -100,7 +93,7 @@ async function refreshOne(g){
  finally{busy.delete(g.id);}
 }
 async function refreshMany(guild,requested){
- const list=Object.values(data).filter(g=>g.guild===guild&&(requested?(g.id===requested||(g.restoredFrom||[]).includes(requested)):g.status==='active'));
+ const list=Object.values(data).filter(g=>g.guild===guild&&(requested?(g.id===requested||(g.restoredFrom||[]).includes(requested)):true));
  const result={updated:0,skipped:0,failed:0,total:list.length};
  for(const g of list)result[await refreshOne(g)]++;
  return result;
