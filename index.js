@@ -816,7 +816,7 @@
       return components.map(component => {
         if (!component || typeof component !== "object") return component;
         const copy = { ...component };
-        if (copy.type === 2 && [1, 2, 3, 4].includes(copy.style)) copy.style = ButtonStyle.Secondary;
+        if (copy.type === 2 && [1, 2, 3].includes(copy.style)) copy.style = ButtonStyle.Secondary;
         if (Array.isArray(copy.components)) copy.components = grayButtonComponents(copy.components);
         if (copy.accessory) copy.accessory = grayButtonComponents([copy.accessory])[0];
         return copy;
@@ -845,7 +845,10 @@
     const cleanThemeText = value => typeof value !== 'string' ? value : value
       .replace(/<a?:[\w]+:\d+>/g, '')
       .replace(/[\p{Extended_Pictographic}\uFE0F\u200D\u20E3]/gu, '')
+      .replace(/[\p{Regional_Indicator}\p{Emoji_Modifier}]/gu, '')
       .replace(/[ᆞ›꒰꒱♡♥୨୧✧✦・]/gu, ' ')
+      .replace(/^\s*[─━—–_\-⎯═]{5,}\s*$/gm, '')
+      .replace(/\n{3,}/g, '\n\n')
       .replace(/[ \t]{2,}/g, ' ').trim();
     function isThemeBrandImage(url) {
       if (!url) return false;
@@ -865,15 +868,16 @@
       if (e.author) { e.author = {...e.author}; delete e.author.icon_url; e.author.name = cleanThemeText(e.author.name) || 'Chuppys'; }
       if (e.image && isThemeBrandImage(e.image.url)) delete e.image;
       for (const key of ['title','description']) if (typeof e[key] === 'string') { e[key] = cleanThemeText(e[key]); if (!e[key]) delete e[key]; }
-      if (e.title && e.description && !/^[─━]{5,}/.test(e.description) && !e.description.includes('────────────────────') && e.description.length < 4050 && !e.footer) e.description = '────────────────────\n' + e.description;
-      if (e.fields) e.fields = e.fields.map(f => ({...f,name:cleanThemeText(f.name)||'Details',value:cleanThemeText(f.value)||'—'}));
+      if (e.fields) e.fields = e.fields.map(f => ({...f,name:cleanThemeText(f.name)||'Details',value:cleanThemeText(f.value)||'None'}));
       return e;
     }
     function cleanThemeComponents(rows) {
       return grayButtonComponents(rows).map(c => {
         if (c.components) c.components = cleanThemeComponents(c.components);
         if (c.accessory) c.accessory = cleanThemeComponents([c.accessory])[0];
-        if (c.type === 2) { if (c.emoji && !c.label) c.label = 'Select'; delete c.emoji; }
+        if (c.type === 2 && c.emoji && !c.label) c.label = 'Select';
+        delete c.emoji;
+        if (c.type === 10 && typeof c.content === "string") c.content = cleanThemeText(c.content) || "Details";
         if (typeof c.label === 'string') c.label = cleanThemeText(c.label) || 'Select';
         if (typeof c.placeholder === 'string') c.placeholder = cleanThemeText(c.placeholder) || 'Select an option';
         if (c.options) c.options = c.options.map(o => { const n={...o,label:cleanThemeText(o.label)||'Option'};delete n.emoji;if(n.description)n.description=cleanThemeText(n.description)||undefined;return n; });
@@ -896,6 +900,30 @@
           if (typeof body.content === 'string') body.content = cleanThemeText(body.content);
           if (Array.isArray(body.embeds)) body.embeds = body.embeds.map(cleanThemeEmbed).filter(e=>e.title||e.description||e.fields?.length||e.image||e.author||e.footer);
           if (Array.isArray(body.components)) body.components = cleanThemeComponents(body.components);
+          // Convert display-only messages; do not convert routing/archive embeds.
+          const displayOnly = e => !e.footer && !e.image && !e.video && !e.url && !e.author &&
+            /^(?:Client Transactions History|Calculator|Timer Created|Timer Completed|Your Timers|(?:chuppy|dman|vynx)'s (?:payments|Cash App|PayPal|Venmo|Chime|Apple Pay|Zelle)(?: payment)?)$/i.test(e.title || /^\*\*([^*\n]+)\*\*/.exec(e.description || '')?.[1] || '');
+          if (body.embeds?.length && body.embeds.every(displayOnly) && (!body.components?.length || body.components.every(c=>c.type===1 && c.components?.every(b=>b.type===2 && (b.custom_id?.startsWith("chuppys_privatepay:") || b.style===5)))) && !body.attachments?.length && !this.options?.files?.length && !(Number(body.flags || 0) & 32768)) {
+            const text = content => ({type:10,content});
+            const separator = () => ({type:14,divider:true,spacing:1});
+            const containers = body.embeds.map(e => {
+              let description = e.description || '';
+              const heading = e.title || /^\*\*([^*\n]+)\*\*/.exec(description)?.[1];
+              if (!e.title) description = description.replace(/^\*\*[^*\n]+\*\*\s*/, '');
+              const parts = [text('**'+heading+'**')];
+              const detail = [description,...(e.fields || []).map(f=>'**'+f.name+'**\n'+f.value)].filter(Boolean).join('\n\n');
+              if (detail) parts.push(separator(),text(detail));
+              if(e.timestamp) parts.push(text('<t:'+Math.floor(Date.parse(e.timestamp)/1000)+':f>'));
+              return {type:17,components:parts};
+            });
+            if (containers.every(c=>c.components.every(x=>x.type!==10 || x.content.length<=4000)) && containers.reduce((n,c)=>n+1+c.components.length,0)<=39) {
+              const actions = body.components || [];
+              if (actions.length) containers[containers.length-1].components.push(separator(), ...actions);
+              body.components = [...(body.content ? [text(body.content)] : []),...containers];
+              body.content = null; body.embeds = []; body.flags = Number(body.flags || 0) | 32768;
+            }
+          }
+
         }
         return result;
       };
@@ -907,10 +935,17 @@
       if (message.author.id !== message.guild.ownerId && !message.member?.roles.cache.has(OWNER_ROLE_ID)) return;
       if (cleanMigrationRunning) return;
       cleanMigrationRunning = true;
-      let updated=0, failed=0, skipped=0;
+      let updated=0, failed=0, skipped=0, renamed=0, reactionsRemoved=0;
       try {
         const channels = await message.guild.channels.fetch();
         for (const ch of channels.values()) {
+          if (ch?.name && ch.manageable) {
+            const cleaned = cleanThemeText(ch.name).replace(/[\p{S}\p{P}]+/gu, '-').replace(/\s+/g, '-').replace(/-+/g, '-').replace(/^-|-$/g, '');
+            if (cleaned && cleaned !== ch.name && /[\p{Extended_Pictographic}\p{Regional_Indicator}ᆞ›꒰꒱♡♥୨୧✧✦・•│┃╭╰╮╯]/u.test(ch.name)) {
+              try { await ch.setName(cleaned, 'Owner requested clean theme'); renamed++; }
+              catch(e) { failed++; console.warn('[CLEAN CHANNEL]',ch.id,e.message); }
+            }
+          }
           if (!ch?.messages?.fetch || !ch.permissionsFor(message.guild.members.me)?.has([PermissionFlagsBits.ViewChannel,PermissionFlagsBits.ReadMessageHistory])) { skipped++; continue; }
           let before;
           try {
@@ -919,12 +954,13 @@
               if (!batch.size) break;
               for (const post of batch.values()) {
                 if (post.author.id !== client.user.id || !post.editable) continue;
+                if (post.flags?.has(32768)) { skipped++; continue; }
                 const keep = [...post.attachments.values()].filter(a=>!isThemeBrandFile(a));
                 const removed = keep.length !== post.attachments.size;
                 const old = post.embeds.map(e=>e.toJSON());
                 const embeds = old.map(cleanThemeEmbed).filter(e=>e.title||e.description||e.fields?.length||e.image||e.author||e.footer);
                 const content = cleanThemeText(post.content);
-                for (const r of post.reactions.cache.values()) if (r.me && r.emoji.id && /chuppy|mocha|bear/i.test(r.emoji.name||"")) await r.users.remove(client.user.id).catch(()=>{});
+                for (const r of post.reactions.cache.values()) if (r.me) { try { await r.users.remove(client.user.id); reactionsRemoved++; } catch(e) { failed++; } }
                 const oldRows = post.components.map(c=>c.toJSON());
                 const components = cleanThemeComponents(oldRows);
                 if (content === post.content && !removed && JSON.stringify(old)===JSON.stringify(embeds) && JSON.stringify(oldRows)===JSON.stringify(components)) continue;
@@ -935,7 +971,7 @@
             }
           } catch(e) {failed++;console.warn('[CLEAN THEME]',ch.id,e.message);}
         }
-      } finally {cleanMigrationRunning=false;await message.channel.send({content:`Clean theme migration finished. Updated: ${updated}. Errors: ${failed}. Skipped channels: ${skipped}.`,allowedMentions:NONE}).catch(console.error);}
+      } finally {cleanMigrationRunning=false;await message.channel.send({content:`Clean theme migration finished. Updated: ${updated}. Renamed channels: ${renamed}. Bot reactions removed: ${reactionsRemoved}. Errors: ${failed}. Skipped channels: ${skipped}.`,allowedMentions:NONE}).catch(console.error);}
     });
 
     bunny.bind(client);
