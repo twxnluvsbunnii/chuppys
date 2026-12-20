@@ -155,47 +155,9 @@
     const PANEL_FOOTER_NAME = "chuppys-footer.png";
     const PANEL_FOOTER_URL = String(process.env.TICKET_BRANDING_IMAGE_URL || process.env.VOUCH_BRANDING_IMAGE_URL || "").trim();
 
-    function panelFooterPayload(payload, editing = false) {
-      // Never replace tutorial screenshots, proof, GIFs or other existing media.
-      if (payload.embeds?.length !== 1 || payload.files?.length) return payload;
-      const original = payload.embeds[0];
-      const json = typeof original.toJSON === "function" ? original.toJSON() : original;
-      if (json.image?.url) return payload;
-      const local = fs.existsSync(PANEL_FOOTER_PATH);
-      if (!local && !/^https:\/\//i.test(PANEL_FOOTER_URL)) return payload;
-      const embed = applyConfirmedThumbnail(EmbedBuilder.from(original).setColor(WHITE));
-      // Do not duplicate plain branding underneath the decorative image.
-      if (json.footer?.text === BRAND || json.footer?.text === `${BRAND} • Verification`) embed.setFooter(null);
-      embed.setImage(local ? `attachment://${PANEL_FOOTER_NAME}` : PANEL_FOOTER_URL);
-      return {
-        ...payload,
-        embeds: [embed],
-        ...(local ? { files: [{ attachment: PANEL_FOOTER_PATH, name: PANEL_FOOTER_NAME }] } : {}),
-        ...(editing ? { attachments: [] } : {})
-      };
-    }
-
-    function announcementFooterPayload(payload) {
-      const result = panelFooterPayload(payload);
-      if (result === payload) return payload;
-      // The full-width brand graphic replaces the redundant plain guild footer.
-      result.embeds[0].setFooter(null);
-      return result;
-    }
-
-    // Welcome posts must be one ping followed by one embed, never a standalone footer.
-    function welcomeFooterPayload(payload) {
-      const embed = EmbedBuilder.from(payload.embeds[0]).setFooter(null);
-      const result = { ...payload, embeds: [embed] };
-      // A configured hosted image requires no Discord attachment at all.
-      if (/^https:\/\//i.test(PANEL_FOOTER_URL)) {
-        embed.setImage(PANEL_FOOTER_URL);
-      } else if (fs.existsSync(PANEL_FOOTER_PATH)) {
-        embed.setImage(`attachment://${PANEL_FOOTER_NAME}`);
-        result.files = [{attachment:PANEL_FOOTER_PATH,name:PANEL_FOOTER_NAME}];
-      }
-      return result;
-    }
+    function panelFooterPayload(payload, editing = false) { return payload; }
+    function announcementFooterPayload(payload) { return payload; }
+    function welcomeFooterPayload(payload) { return payload; }
 
     function restyleLegacyEmbed(original) {
       const json = typeof original.toJSON === "function" ? original.toJSON() : { ...original };
@@ -918,12 +880,22 @@
       .replace(/[\p{Extended_Pictographic}\uFE0F\u200D\u20E3]/gu, '')
       .replace(/[ᆞ›꒰꒱♡♥୨୧✧✦・]/gu, ' ')
       .replace(/[ \t]{2,}/g, ' ').trim();
+    function isThemeBrandImage(url) {
+      if (!url) return false;
+      return isRulesFooterImage(url) || sameWelcomeImage(url, PANEL_FOOTER_URL) ||
+        sameWelcomeImage(url, process.env.TICKET_BRANDING_IMAGE_URL) ||
+        sameWelcomeImage(url, process.env.VOUCH_BRANDING_IMAGE_URL) || /\/emojis\//i.test(url);
+    }
+    function isThemeBrandFile(file) {
+      const name = typeof file === 'string' ? file : file?.name || (typeof file?.attachment === 'string' ? file.attachment : '');
+      return isChuppysFooterName(path.basename(name || '')) || isThemeBrandImage(file?.url);
+    }
     function cleanThemeEmbed(original) {
       const e = {...original};
       delete e.color; delete e.thumbnail;
       if (e.footer) delete e.footer;
       if (e.author) { e.author = {...e.author}; delete e.author.icon_url; e.author.name = cleanThemeText(e.author.name) || 'Chuppys'; }
-      if (e.image && /chuppys[-_]?footer|\/emojis\//i.test(e.image.url || '')) delete e.image;
+      if (e.image && isThemeBrandImage(e.image.url)) delete e.image;
       for (const key of ['title','description']) if (typeof e[key] === 'string') { e[key] = cleanThemeText(e[key]); if (!e[key]) delete e[key]; }
       if (e.fields) e.fields = e.fields.map(f => ({...f,name:cleanThemeText(f.name)||'Details',value:cleanThemeText(f.value)||'—'}));
       return e;
@@ -942,7 +914,13 @@
     {
       const proto = require('discord.js').MessagePayload.prototype;
       const previous = proto.resolveBody;
+      const previousFiles = proto.resolveFiles;
+      if (typeof previousFiles === 'function') proto.resolveFiles = function (...args) {
+        if (Array.isArray(this.options?.files)) this.options = {...this.options, files:this.options.files.filter(f=>!isThemeBrandFile(f))};
+        return previousFiles.apply(this,args);
+      };
       proto.resolveBody = function (...args) {
+        if (Array.isArray(this.options?.files)) this.options = {...this.options, files:this.options.files.filter(f=>!isThemeBrandFile(f))};
         const result = previous.apply(this,args);
         const body = result.body;
         if (body) {
@@ -970,13 +948,16 @@
               const batch = await ch.messages.fetch({limit:100,cache:false,...(before?{before}:{})});
               if (!batch.size) break;
               for (const post of batch.values()) {
-                if (post.author.id !== client.user.id || !post.editable || !post.embeds.length) continue;
+                if (post.author.id !== client.user.id || !post.editable) continue;
+                const keep = [...post.attachments.values()].filter(a=>!isThemeBrandFile(a));
+                const removed = keep.length !== post.attachments.size;
                 const old = post.embeds.map(e=>e.toJSON());
                 const embeds = old.map(cleanThemeEmbed);
                 const oldRows = post.components.map(c=>c.toJSON());
                 const components = cleanThemeComponents(oldRows);
-                if (JSON.stringify(old)===JSON.stringify(embeds) && JSON.stringify(oldRows)===JSON.stringify(components)) continue;
-                try { await post.edit({embeds,components,allowedMentions:NONE});updated++; } catch(e) {failed++;console.warn('[CLEAN THEME]',post.id,e.message);}
+                if (!removed && JSON.stringify(old)===JSON.stringify(embeds) && JSON.stringify(oldRows)===JSON.stringify(components)) continue;
+                if (!post.content && !embeds.length && !components.length && !keep.length) { try { await post.delete(); updated++; } catch(e) { failed++; } continue; }
+                try { await post.edit({embeds,components,attachments:keep.map(a=>({id:a.id})),allowedMentions:NONE});updated++; } catch(e) {failed++;console.warn('[CLEAN THEME]',post.id,e.message);}
               }
               const next=batch.last().id;if(next===before||batch.size<100)break;before=next;
             }
@@ -8844,3 +8825,4 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
     // ============================================================
     // END OF CHUPPYS MAIN BOT INDEX.JS
     // ============================================================
+
