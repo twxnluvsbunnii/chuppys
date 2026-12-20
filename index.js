@@ -988,19 +988,24 @@
     const LOYAL_TUTORIAL_CHANNEL_ID = "1567084939646730271";
     const LOYAL_TUTORIAL_TITLE = "How to become a Loyal Chuppy";
     const LOYAL_TUTORIAL_IMAGES = ["loyal-tag-settings.jpeg", "loyal-tag-profile.jpeg"];
+    function cleanRolePanel(title, description, extra = []) {
+      return {flags:32768, components:[{type:17,components:[{type:10,content:'**'+cleanThemeText(title)+'**'},{type:14,divider:true,spacing:1},{type:10,content:cleanThemeText(description)},...extra]}],allowedMentions:NONE};
+    }
+    function rolePanelMatches(post, title) {
+      return post.embeds.some(e=>normalizePanelTitle(e.title)===normalizePanelTitle(title)) || post.components.some(c=>c.toJSON().components?.some(x=>x.type===10 && x.content==='**'+cleanThemeText(title)+'**'));
+    }
     async function upsertLoyalTutorial(guild) {
       if (GUILD_ID && guild.id !== GUILD_ID) throw Error("Wrong server");
       const channel = await guild.channels.fetch(LOYAL_TUTORIAL_CHANNEL_ID);
       const files = LOYAL_TUTORIAL_IMAGES.map(name => ({attachment:path.join(__dirname,name),name}));
       if (files.some(file => !fs.existsSync(file.attachment))) throw Error("Upload loyal-tag-settings.jpeg and loyal-tag-profile.jpeg beside index.js first.");
-      const step1 = new EmbedBuilder().setColor(WHITE).setTitle(LOYAL_TUTORIAL_TITLE)
-        .setThumbnail(bunny.url("chuppy"))
-        .setDescription(`Want the <@&${LOYAL_TAG_ROLE_ID}> role? Rep our server tag!\n\n**1. Equip our tag**\nOpen your Discord profile settings, find **Server Tag**, select **.gg/chuppys**, then save your changes.\n-# Our tag is the bunny icon with uppy.`)
-        .setImage(`attachment://${LOYAL_TUTORIAL_IMAGES[0]}`);
-      const step2 = new EmbedBuilder().setColor(WHITE).setTitle("2. Check your profile")
-        .setDescription(`Make sure the bunny **uppy** tag appears next to your username.\n\nThe bot gives you <@&${LOYAL_TAG_ROLE_ID}> automatically when it detects the tag. Keep the tag equipped to keep the role.\n-# If it does not appear, check that you selected the Chuppys tag and contact staff if needed.`)
-        .setImage(`attachment://${LOYAL_TUTORIAL_IMAGES[1]}`);
-      return upsertBotMessage(channel, post => post.embeds.some(e=>e.title===LOYAL_TUTORIAL_TITLE), {embeds:[step1,step2],files,attachments:[],allowedMentions:NONE}, 10);
+      const payload = cleanRolePanel(LOYAL_TUTORIAL_TITLE, `Want the <@&${LOYAL_TAG_ROLE_ID}> role? Rep our server tag!\n\n**1. Equip our tag**\nOpen your Discord profile settings, find **Server Tag**, select **.gg/chuppys**, then save your changes.`, [
+        {type:12,items:[{media:{url:`attachment://${LOYAL_TUTORIAL_IMAGES[0]}`}}]},
+        {type:14,divider:true,spacing:1},
+        {type:10,content:`**2. Check your profile**\nKeep the server tag equipped to receive and retain <@&${LOYAL_TAG_ROLE_ID}> automatically. Contact staff if the role does not appear.`},
+        {type:12,items:[{media:{url:`attachment://${LOYAL_TUTORIAL_IMAGES[1]}`}}]}
+      ]);
+      return upsertBotMessage(channel, post=>rolePanelMatches(post,LOYAL_TUTORIAL_TITLE), {...payload,files,attachments:[]},10);
     }
     async function handleLoyalTutorial(message) {
       if (!canBlacklist(message.member)) return message.reply({content:"Only Owner, Admin and Mod can post this tutorial.",allowedMentions:NONE});
@@ -1061,7 +1066,7 @@
       const guild = await client.guilds.fetch(GUILD_ID);
       const channel = await getLoyalTagChannel(guild);
       const user = await client.users.fetch(userId);
-      await channel.send(announcementFooterPayload({embeds:[makeLoyalTagEmbed(user)],allowedMentions:{parse:[],repliedUser:false}}));
+      await channel.send(cleanRolePanel("New Loyal Chuppy", `Thank you <@${user.id}> for repping **${BRAND}** tag!`));
     }
     async function baselineLoyalTags() {
       if (!GUILD_ID) return;
@@ -1511,7 +1516,7 @@
 
           for (const existing of matching) {
             try {
-              result = await existing.edit(panelFooterPayload(payload, true));
+              result = await existing.edit(panelFooterPayload((Number(payload.flags || 0) & 32768) ? {...payload,content:null,embeds:[]} : payload, true));
               updated = true;
               break;
 
@@ -1583,7 +1588,7 @@
         let updated = false;
         for (const existing of matching) {
           try {
-            result = await existing.edit(panelFooterPayload(payload, true));
+            result = await existing.edit(panelFooterPayload((Number(payload.flags || 0) & 32768) ? {...payload,content:null,embeds:[]} : payload, true));
             updated = true;
             break;
           } catch (error) {
@@ -2767,21 +2772,8 @@
           await upsertBotMessage(
             channel,
 
-            msg =>
-              msg.embeds.some(
-                embed =>
-                  normalizePanelTitle(embed.title) ===
-                  normalizePanelTitle(BOOSTER_PERKS_TITLE)
-              ),
-
-            {
-              content: "",
-              embeds: [
-                makeBoosterPerksEmbed()
-              ],
-              components: [],
-              allowedMentions: NONE
-            },
+            msg => rolePanelMatches(msg, BOOSTER_PERKS_TITLE),
+            cleanRolePanel(BOOSTER_PERKS_TITLE, BOOSTER_PERKS_TEXT),
 
             Infinity
           );
@@ -8601,17 +8593,7 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
       const channel = await guild.channels.fetch(BOOST_ANNOUNCEMENT_CHANNEL_ID);
       if (!channel?.send) throw new Error("Boost announcement channel unavailable.");
 
-      const embed = whiteEmbed(
-        "Thank you for boosting .gg/chuppys!",
-        `Thank you <@${userId}> for supporting our server!\n\n` +
-        `Visit <#${BOOSTER_PERKS_CHANNEL_ID}> to see what perks you have gained!`
-      );
-
-      return channel.send(announcementFooterPayload({
-        content: `<@${userId}>`,
-        embeds: [embed],
-        allowedMentions: { parse: [], users: [userId] }
-      }));
+      return channel.send({...cleanRolePanel("Thank you for boosting .gg/chuppys!", `Thank you <@${userId}> for supporting our server!\n\nVisit <#${BOOSTER_PERKS_CHANNEL_ID}> to see what perks you have gained!`),allowedMentions:{parse:[],users:[userId]}});
     }
 
     client.on(Events.MessageCreate, async message => {
