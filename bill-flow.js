@@ -61,3 +61,4 @@ module.exports = ({client, isVerificationStaff, ephemeral, whiteEmbed, NONE, GUI
   }
   return {register,accept,respond};
 };
+
