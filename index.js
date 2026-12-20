@@ -30,7 +30,7 @@
     // ============================================================
 
     const http = require("http");
-    const { createHash, timingSafeEqual } = require("node:crypto");
+    const { createHash } = require("node:crypto");
     const path = require("node:path");
     const fs = require("node:fs");
 
@@ -63,38 +63,8 @@
 
     const PORT = Number(process.env.PORT) || 3000;
 
-    // Read-only commission queue feedfor the separate private development bot.
-    // Reads the same atomic JSON snapshot that commissions.js writes; no order mutations.
-    async function serveDevCommissionQueue(req, res) {
-      const respond = (status, body) => {
-        res.writeHead(status, {"Content-Type":"application/json; charset=utf-8", "Cache-Control":"no-store"});
-        res.end(JSON.stringify(body));
-      };
-      const secret = process.env.COMMISSION_SYNC_SECRET || "";
-      const guildId = process.env.DISCORD_GUILD_ID;
-      if (secret.length < 32 || !/^\d{17,20}$/.test(guildId || "")) return respond(503, {error:"Commission feed not configured"});
-      const digest = value => createHash("sha256").update(value).digest();
-      if (!timingSafeEqual(digest(req.headers.authorization || ""), digest("Bearer " + secret))) return respond(401, {error:"Unauthorized"});
-      if (req.method !== "GET") return respond(405, {error:"Method not allowed"});
-      if (!client.isReady()) return respond(503, {error:"Main bot not ready"});
-      try {
-        const dir = process.env.COMMISSION_DATA_DIR || process.env.SPENDING_DATA_DIR || process.env.BILL_DATA_DIR || process.env.DATA_DIR || __dirname;
-        const file = path.join(dir, "commissions.json");
-        let raw;
-        try { raw = await fs.promises.readFile(file, "utf8"); }
-        catch (error) { if (error.code === "ENOENT") return respond(200, {guild:guildId, storageExists:false, orders:[]}); throw error; }
-        const data = JSON.parse(raw);
-        if (!data || typeof data !== "object" || Array.isArray(data)) throw Error("Invalid commission data");
-        const orders = Object.values(data).filter(g => g && g.guild === guildId && /^\d{17,20}$/.test(g.id || "") && ["Noted","Processing","Completed"].includes(g.status)).map(g => ({id:g.id,guild:g.guild,customer:g.customer,order:g.order,total:g.total,pass:g.pass,status:g.status,created:g.created,updated:g.updated||g.created}));
-        return respond(200, {guild:guildId, storageExists:true, orders});
-      } catch (error) {
-        console.error("[DEV QUEUE FEED]", error.message);
-        return respond(500, {error:"Could not read commission queue"});
-      }
-    }
 
     http.createServer((req, res) => {
-      if (req.url === "/internal/commissions/sync") return void serveDevCommissionQueue(req, res);
       if (["/internal/stock/poll", "/internal/stock/result"].includes(req.url)) {
         return require("./bill-integrations").handle(req,res);
       }
@@ -128,8 +98,6 @@
       "welcome": "https://cdn.discordapp.com/emojis/1579969481789407332.png?size=128&quality=lossless",
       "leave": "https://cdn.discordapp.com/emojis/1579970106262560779.png?size=128&quality=lossless",
       "giveaway": "https://cdn.discordapp.com/emojis/1579969883146424542.png?size=128&quality=lossless",
-      "schedule": "https://cdn.discordapp.com/emojis/1579949545637286018.png?size=128&quality=lossless",
-      "portfolio": "https://cdn.discordapp.com/emojis/1579970442259730473.png?size=128&quality=lossless",
       "stock": "https://cdn.discordapp.com/emojis/1579970337821434066.png?size=128&quality=lossless"
     });
     function applyConfirmedThumbnail(embed) {
@@ -137,13 +105,12 @@
       const key = title === "seller rules" || /(?:^|\s)payment methods$/.test(title) ? "seller" :
         title.startsWith("question from ") || title === "response to your question" ? "question" :
         title === "welcome to .gg/chuppys" ? "welcome" : title === "goodbye" ? "leave" :
-        title === "schedule" ? "schedule" : title === "portfolio" ? "portfolio" :
         /^(?:cashing out robux|robux cash out|robux cashout)$/.test(title) ? "stock" : null;
       const extra = title.startsWith("reminder to vouch") ? "vouchreminder" :
         title === "ticket reminder" ? "ticketreminder" : /thank you for boosting|booster perks/.test(title) ? "boost" :
         title.includes("bot commands") ? "help" : title === "welcome to chuppy's" || title === "verify to access .gg/chuppys" ? "verify" :
         title === "new vouch" ? "vouch" : title.includes("bill") || /payment (?:verified|confirmation)|trade confirmation|transaction completed|stock processing paused/.test(title) ? "bill" :
-        title === "queue" ? "queue" : title.includes("afk") ? "afk" : null;
+        title.includes("afk") ? "afk" : null;
       if (key) embed.setThumbnail(CHUPPY_THUMBNAILS[key]);
       else if (extra) embed.setThumbnail(bunny.url(extra));
       return embed;
@@ -1142,8 +1109,6 @@
     const timerModule = require("./timer");
     const calculatorModule = require("./calculator");
     const timerRuntime = timerModule.init(client);
-    const commissionModule = require("./commissions");
-    const commissionRuntime = commissionModule.init({client, isVerificationStaff, brand: BRAND, guildId: GUILD_ID});
     const giveawayModule = require("./giveaway");
     const giveawayRuntime = giveawayModule.init({client, isVerificationStaff, roleId: PING_ROLES.giveaway, emojiId: GIVEAWAY_EMOJI_ID, thumbnail: GIVEAWAY_THUMBNAIL_URL, brand: BRAND, guildId: GUILD_ID});
 
@@ -3311,8 +3276,15 @@
           timerModule.command,
           calculatorModule.command,
           giveawayModule.command,
-          ...commissionModule.commands
         ];
+
+        // Remove retired commands from Discord without touching other modules.
+        const retired = new Set(["schedule", "fastpass", "prices", "portfolio", "queue"]);
+        for (const command of existing) {
+          if (command.type === 1 && retired.has(command.name)) {
+            await rest.delete(Routes.applicationGuildCommand(client.user.id, GUILD_ID, command.id));
+          }
+        }
 
         for (const definition of commands) {
           const body =
@@ -4887,7 +4859,7 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
     const REFRESH_ANNOUNCEMENT_CHANNELS = new Set([WELCOME_CHANNEL_ID, GOODBYE_CHANNEL_ID, BOOST_ANNOUNCEMENT_CHANNEL_ID]);
     const REFRESH_FIXED_CHANNELS = new Set([...REFRESH_ANNOUNCEMENT_CHANNELS, RULES_CHANNEL_ID, VERIFY_CHANNEL_ID, ROLES_CHANNEL_ID, RANKED_ROLES_CHANNEL_ID, BOOSTER_PERKS_CHANNEL_ID, NITRO_CHANNEL_ID, DECOR_CHANNEL_ID, BOOSTIES_CHANNEL_ID, SELLERS_CHANNEL_ID, STAFF_CHANNEL_ID, ROBUX_CASHOUT_CHANNEL_ID, REFRESH_TICKET_PANEL_ID, ...Object.values(VOUCH_TUTORIAL_CHANNELS)]);
     const REFRESH_SKIP_CHANNELS = new Set([LOYAL_TUTORIAL_CHANNEL_ID, BLACKLIST_LOG_CHANNEL_ID, QUESTION_CHANNEL_ID, REQUEST_CHANNEL_ID, "1570913954333728808", "1571112668037644388", ...VOUCH_SOURCE_CHANNEL_IDS]);
-    const REFRESH_TITLES = new Set(["seller rules", ".gg/chuppys ranked roles", ".gg/chuppys promoter information", ".gg/chuppys partnership", ".gg/chuppys moderator responsibilities", "cashing out robux", "robux cash out", "robux cashout", "request to be unblacklisted", "payment methods", "dman payment methods", "vynx payment methods", "schedule", "fast pass", "prices"]);
+    const REFRESH_TITLES = new Set(["seller rules", ".gg/chuppys ranked roles", ".gg/chuppys promoter information", ".gg/chuppys partnership", ".gg/chuppys moderator responsibilities", "cashing out robux", "robux cash out", "robux cashout", "request to be unblacklisted", "payment methods", "dman payment methods", "vynx payment methods"]);
     function refreshComponentIds(message) {
       return (message.components || []).flatMap(row => (row.components || []).map(c => c.customId || c.custom_id));
     }
@@ -4913,7 +4885,6 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
       if (ch === BOOSTER_PERKS_CHANNEL_ID && normalizePanelTitle(title) === normalizePanelTitle(BOOSTER_PERKS_TITLE)) return "info";
       if (REFRESH_TITLES.has(title)) return "info";
       if ((ch === NITRO_CHANNEL_ID && /^\s*# NITRO\b/i.test(desc)) || (ch === DECOR_CHANNEL_ID && /^\s*# DECOR\b/i.test(desc)) || (ch === BOOSTIES_CHANNEL_ID && /^\s*# (?:1|3) MONTHS?\b/i.test(desc)) || (ch === SELLERS_CHANNEL_ID && /^\s*# \.gg\/chuppys sellers\b/i.test(desc)) || (ch === STAFF_CHANNEL_ID && /^\s*# \.gg\/chuppys staff\b/i.test(desc)) || /^\*\*Interested in selling at \.gg\/chuppys\*\*/i.test(desc)) return "info";
-      if (title === "queue" && desc.startsWith("**Noted**") && desc.includes("**Completed**")) return "info";
       return null;
     }
     function refreshPanelComponents(rows) {
@@ -5240,7 +5211,7 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
           summary.updated += result.updated; summary.failed += result.failed;
         } catch(error) { summary.failed++; moduleResults.push(`Vouches: ${safeText(error.message,150)}`); }
         const missing = ["rules","verify","ticket",...Object.keys(ROLE_MENU_CONFIG).map(t=>`role:${t}`),...Object.keys(VOUCH_TUTORIALS).map(t=>`tutorial:${t}`)].filter(t=>!summary.kinds.has(t));
-        await report.edit({content:(`**Chuppys refresh complete**\nUpdated: ${summary.updated} existing messages • Channels scanned: ${summary.scanned} • Errors: ${summary.failed}\n${missing.length?`Not updated: ${missing.join(", ")}\n`:""}${moduleResults.join("\n")}${summary.errors.length?`\n${summary.errors.join("\n")}\n`:""}\nLoyal tutorial created if missing; other recognized panels and vouches edited in place. Recent announcements and reminders styled without repinging. Bills, commission orders and ticket archives were not changed. Use \`!vouchtut\` to post missing tutorials.`).slice(0,2000),allowedMentions:NONE});
+        await report.edit({content:(`**Chuppys refresh complete**\nUpdated: ${summary.updated} existing messages • Channels scanned: ${summary.scanned} • Errors: ${summary.failed}\n${missing.length?`Not updated: ${missing.join(", ")}\n`:""}${moduleResults.join("\n")}${summary.errors.length?`\n${summary.errors.join("\n")}\n`:""}\nLoyal tutorial created if missing; other recognized panels and vouches edited in place. Recent announcements and reminders styled without repinging. Bills and ticket archives were not changed. Use \`!vouchtut\` to post missing tutorials.`).slice(0,2000),allowedMentions:NONE});
       } catch(error) { console.error("[REFRESH ALL]",error); const content=`Refresh stopped: ${safeText(error.message,350)}. ${summary.updated} existing messages updated.`; if(report) await report.edit({content,allowedMentions:NONE}).catch(()=>{}); else await message.reply({content,allowedMentions:NONE}).catch(()=>{}); }
       finally { locks.role.delete(key); }
     }
@@ -5570,7 +5541,6 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
     function makeHelpEmbeds(registered = []) {
       const groups = [
         ["General Commands", ["/help", "/question", "/request", "/vouch", "/bill", "/chuppy request", ",pay", ",dman", ",vynx", ",boom", ",afk [reason]", ",client", ",verify"]],
-        ["Commissions", ["/schedule", "/fastpass", "/prices", "/portfolio", "/queue add", "/queue list", "/queue panel"]],
         ["Giveaways", [",winner @user", "/giveaway start", "/giveaway end", "/giveaway reroll", "/giveaway cancel", "/giveaway list", "/giveaway refresh"]],
         ["Utilities", ["/timer create", "/timer list", "/timer cancel", "/calculator"]],
         ["Vouch Tutorial Commands", Object.keys(VOUCH_TUTORIAL_COMMANDS)],
@@ -5604,8 +5574,6 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
         ",rules": "Refresh the original server rules embed in place",
         "/seller": "Add a seller or update their limit on the seller list", ",r @user seller": "Assign seller role and announce; add test to preview",
         ",sellerrules": "Post seller rules and strike policy", ",r @user ub": "Remove blacklist and grant verified Chuppy role",
-        "/schedule": "Post commission working hours", "/fastpass": "Post fast pass options", "/prices": "Post commission prices", "/portfolio": "Showcase commission features and pictures",
-        "/queue add": "Add a commission order", "/queue list": "View active orders", "/queue panel": "Post queue information",
         "/giveaway start": "Start a giveaway", "/giveaway end": "End a giveaway early", "/giveaway reroll": "Replace one selected winner or reroll all", "/giveaway cancel": "Cancel a giveaway", "/giveaway list": "View active giveaways",
         "!ranked": "Post ranked roles", "!robuxcashout": "Post Robux cash-out information",
         "/help": "Command menu", "/question": "Ask a question", "/request": "Request stock",
@@ -7017,9 +6985,6 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
 
           if (interaction.isChatInputCommand() && interaction.commandName === "seller") {
             return await handleSellerListCommand(interaction);
-          }
-          if ((interaction.isChatInputCommand() && commissionModule.names.has(interaction.commandName)) || (interaction.isButton() && interaction.customId.startsWith(commissionModule.PREFIX))) {
-            return await commissionRuntime.handle(interaction);
           }
           if ((interaction.isChatInputCommand() && interaction.commandName === "giveaway") || (interaction.isButton() && interaction.customId.startsWith("chuppys_giveaway:"))) {
             return await giveawayRuntime.handle(interaction);
