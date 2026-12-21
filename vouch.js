@@ -316,22 +316,22 @@ function makeVouchEmbed({sellerId,userId,buyerName,rating,proof,vouchType,transa
  const typeName=getVouchTypeName(vouchType,transaction);
  let description="";
  if(vouchType==="market")description=`**seller:** <@${sellerId}>
-**buyer:** ${buyerName ? "@"+safeText(buyerName,100).replace(/([\\`*_~|])/g,"\\$1") : `<@${userId}>`}
+**buyer:** <@${userId}>
 **vouch type:** ${typeName}
 **items ${transaction==="purchase"?"purchased":"cashed out"}:** ${safeText(items)}
 `;
  if(vouchType==="giveaway"||vouchType==="invite")description=`**host:** <@${sellerId}>
-**vouched by:** ${buyerName ? "@"+safeText(buyerName,100).replace(/([\\`*_~|])/g,"\\$1") : `<@${userId}>`}
+**vouched by:** <@${userId}>
 **vouch type:** ${typeName}
 `;
  if(vouchType==="converter")description=`**converter:** <@${sellerId}>
-**customer:** ${buyerName ? "@"+safeText(buyerName,100).replace(/([\\`*_~|])/g,"\\$1") : `<@${userId}>`}
+**customer:** <@${userId}>
 **vouch type:** Converter Fees
 **converted:** ${safeText(conversion)}
 **converter fee:** ${safeText(fee,100)}
 `;
  if(vouchType==="middleman")description=`**middleman:** <@${sellerId}>
-**customer:** ${buyerName ? "@"+safeText(buyerName,100).replace(/([\\`*_~|])/g,"\\$1") : `<@${userId}>`}
+**customer:** <@${userId}>
 **vouch type:** Middleman
 **trade:** ${safeText(trade)}
 `+(feedback?.trim()?`**feedback:** ${safeText(feedback)}
@@ -348,14 +348,14 @@ function buildVouchMessagePayload(data,sellerId){
  return {
   content:`<@${sellerId}>`,
   embeds:[makeVouchEmbed(data)],
-  allowedMentions:{parse:[],users:[sellerId]}
+  allowedMentions:{parse:[],users:[...new Set([sellerId,data.userId])]}
  };
 }
 function buildSellerDmPayload(data,messageUrl){
  return {
   content:`You received a new vouch in **${BRAND}**!\n\n[View original vouch](${messageUrl})`,
   embeds:[makeVouchEmbed(data)],
-  allowedMentions:{parse:[]}
+  allowedMentions:{parse:[],users:[...new Set([data.sellerId,data.userId])]}
  };
 }
 
