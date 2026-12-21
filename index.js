@@ -1196,50 +1196,57 @@
     async function repairVouchMentions(guild, dryRun = true) {
       if (vouchMentionRepairRunning) throw Error('Vouch repair already running');
       vouchMentionRepairRunning = true;
-      let found=0, repaired=0, review=0, failed=0;
-      try {
-        for (const channelId of VOUCH_SOURCE_CHANNEL_IDS) {
-          let before;
-          try {
-            for (;;) {
-              const query=new URLSearchParams({limit:'100',...(before?{before}:{})});
-              const page=await client.rest.get(Routes.channelMessages(channelId),{query});
-              if (!Array.isArray(page)||!page.length) break;
-              for (const post of page) {
-                if(post.author?.id!==client.user.id || !(post.flags & nativeThemeFlag)) continue;
-                const components=post.components||[];
-                const texts=[];
-                const walk=nodes=>{for(const c of nodes){if(c.type===10)texts.push(c.content||'');if(c.components)walk(c.components);}};
-                walk(components);
-                if(!texts.some(t=>/^\*\*NEW VOUCH\*\*$/i.test(t.trim())))continue;
-                found++;
-                const text=texts.join('\n');
-                const buyerLine = /^(\s*\*\*(?:buyer|customer|vouched by):\*\*[ \t]*)([^\r\n]+)/im;
-                const buyer = text.match(buyerLine);
-                const existing = buyer?.[2].match(/^<@!?(\d{17,20})>$/);
-                const logged = vouchLogBuyers[post.id];
-                const buyerId = logged || existing?.[1];
-                if (!buyer || !buyerId || (logged && existing && existing[1] !== logged)) {review++;continue;}
-                if(dryRun){repaired++;continue;}
-                try {
-                  const user = await client.users.fetch(buyerId);
-                  if (!user?.username) {review++;continue;}
-                  const display = '@'+user.username.replace(/([\\`*_~|<>])/g,'\\$1');
-                  const replace = nodes => nodes.map(c => ({...c,...(c.type===10?{content:c.content.replace(buyerLine,(_,prefix)=>prefix+display)}:{}),...(c.components?{components:replace(c.components)}:{})}));
-                  const updated = replace(components);
-                  const ids=[...new Set([...JSON.stringify(updated).matchAll(/<@!?(\d{17,20})>/g)].map(m=>m[1]))];
-                  if(ids.length>100){review++;continue;}
-                  await client.rest.patch(Routes.channelMessage(channelId,post.id),{body:{components:updated,allowed_mentions:{parse:[],users:[],replied_user:false}}});
-                  // Keep compatibility metadata aligned so later refreshes retain the buyer.
-                  for(const c of components){if(c.type!==17||!c.id)continue;const file=path.join(nativeThemeDir,Number(c.id)+'.json');if(!fs.existsSync(file))continue;const meta=JSON.parse(fs.readFileSync(file,'utf8'));for(const e of meta.embeds||[]){if(typeof e.description==='string')e.description=e.description.replace(buyerLine,(_,prefix)=>prefix+display);}fs.writeFileSync(file,JSON.stringify(meta));}
-                  repaired++;
-                }catch(e){failed++;console.warn('[VOUCH MENTION REPAIR]',post.id,e.message);}
-              }
-              const next=page.at(-1)?.id;if(!next||next===before||page.length<100)break;before=next;
-            }
-          }catch(e){failed++;console.warn('[VOUCH MENTION CHANNEL]',channelId,e.message);}
-        }
-        return `Vouch mention ${dryRun?'preview':'repair'}: ${found} found, ${repaired} ${dryRun?"eligible":"edited"}, ${review} need manual review, ${failed} errors.`;
+      const seen=new Set(), matched=new Set(), errors=[], accessible=[];
+      let scanned=0, found=0, eligible=0, edited=0, correct=0, review=0, failed=0;
+      const buyerLine=/^(\s*(?:\*\*)?(?:buyer|customer|vouched by|submitted by)(?:\*\*)?\s*:(?:\*\*)?[ \t]*)([^\r\n]+)/im;
+      const buyerLabel=/^(?:buyer|customer|vouched by|submitted by)\s*:?$/i;
+      const title=/\b(?:new vouch|(?:market|purchase|cash[ -]?out|giveaway|invite(?: challenge)?|converter|middle\s*man) vouch)\b/i;
+      const report=(where,e)=>{failed++;const s=`${where}: ${e.message||e}`;errors.push(s);console.warn('[VOUCH REPAIR]',s);};
+      const walk=(nodes,fn)=>{for(const c of nodes||[]){if(c.type===10)fn(c,'content');if(c.components)walk(c.components,fn);if(c.accessory?.type===10)fn(c.accessory,'content');}};
+      const userCache=new Map();
+      async function inspect(post,channelId){
+        if(!post?.id||seen.has(post.id))return;seen.add(post.id);scanned++;
+        if(post.author?.id!==client.user.id)return;
+        const logged=vouchLogBuyers[post.id];
+        const components=JSON.parse(JSON.stringify(post.components||[]));
+        const embeds=JSON.parse(JSON.stringify(post.embeds||[]));
+        const texts=[];walk(components,(o,k)=>texts.push(o[k]||''));
+        for(const e of embeds)texts.push(e.title||'',e.description||'');
+        if(!logged&&!title.test(texts.join('\n')))return;
+        found++;if(logged)matched.add(post.id);
+        const slots=[];
+        const add=(o,k)=>{const m=String(o[k]||'').match(buyerLine);if(m)slots.push({o,k,m});};
+        walk(components,add);
+        for(const e of embeds){add(e,'description');for(const f of e.fields||[]){if(buyerLabel.test(String(f.name||'').replace(/\*/g,'').trim()))slots.push({o:f,k:'value',m:['', '',f.value],field:true});}}
+        if(slots.length!==1){review++;return;}
+        const {o,k,m,field}=slots[0];const old=m[2].trim();
+        const existing=old.match(/^<@!?(\d{17,20})>$/)?.[1];
+        if(logged&&existing&&logged!==existing){review++;return;}
+        const id=logged||existing;
+        if(!id){if(/^@[\w.]+$/.test(old)&&!/^@unknown[-_ ]?user$/i.test(old))correct++;else review++;return;}
+        let user=userCache.get(id);if(!user){user=await client.users.fetch(id);userCache.set(id,user);}
+        if(!user?.username){review++;return;}
+        const display='@'+user.username.replace(/([\\`*_~|<>])/g,'\\$1');
+        if(old===display){correct++;return;}
+        eligible++;if(dryRun)return;
+        o[k]=field?display:o[k].replace(buyerLine,(_,prefix)=>prefix+display);
+        const body={allowed_mentions:{parse:[],replied_user:false}};
+        if(post.flags & nativeThemeFlag)body.components=components;
+        else {body.embeds=embeds.map(e=>{const {type,provider,video,...rest}=e;return rest;});}
+        await client.rest.patch(Routes.channelMessage(channelId,post.id),{body});edited++;
+        for(const c of components){if(c.type!==17||!c.id)continue;const file=path.join(nativeThemeDir,Number(c.id)+'.json');if(!fs.existsSync(file))continue;try{const meta=JSON.parse(fs.readFileSync(file,'utf8'));for(const e of meta.embeds||[]){if(typeof e.description==='string')e.description=e.description.replace(buyerLine,(_,prefix)=>prefix+display);for(const f of e.fields||[])if(buyerLabel.test(String(f.name||'').replace(/\*/g,'').trim()))f.value=display;}fs.writeFileSync(file,JSON.stringify(meta));}catch(e){report('metadata '+post.id,e);}}
+      }
+      try{
+        for(const channelId of VOUCH_SOURCE_CHANNEL_IDS){let before;let count=0;try{
+          for(;;){const page=await client.rest.get(Routes.channelMessages(channelId),{query:new URLSearchParams({limit:'100',...(before?{before}:{})})});if(!Array.isArray(page))throw Error('Unexpected Discord response');if(!before)accessible.push(channelId);if(!page.length)break;
+            for(const post of page){count++;try{await inspect(post,channelId);}catch(e){report(channelId+'/'+post.id,e);}}
+            const next=page.at(-1)?.id;if(!next||next===before)throw Error('Pagination stalled');before=next;if(page.length<100)break;
+          }
+        }catch(e){report('channel '+channelId,e);}console.log('[VOUCH REPAIR SCAN]',channelId,count);}
+        // Independently fetch exact logged IDs missed by pagination. Never infer buyer by order.
+        for(const id of Object.keys(vouchLogBuyers)){if(matched.has(id)||seen.has(id))continue;for(const channelId of accessible){try{const post=await client.rest.get(Routes.channelMessage(channelId,id));await inspect(post,channelId);break;}catch(e){if(Number(e.code)!==10008&&Number(e.status)!==404){report('direct '+channelId+'/'+id,e);}}}}
+        const summary=`Vouch ${dryRun?'preview':'repair'}: ${scanned} messages scanned, ${found} vouches found, ${eligible} eligible, ${edited} edited, ${correct} already correct, ${review} need review, ${failed} errors. Exact logs located: ${matched.size}/${Object.keys(vouchLogBuyers).length}.`;
+        return (summary+(errors.length?'\n'+errors.slice(0,6).join('\n'):'')).slice(0,1900);
       }finally{vouchMentionRepairRunning=false;}
     }
     client.on(Events.MessageCreate, async message=>{
