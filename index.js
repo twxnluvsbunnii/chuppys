@@ -935,7 +935,12 @@
           try{
             const meta=JSON.parse(fs.readFileSync(path.join(nativeThemeDir,Number(c.id)+'.json'),'utf8'));
             this.nativeThemeRawComponents=this.components;
-            patch.call(this,{embeds:meta.embeds,content:meta.content,components:meta.rows});
+            // Restore logical metadata without calling Message._patch on an incomplete API object.
+            const { Embed } = require('discord.js');
+            this.embeds = (meta.embeds || []).map(e => new Embed(e));
+            this.content = meta.content || '';
+            const container = this.nativeThemeRawComponents.find(x => x.id === c.id || x.data?.id === c.id) || this.nativeThemeRawComponents.find(x => x.type === 17);
+            this.components = [...this.nativeThemeRawComponents.filter(x => x.type === 1), ...(container?.components || []).filter(x => x.type === 1)];
             break;
           }catch(e){if(e.code!=='ENOENT')console.warn('[THEME METADATA]',e.message);}
         }
@@ -976,12 +981,11 @@
     }
     // Explicit owner-only migration; no reposts, no changes to customer messages.
     let cleanMigrationRunning = false;
-    client.on(Events.MessageCreate, async message => {
-      if (!message.guild || message.author.bot || ![',cleantheme', ',refreshlogs'].includes(message.content.trim().toLowerCase()) || (GUILD_ID && message.guild.id !== GUILD_ID)) return;
+    async function runThemeMigration(message, logsOnly = false) {
+      if (!message.guild || message.author.bot || (GUILD_ID && message.guild.id !== GUILD_ID)) return; 
       if (message.author.id !== message.guild.ownerId && !message.member?.roles.cache.has(OWNER_ROLE_ID)) return;
       if (cleanMigrationRunning) return;
       cleanMigrationRunning = true;
-      const logsOnly = message.content.trim().toLowerCase() === ',refreshlogs';
       let updated=0, failed=0, skipped=0, reactionsRemoved=0;
       try {
         const channels = await message.guild.channels.fetch();
@@ -995,7 +999,7 @@
               const batch = await ch.messages.fetch({limit:100,cache:false,...(before?{before}:{})});
               if (!batch.size) break;
               for (const post of batch.values()) {
-                for (const r of post.reactions.cache.values()) if (!logsOnly && r.me) { try { await r.users.remove(client.user.id); reactionsRemoved++; } catch(e) { failed++; } }
+                for (const r of post.reactions.cache.values()) if (!logsOnly && r.me && /bunny|chuppy/i.test(r.emoji.name || "")) { try { await r.users.remove(client.user.id); reactionsRemoved++; } catch(e) { failed++; } }
                 if (post.author.id !== client.user.id || !post.editable) continue;
                 const roleType = Object.keys(ROLE_MENU_CONFIG).find(type => isRolePanelMessage(post,type));
                 if (roleType) {
@@ -1033,6 +1037,10 @@
           } catch(e) {failed++;console.warn('[CLEAN THEME]',ch.id,e.message);}
         }
       } finally {cleanMigrationRunning=false;await message.channel.send({content:`Clean theme migration finished. Updated: ${updated}. Channel names unchanged. Bot reactions removed: ${reactionsRemoved}. Errors: ${failed}. Skipped channels: ${skipped}.`,allowedMentions:NONE}).catch(console.error);}
+    }
+    client.on(Events.MessageCreate, async message => {
+      const cmd = message.content.trim().toLowerCase();
+      if ([",cleantheme", ",refreshlogs"].includes(cmd)) await runThemeMigration(message, cmd === ",refreshlogs");
     });
 
     bunny.bind(client);
@@ -5146,7 +5154,7 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
     }
 
     async function handleRefreshAll(message) {
-      if (!canBlacklist(message.member)) return message.reply({content:"Only Owner, Admin and Mod can refresh all panels.",allowedMentions:NONE});
+      if (message.author.id !== message.guild.ownerId && !message.member?.roles.cache.has(OWNER_ROLE_ID)) return message.reply({content:"Only the server owner or Owner role can refresh everything.",allowedMentions:NONE});
       if (GUILD_ID && message.guild.id !== GUILD_ID) return;
       const key = `refresh-all:${message.guild.id}`;
       if (!lock(locks.role,key)) return message.reply({content:"A refresh is already running.",allowedMentions:NONE});
@@ -5223,8 +5231,11 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
           moduleResults.push(result.text);
           summary.updated += result.updated; summary.failed += result.failed;
         } catch(error) { summary.failed++; moduleResults.push(`Vouches: ${safeText(error.message,150)}`); }
+        try { const roles = await refreshAllRolePanels(message.guild); moduleResults.push(`Roles: ${roles.every(r=>r.success) ? "refreshed" : "failed"}`); } catch(error) { summary.failed++; moduleResults.push(`Roles: ${safeText(error.message,100)}`); }
+        await handleRefreshWelcome(message);
+        await runThemeMigration(message, false);
         const missing = ["rules","verify","ticket",...Object.keys(ROLE_MENU_CONFIG).map(t=>`role:${t}`),...Object.keys(VOUCH_TUTORIALS).map(t=>`tutorial:${t}`)].filter(t=>!summary.kinds.has(t));
-        await report.edit({content:(`**Chuppys refresh complete**\nUpdated: ${summary.updated} existing messages • Channels scanned: ${summary.scanned} • Errors: ${summary.failed}\n${missing.length?`Not updated: ${missing.join(", ")}\n`:""}${moduleResults.join("\n")}${summary.errors.length?`\n${summary.errors.join("\n")}\n`:""}\nLoyal tutorial created if missing; other recognized panels and vouches edited in place. Recent announcements and reminders styled without repinging. Bills and ticket archives were not changed. Use \`!vouchtut\` to post missing tutorials.`).slice(0,2000),allowedMentions:NONE});
+        await report.edit({content:(`**Chuppys refresh complete**\nUpdated: ${summary.updated} existing messages • Channels scanned: ${summary.scanned} • Errors: ${summary.failed}\n${missing.length?`Not updated: ${missing.join(", ")}\n`:""}${moduleResults.join("\n")}${summary.errors.length?`\n${summary.errors.join("\n")}\n`:""}\nLoyal tutorial created if missing; other recognized panels and vouches edited in place. Recent announcements and reminders styled without repinging. The separate theme migration report includes bills and ticket archives where accessible. Use \`!vouchtut\` to post missing tutorials.`).slice(0,2000),allowedMentions:NONE});
       } catch(error) { console.error("[REFRESH ALL]",error); const content=`Refresh stopped: ${safeText(error.message,350)}. ${summary.updated} existing messages updated.`; if(report) await report.edit({content,allowedMentions:NONE}).catch(()=>{}); else await message.reply({content,allowedMentions:NONE}).catch(()=>{}); }
       finally { locks.role.delete(key); }
     }
