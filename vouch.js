@@ -199,8 +199,8 @@ async function refreshOneVouch(message,footerPath){
    delete json.color;
     delete json.thumbnail;
     for(const part of [json.author,json.footer])if(part?.icon_url&&/\/emojis\//i.test(part.icon_url)){delete part.icon_url;changed=true;}
-    for(const key of ["title","description"]){const cleaned=cleanVouchEmojiText(json[key]);if(cleaned!==json[key]){json[key]=cleaned;changed=true;}}
-    for(const f of json.fields||[])for(const key of ["name","value"]){const cleaned=cleanVouchEmojiText(f[key]);if(cleaned!==f[key]){f[key]=cleaned;changed=true;}}
+    for(const key of ["title","description"]){const cleaned=cleanVouchEmojiText(json[key])?.replace(/^(\s*(?:\*\*)?)(?:buyer|customer|vouched by|submitted by)(?=(?:\*\*)?\s*:)/gim,"$1client");if(cleaned!==json[key]){json[key]=cleaned;changed=true;}}
+    for(const f of json.fields||[])for(const key of ["name","value"]){const cleaned=cleanVouchEmojiText(f[key])?.replace(/^(?:buyer|customer|vouched by|submitted by)(\s*:?)$/i,"client$1");if(cleaned!==f[key]){f[key]=cleaned;changed=true;}}
    if(replaceImage)json.image={url:replaceImage};
    // Remove the plain brand footer, but keep routing/deduplication markers.
    if(json.footer&&String(json.footer.text||'').trim()===BRAND){delete json.footer;changed=true;}
@@ -316,22 +316,22 @@ function makeVouchEmbed({sellerId,userId,buyerName,rating,proof,vouchType,transa
  const typeName=getVouchTypeName(vouchType,transaction);
  let description="";
  if(vouchType==="market")description=`**seller:** <@${sellerId}>
-**buyer:** <@${userId}>
+**client:** <@${userId}>
 **vouch type:** ${typeName}
 **items ${transaction==="purchase"?"purchased":"cashed out"}:** ${safeText(items)}
 `;
  if(vouchType==="giveaway"||vouchType==="invite")description=`**host:** <@${sellerId}>
-**vouched by:** <@${userId}>
+**client:** <@${userId}>
 **vouch type:** ${typeName}
 `;
  if(vouchType==="converter")description=`**converter:** <@${sellerId}>
-**customer:** <@${userId}>
+**client:** <@${userId}>
 **vouch type:** Converter Fees
 **converted:** ${safeText(conversion)}
 **converter fee:** ${safeText(fee,100)}
 `;
  if(vouchType==="middleman")description=`**middleman:** <@${sellerId}>
-**customer:** <@${userId}>
+**client:** <@${userId}>
 **vouch type:** Middleman
 **trade:** ${safeText(trade)}
 `+(feedback?.trim()?`**feedback:** ${safeText(feedback)}
@@ -404,7 +404,7 @@ async function submitVouch(interaction){
   const typeName=getVouchTypeName(vouchType,data.transaction);
   console.log(`[VOUCH] ${typeName} posted: ${message.id} | Channel: ${channel.id} | Submitted by: ${interaction.user.id} | Recipient: ${sellerId}`);
 
-  await sendTicketReceipt(interaction,seller,data,message.url);
+  
 
   await replyPrivate(interaction,`Your **${typeName}** vouch for ${seller.name} was submitted successfully!\n\n**Sent to:** <#${channel.id}>`).catch(error=>console.warn("[VOUCH] Confirmation failed:",error));
 
@@ -415,6 +415,7 @@ async function submitVouch(interaction){
   }catch(error){
    console.warn(`[VOUCH DM] Delivery failed | Recipient: ${sellerId} | Vouch: ${message.id} | Code: ${error?.code??"unknown"}`,error?.message);
   }
+  await sendTicketReceipt(interaction,seller,data,message.url);
   return;
  }catch(error){
   console.error("[VOUCH] Submission failed:",error);
