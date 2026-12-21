@@ -1,5 +1,5 @@
 "use strict";
-const bunny = require("./chuppy-emojis");
+
 
 // CHUPPYS VOUCH SYSTEM — Discord.js v14 / Render
 const { SlashCommandBuilder, EmbedBuilder, MessageFlags, PermissionsBitField, Events } = require("discord.js");
@@ -150,7 +150,7 @@ function findVouchRecipient(embed){
  return ids.size===1?[...ids][0]:null;
 }
 const OLD_VOUCH_REACTION_IDS = new Set(["1561094713153429746","1561197586554036318","1565501941675462719","1579970442259730473","1579949406843838495","1579995614047903795"]);
-function cleanVouchEmojiText(value){return typeof value==='string'?value.replace(/<a?:[A-Za-z0-9_]+:\d+>/g,'').replace(/[\p{Extended_Pictographic}\uFE0F\u200D]/gu,'').trim():value;}
+function cleanVouchEmojiText(value){return typeof value==='string'?value.replace(/<a?:[A-Za-z0-9_]+:\d+>/g,'').replace(/[\p{Extended_Pictographic}\p{Regional_Indicator}\p{Emoji_Modifier}\uFE0F\u200D♡]/gu,'').trim():value;}
 async function refreshVouchReaction(message){let removed=0;for(const r of message.reactions.cache.values())if(r.me){await r.users.remove(message.client.user.id);removed++;}return {added:0,removed};}
 function isVouchTitle(title){
  return /^(?:new vouch|(?:market|purchase|cash[ -]?out|giveaway|invite(?: challenge)?|converter|middle\s*man) vouch)$/i.test(String(title||'').replace(/<a?:[A-Za-z0-9_]+:\d+>/g,'').trim());
@@ -178,14 +178,8 @@ async function refreshOneVouch(message,footerPath){
  const remove=new Set(),files=[];
  let replaceImage=null;
  if(combined||name==='vouch-branded.webp'){
-  try{
-   if(!footerPath)throw Error('Missing shared footer PNG');
-   const proof=await cropOldProof(await fetchOldImage(combined?.url||original.image.url),footerPath);
-   if(proof.length>8*1024*1024)throw Error('Cropped proof exceeds safe upload size');
-   files.push({attachment:proof,name:'vouch-proof-clean.png'});
-   if(combined)remove.add(combined.id);
-   replaceImage='attachment://vouch-proof-clean.png';
-  }catch(e){issues.push('Merged footer retained: '+e.message);}
+  // Keep original proof bytes; do not crop during a theme refresh.
+  issues.push('Combined legacy proof retained to avoid losing evidence');
  }else if(legacyFooterNames.has(name)){
   const candidates=keep.filter(a=>!legacyFooterNames.has(a.name)&&(/^image\//i.test(a.contentType||'')||/\.(png|jpe?g|gif|webp)$/i.test(a.name||'')));
   if(candidates.length===1)replaceImage='attachment://'+candidates[0].name;
@@ -198,11 +192,11 @@ async function refreshOneVouch(message,footerPath){
   const inUse=remaining.some(e=>[e===original&&replaceImage?replaceImage:e.image?.url,e.thumbnail?.url,e.footer?.iconURL,e.author?.iconURL].some(url=>imageName(url)===a.name));
   if(!inUse)remove.add(a.id);
  }
- let changed=newContent!==content||oldDivider.length>0||remove.size>0||!!replaceImage||original.color!==VOUCH_BEIGE||!!original.thumbnail;
+ let changed=!message.flags?.has(32768)||newContent!==content||oldDivider.length>0||remove.size>0||!!replaceImage||original.color!=null||!!original.thumbnail;
  const embeds=remaining.map(e=>{
   const json=e.toJSON();
   if(e===original){
-   json.color=VOUCH_BEIGE;
+   delete json.color;
     delete json.thumbnail;
     for(const part of [json.author,json.footer])if(part?.icon_url&&/\/emojis\//i.test(part.icon_url)){delete part.icon_url;changed=true;}
     for(const key of ["title","description"]){const cleaned=cleanVouchEmojiText(json[key]);if(cleaned!==json[key]){json[key]=cleaned;changed=true;}}
@@ -215,7 +209,7 @@ async function refreshOneVouch(message,footerPath){
  });
  if(changed){
   const payload={embeds,allowedMentions:{parse:[],repliedUser:false}};
-  if(newContent!==content)payload.content=newContent;
+  payload.content=newContent;
   if(remove.size||files.length){payload.attachments=keep.filter(a=>!remove.has(a.id)).map(a=>({id:a.id}));payload.files=files;}
   await message.edit(payload);
  }
@@ -240,9 +234,9 @@ async function refreshGuildVouches(guild,chosenId,resume){
  refreshing=true;
  let updated=0,skipped=0,failed=0,review=0,added=0,removed=0;const errors=[];
  const deadline=Date.now()+9*60*1000;
- const result=(extra='')=>({updated,failed,text:`Vouches: ${updated} updated, ${skipped} unchanged, ${review} need review, ${failed} failed. Bunny reactions added: ${added}; old bot reactions removed: ${removed}.${extra}${errors.length?'\n'+errors.join('\n'):''}`});
+ const result=(extra='')=>({updated,failed,text:`Vouches: ${updated} updated, ${skipped} unchanged, ${review} need review, ${failed} failed. Old bot reactions removed: ${removed}.${extra}${errors.length?'\n'+errors.join('\n'):''}`});
  try{
-  for(const id of chosenId?[chosenId]:Object.values(CHANNELS)){
+  for(const id of chosenId?[chosenId]:[...new Set(Object.values(CHANNELS))]){
    let before=resume||undefined;
    try{
     const channel=await guild.channels.fetch(id);
@@ -250,20 +244,23 @@ async function refreshGuildVouches(guild,chosenId,resume){
     while(true){
      const page=await channel.messages.fetch({limit:100,cache:false,...(before?{before}:{})});
      if(!page.size)break;
-     const ordered=[...page.values()].sort((a,b)=>BigInt(a.id)>BigInt(b.id)?-1:1);
-     for(const message of ordered){
+     const ordered=[...page.entries()].map(([id,m])=>({id:String(m?.id || id),message:m}));
+     if(ordered.some(x=>!x.message || !/^\d{17,20}$/.test(x.id)))throw Error('Invalid message ID returned by Discord; pagination stopped safely');
+     ordered.sort((a,b)=>b.id.length-a.id.length || b.id.localeCompare(a.id));
+     if(before && (ordered[0].id.length>before.length || (ordered[0].id.length===before.length && ordered[0].id>=before)))throw Error('Vouch pagination did not advance');
+     for(const {id:messageId,message} of ordered){
       if(Date.now()>deadline)return result(` Time limit in <#${id}>; resume /refreshvouches channel:<#${id}> before:${before||'(omit)'}. Other channels may remain.`);
       try{
        const r=await refreshOneVouch(message,footerPath);
        if(r.changed)updated++;else skipped++;
        added+=r.added||0;removed+=r.removed||0;
        if(r.issues.length){review++;console.warn('[VOUCH REFRESH REVIEW]',message.id,r.issues.join('; '));if(errors.length<3)errors.push(`${message.url} — ${safeText(r.issues.join('; '),150)}`);}
-      }catch(e){failed++;console.warn('[VOUCH REFRESH]',message.id,e.message);if(errors.length<3)errors.push(`${message.url} — ${safeText(e.message,120)}`);}
-      before=message.id;
+      }catch(e){failed++;console.warn('[VOUCH REFRESH]',message.id,e.stack||e.message);if(errors.length<3)errors.push(`${message.url} — ${safeText(e.message,120)}`);}
+      before=messageId;
      }
      if(page.size<100)break;
     }
-   }catch(e){failed++;console.warn('[VOUCH REFRESH CHANNEL]',id,e.message);if(errors.length<3)errors.push(`<#${id}> — ${safeText(e.message,120)}`);}
+   }catch(e){failed++;console.warn('[VOUCH REFRESH CHANNEL]',id,e.stack||e.message);if(errors.length<3)errors.push(`<#${id}> — ${safeText(e.message,120)}`);}
   }
   return result();
  }finally{refreshing=false;}
@@ -285,7 +282,7 @@ async function registerVouch(client){
 }
 
 function makeClientRequiredEmbed(){
- return new EmbedBuilder().setColor(WHITE).setDescription("You need the **client** role to submit a vouch!\n\nThank you for shopping at **.gg/chuppys**.\n\nPlease visit the client verification message and click the **client** button to receive your role.\n\nOnce you have the role, you can use `/vouch` successfully.").setFooter({text:BRAND});
+ return new EmbedBuilder().setDescription("You need the **client** role to submit a vouch!\n\nThank you for shopping at **.gg/chuppys**.\n\nPlease visit the client verification message and click the **client** button to receive your role.\n\nOnce you have the role, you can use `/vouch` successfully.");
 }
 
 function validateVouch({sellerId,userId,rating,proof,vouchType,transaction,items,conversion,fee,trade,feedback}){
@@ -340,10 +337,10 @@ function makeVouchEmbed({sellerId,userId,rating,proof,vouchType,transaction,item
 `+(feedback?.trim()?`**feedback:** ${safeText(feedback)}
 `:"");
  description+=`**rating:** ${rating}/5
-**proof:** 📎 ${safeText(proof.name||"Vouch proof",200)}
+**proof:** ${safeText(proof.name||"Vouch proof",200)}
 
-*thank you for vouching! shop again ♡*`;
- const embed=new EmbedBuilder().setColor(VOUCH_BEIGE).setTitle("NEW VOUCH").setDescription(description).setTimestamp();
+*thank you for vouching! shop again*`;
+ const embed=new EmbedBuilder().setTitle("NEW VOUCH").setDescription(description).setTimestamp();
  return embed.setImage(proof.url);
 }
 
@@ -356,7 +353,7 @@ function buildVouchMessagePayload(data,sellerId){
 }
 function buildSellerDmPayload(data,messageUrl){
  return {
-  content:`You received a new vouch in **${BRAND}**! ♡\n\n[View original vouch](${messageUrl})`,
+  content:`You received a new vouch in **${BRAND}**!\n\n[View original vouch](${messageUrl})`,
   embeds:[makeVouchEmbed(data)],
   allowedMentions:{parse:[]}
  };
@@ -365,7 +362,7 @@ function buildSellerDmPayload(data,messageUrl){
 function buildTicketReceipt(interaction,seller,data,messageUrl){
  const typeName=getVouchTypeName(data.vouchType,data.transaction);
  const where=interaction.channel?.isThread?.() ? `thread ${interaction.channel.name}` : `ticket ${interaction.channel?.name||"unknown"}`;
- return `-# ${interaction.user.username} vouched ${seller.plainName} for ${where} • ${typeName} • [view vouch](${messageUrl})`;
+ return `-# ${interaction.user.username} vouched ${seller.plainName} for ${where} | ${typeName} | [view vouch](${messageUrl})`;
 }
 
 async function sendTicketReceipt(interaction,seller,data,messageUrl){
@@ -409,7 +406,7 @@ async function submitVouch(interaction){
 
   await sendTicketReceipt(interaction,seller,data,message.url);
 
-  await replyPrivate(interaction,`Your **${typeName}** vouch for ${seller.name} was submitted successfully! ♡\n\n**Sent to:** <#${channel.id}>`).catch(error=>console.warn("[VOUCH] Confirmation failed:",error));
+  await replyPrivate(interaction,`Your **${typeName}** vouch for ${seller.name} was submitted successfully!\n\n**Sent to:** <#${channel.id}>`).catch(error=>console.warn("[VOUCH] Confirmation failed:",error));
 
   try{
    const recipient=await interaction.client.users.fetch(sellerId);
