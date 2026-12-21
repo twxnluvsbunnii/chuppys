@@ -1201,7 +1201,7 @@
       const buyerLine=/^(\s*(?:\*\*)?(?:buyer|customer|vouched by|submitted by)(?:\*\*)?\s*:(?:\*\*)?[ \t]*)([^\r\n]+)/im;
       const buyerLabel=/^(?:buyer|customer|vouched by|submitted by)\s*:?$/i;
       const title=/\b(?:new vouch|(?:market|purchase|cash[ -]?out|giveaway|invite(?: challenge)?|converter|middle\s*man) vouch)\b/i;
-      const report=(where,e)=>{failed++;const s=`${where}: ${e.message||e}`;errors.push(s);console.warn('[VOUCH REPAIR]',s);};
+      const report=(where,e)=>{failed++;const s=`${where}: ${e?.message||e}`;if(errors.length<20)errors.push(s);console.warn('[VOUCH REPAIR]',s);};
       const walk=(nodes,fn)=>{for(const c of nodes||[]){if(c.type===10)fn(c,'content');if(c.components)walk(c.components,fn);if(c.accessory?.type===10)fn(c.accessory,'content');}};
       const userCache=new Map();
       async function inspect(post,channelId){
@@ -1222,15 +1222,23 @@
         const {o,k,m,field}=slots[0];const old=m[2].trim();
         const existing=old.match(/^<@!?(\d{17,20})>$/)?.[1];
         if(logged&&existing&&logged!==existing){review++;return;}
-        const id=logged||existing;
-        if(!id){if(/^@[\w.]+$/.test(old)&&!/^@unknown[-_ ]?user$/i.test(old))correct++;else review++;return;}
+        let id=logged||existing;
+        if(!id && /^@[a-z0-9_.]{2,32}$/i.test(old) && !/^@unknown[-_ ]?user$/i.test(old)){
+          const name=old.slice(1).toLowerCase();
+          const members=await guild.members.search({query:name,limit:100});
+          const exact=[...members.values()].filter(m=>m.user.username.toLowerCase()===name);
+          if(exact.length===1)id=exact[0].id;
+        }
+        if(!id){review++;return;}
         let user=userCache.get(id);if(!user){user=await client.users.fetch(id);userCache.set(id,user);}
         if(!user?.username){review++;return;}
-        const display='@'+user.username.replace(/([\\`*_~|<>])/g,'\\$1');
-        if(old===display){correct++;return;}
+        const display=`<@${id}>`;
+        // V2 needs the user in the message mention metadata, not just the text.
+        if(old===display && (!(post.flags & nativeThemeFlag) || (post.mentions||[]).some(u=>u.id===id))){correct++;return;}
         eligible++;if(dryRun)return;
         o[k]=field?display:o[k].replace(buyerLine,(_,prefix)=>prefix+display);
-        const body={allowed_mentions:{parse:[],replied_user:false}};
+        const ids=[...new Set([...JSON.stringify({components,embeds,content:post.content||''}).matchAll(/<@!?(\d{17,20})>/g)].map(m=>m[1]))];
+        const body={allowed_mentions:{parse:[],users:ids.slice(0,100),replied_user:false}};
         if(post.flags & nativeThemeFlag)body.components=components;
         else {body.embeds=embeds.map(e=>{const {type,provider,video,...rest}=e;return rest;});}
         await client.rest.patch(Routes.channelMessage(channelId,post.id),{body});edited++;
@@ -1240,7 +1248,7 @@
         for(const channelId of VOUCH_SOURCE_CHANNEL_IDS){let before;let count=0;try{
           for(;;){const page=await client.rest.get(Routes.channelMessages(channelId),{query:new URLSearchParams({limit:'100',...(before?{before}:{})})});if(!Array.isArray(page))throw Error('Unexpected Discord response');if(!before)accessible.push(channelId);if(!page.length)break;
             for(const post of page){count++;try{await inspect(post,channelId);}catch(e){report(channelId+'/'+post.id,e);}}
-            const next=page.at(-1)?.id;if(!next||next===before)throw Error('Pagination stalled');before=next;if(page.length<100)break;
+            const next=page[page.length-1]?.id;if(!next||next===before)throw Error('Pagination stalled');before=next;if(page.length<100)break;
           }
         }catch(e){report('channel '+channelId,e);}console.log('[VOUCH REPAIR SCAN]',channelId,count);}
         // Independently fetch exact logged IDs missed by pagination. Never infer buyer by order.
@@ -1253,8 +1261,15 @@
       const cmd=message.content.trim().toLowerCase();
       if(![',repairvouches',',repairvouches apply'].includes(cmd)||!message.guild||message.author.bot||(GUILD_ID&&message.guild.id!==GUILD_ID))return;
       if(message.author.id!==message.guild.ownerId&&!message.member?.roles.cache.has(OWNER_ROLE_ID))return;
-      try{await message.channel.send({content:await repairVouchMentions(message.guild,cmd===',repairvouches'),allowedMentions:NONE});}
-      catch(e){console.warn('[VOUCH MENTION REPAIR]',e);await message.channel.send({content:'Vouch mention repair failed.',allowedMentions:NONE}).catch(()=>{});}
+      const sendRepairStatus = async content => client.rest.post(Routes.channelMessages(message.channelId || message.channel.id), {body:{content:String(content).slice(0,1900),allowed_mentions:{parse:[],replied_user:false}}});
+      try {
+        const result = await repairVouchMentions(message.guild,cmd===',repairvouches');
+        console.log('[VOUCH REPAIR RESULT]',result);
+        await sendRepairStatus(result);
+      } catch(e) {
+        console.error('[VOUCH MENTION REPAIR]',e?.stack || e);
+        await sendRepairStatus('Vouch repair error: '+String(e?.message || e).slice(0,1500)).catch(err=>console.error('[VOUCH REPAIR REPORT]',err?.stack || err));
+      }
     });
 
     bunny.bind(client);
