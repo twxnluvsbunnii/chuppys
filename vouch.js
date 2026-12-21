@@ -27,6 +27,8 @@ const SELLERS = [
  ["979242820093227089", "vow", false]
 ].map(([id,name,personal])=>({id,name:`${name}`,personal,plainName:name}));
 const SPECIAL_HOSTS=SELLERS.filter(s=>s.personal);
+const CONVERTER_HOSTS=SELLERS.filter(s=>s.personal||s.plainName==="jay");
+const MIDDLEMAN_HOSTS=CONVERTER_HOSTS;
 const VOUCH_TYPES=Object.freeze({MARKET:"market",GIVEAWAY:"giveaway",INVITE:"invite",CONVERTER:"converter",MIDDLEMAN:"middleman"});
 const MARKET_TRANSACTIONS=Object.freeze({PURCHASE:"purchase",CASHOUT:"cashout"});
 const getSeller=id=>SELLERS.find(s=>s.id===id)||null;
@@ -54,6 +56,14 @@ function getVouchChannelId(sellerId,type){
  if(!seller)throw new Error("That seller is not in the seller list.");
  if(type===VOUCH_TYPES.MARKET)return seller.personal?CHANNELS.personal:CHANNELS.market;
  if(!Object.values(VOUCH_TYPES).includes(type))throw new Error("Invalid vouch category.");
+ if(type===VOUCH_TYPES.CONVERTER){
+  if(!CONVERTER_HOSTS.some(s=>s.id===sellerId))throw new Error("Only minitwxn, twxn and jay can receive converter vouches.");
+  return CHANNELS[type];
+ }
+ if(type===VOUCH_TYPES.MIDDLEMAN){
+  if(!MIDDLEMAN_HOSTS.some(s=>s.id===sellerId))throw new Error("Only minitwxn, twxn and jay can receive middleman vouches.");
+  return CHANNELS[type];
+ }
  if(type!==VOUCH_TYPES.GIVEAWAY&&!isSpecialHost(sellerId))throw new Error("Only minitwxn and twxn can receive this category of vouch.");
  return CHANNELS[type];
 }
@@ -82,14 +92,14 @@ const vouchCommand=new SlashCommandBuilder().setName("vouch").setDescription("Su
  })
  .addSubcommand(sub=>{
   sub.setName("converter").setDescription(`Vouch for Converter Fees.`);
-  person(sub,"converter","Choose minitwxn or twxn as your converter.",SPECIAL_HOSTS);
+  person(sub,"converter","Choose minitwxn, twxn or jay as your converter.",CONVERTER_HOSTS);
   textOption(sub,"conversion","What money or payment method did you convert?");
   textOption(sub,"fee","How much was the converter fee? Example: $2",100);
   return ratingProof(sub,"Rate your conversion experience from 1 to 5.","Upload a screenshot proving the conversion.");
  })
  .addSubcommand(sub=>{
   sub.setName("middleman").setDescription(`Vouch for a completed Middleman trade.`);
-  person(sub,"middleman","Choose minitwxn or twxn as your middleman.",SPECIAL_HOSTS);
+  person(sub,"middleman","Choose minitwxn, twxn or jay as your middleman.",MIDDLEMAN_HOSTS);
   textOption(sub,"trade","What was traded?");
   ratingProof(sub,"Rate your middleman experience from 1 to 5.","Upload a screenshot of your completed trade.");
   return textOption(sub,"feedback","Optional feedback about your experience.",500,false);
@@ -296,6 +306,10 @@ function validateVouch({sellerId,userId,rating,proof,vouchType,transaction,items
  if(vouchType==="market"){
   if(!Object.values(MARKET_TRANSACTIONS).includes(transaction))throw new Error("You must select Purchase or Cash Out.");
   if(!valid(items,500))throw new Error("Please enter what you purchased or cashed out.");
+ }else if(vouchType===VOUCH_TYPES.CONVERTER){
+  if(!CONVERTER_HOSTS.some(s=>s.id===sellerId))throw new Error("Only minitwxn, twxn and jay can receive converter vouches.");
+ }else if(vouchType===VOUCH_TYPES.MIDDLEMAN){
+  if(!MIDDLEMAN_HOSTS.some(s=>s.id===sellerId))throw new Error("Only minitwxn, twxn and jay can receive middleman vouches.");
  }else if(vouchType!==VOUCH_TYPES.GIVEAWAY&&!isSpecialHost(sellerId))throw new Error("Only minitwxn and twxn can receive this category of vouch.");
  if(vouchType==="converter"){
   if(!valid(conversion,500))throw new Error("Please describe what you converted.");
