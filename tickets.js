@@ -3555,6 +3555,13 @@ function archiveRootPayload(
     };
 }
 
+// Existing archive roots may already be Components V2; the main theme
+// converter must retain that format and its logical archive marker.
+async function editArchiveRoot(root, payload) {
+  if (root.flags?.has(32768)) payload = {...payload, flags: 32768};
+  return root.edit(payload);
+}
+
 async function findArchiveRoot(logs, state) {
  const marker =
   `${ARCHIVE_ROOT_MARKER}:${state.channelId}`;
@@ -5170,7 +5177,7 @@ if (
      previous
   )
 ){
-  await root.edit(
+  await editArchiveRoot(root, 
      archiveRootPayload(
        state,
        previous
@@ -5267,7 +5274,7 @@ for (const message of messages) {
 if (failures.length) {
   const payload = archiveRootPayload(state);
   payload.embeds[0].setDescription(payload.embeds[0].data.description.replace("**Archive Status:** Saving", `**Archive Status:** Incomplete (${failures.length} unavailable attachments)`));
-  await root.edit(payload).catch(() => {});
+  await editArchiveRoot(root, payload).catch(() => {});
   throw new Error(failures.join("; ").slice(0,1800));
 }
 const transcript =
@@ -5323,7 +5330,7 @@ if (
   );
 }
 
-await root.edit(
+await editArchiveRoot(root, 
    archiveRootPayload(
      state,
      archive
@@ -6228,7 +6235,7 @@ await saveState(
          "Deleted • Archive preserved"
      });
 
-     await root.edit(payload)
+     await editArchiveRoot(root, payload)
       .catch(console.error);
  }
 
@@ -6262,7 +6269,7 @@ await saveState(
       await saveState(channel, entry).catch(console.error);
       if (archiveVerified && archive && logs) {
         const root = await logs.messages.fetch(archive.archiveRootId).catch(() => null);
-        if (root) { const payload = archiveRootPayload(state, archive); payload.embeds[0].addFields({name:"Ticket Status",value:"Deleted • Archive preserved"}); await root.edit(payload).catch(console.error); }
+        if (root) { const payload = archiveRootPayload(state, archive); payload.embeds[0].addFields({name:"Ticket Status",value:"Deleted • Archive preserved"}); await editArchiveRoot(root, payload).catch(console.error); }
       } else {
         await reportError(channel.guild, "Ticket channel already missing; archive not verified during deletion", error, state).catch(console.error);
       }
@@ -8364,4 +8371,3 @@ module.exports.refreshStyling = async function(guild) {
   }
   return summary;
 };
-
