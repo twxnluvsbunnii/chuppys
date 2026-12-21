@@ -890,6 +890,10 @@
     const nativeThemeFlag = 32768;
     function nativeThemeConvert(body, payload) {
       const embeds = body.embeds;
+      // Archive uploads must retain standard Discord attachment handling and durable markers.
+      // Keep these embeds colorless; do not convert file-bearing archives to V2.
+      if (embeds.some(e => /CHUPPYS_ARCHIVE|CHUPPYS_MANIFEST|Private Ticket Storage/i.test(e.footer?.text || ''))) return;
+      if (payload.options?.files?.length || body.attachments?.length) return;
       const logLayout = embeds.some(e => /log|archive|transcript|private ticket|ticket counter|ticket report/i.test(e.title || '') || /CHUPPYS_ARCHIVE|Private Ticket Storage/i.test(e.footer?.text || ''));
       const rows = body.components || [];
       const text = content => ({type:10,content});
@@ -1293,7 +1297,7 @@
       return {flags:32768, components:[{type:17,components:[{type:10,content:'**'+cleanThemeText(title)+'**'},{type:14,divider:true,spacing:1},{type:10,content:cleanThemeText(description)},...extra]}],allowedMentions:NONE};
     }
     function rolePanelMatches(post, title) {
-      return post.embeds.some(e=>normalizePanelTitle(e.title)===normalizePanelTitle(title)) || post.components.some(c=>c.toJSON().components?.some(x=>x.type===10 && x.content==='**'+cleanThemeText(title)+'**'));
+      return post.embeds.some(e=>normalizePanelTitle(e.title)===normalizePanelTitle(title)) || (post.nativeThemeRawComponents || post.components).some(c=>c.toJSON().components?.some(x=>x.type===10 && x.content==='**'+cleanThemeText(title)+'**'));
     }
     async function upsertLoyalTutorial(guild) {
       if (GUILD_ID && guild.id !== GUILD_ID) throw Error("Wrong server");
@@ -1308,6 +1312,69 @@
       ]);
       return upsertBotMessage(channel, post=>rolePanelMatches(post,LOYAL_TUTORIAL_TITLE), {...payload,files,attachments:[]},10);
     }
+    // Refresh only recognized loyal/boost announcements in their existing channels.
+    let loyalBoostRefreshRunning = false;
+    async function refreshLoyalBoostHistory(guild) {
+      if (loyalBoostRefreshRunning) throw Error("A refresh is already running.");
+      loyalBoostRefreshRunning = true;
+      let updated=0, failed=0, scanned=0;
+      try {
+        for (const [channelId, titlePattern] of [
+          [LOYAL_TAG_CHANNEL_ID, /^(?:new loyal chuppy|new loyal chuppys)$/i],
+          [BOOST_ANNOUNCEMENT_CHANNEL_ID, /^thank you for boosting(?:\s+.*)?!?$/i]
+        ]) {
+          let before;
+          try {
+            for (;;) {
+              const page=await client.rest.get(Routes.channelMessages(channelId),{query:new URLSearchParams({limit:'100',...(before?{before}:{})})});
+              if (!Array.isArray(page)) throw Error('Invalid history response');
+              if (!page.length) break;
+              for (const post of page) {
+                scanned++;
+                if (post.author?.id!==client.user.id) continue;
+                const plainTitle=x=>cleanThemeText(String(x||'')).replace(/\*/g,'').trim();
+                const raw=post.components||[];
+                const existing=raw.find(c=>c.type===17 && c.components?.some(x=>x.type===10 && titlePattern.test(plainTitle(x.content))));
+                const embed=(post.embeds||[]).find(e=>titlePattern.test(plainTitle(e.title)));
+                if (!existing && !embed) continue;
+                try {
+                  let components;
+                  if (existing) {
+                    components=cleanThemeComponents(JSON.parse(JSON.stringify(raw)));
+                  } else {
+                    // Do not discard additional embeds or interactive controls.
+                    if (post.embeds.length!==1 || raw.length) continue;
+                    const e=cleanThemeEmbed(embed);
+                    const extra=[];
+                    for(const f of e.fields||[]) extra.push({type:14,divider:true,spacing:1},{type:10,content:'**'+f.name+'**\n'+f.value});
+                    if(e.image?.url)extra.push({type:12,items:[{media:{url:e.image.url}}]});
+                    if(e.timestamp && Number.isFinite(Date.parse(e.timestamp)))extra.push({type:10,content:'<t:'+Math.floor(Date.parse(e.timestamp)/1000)+':f>'});
+                    components=cleanRolePanel(e.title,e.description||'Thank you for supporting our server!',extra).components;
+                    if(post.content)components.unshift({type:10,content:cleanThemeText(post.content)||'Thank you'});
+                  }
+                  await client.rest.patch(Routes.channelMessage(channelId,post.id),{body:{flags:Number(post.flags||0)|32768,content:null,embeds:[],components,allowed_mentions:{parse:[],replied_user:false}}});
+                  updated++;
+                } catch(e) { failed++; console.warn('[LOYAL BOOST REFRESH]',post.id,e.message); }
+              }
+              const next=page.at(-1)?.id;
+              if(!next||next===before)throw Error('History pagination stalled');
+              before=next;if(page.length<100)break;
+            }
+          }catch(e){failed++;console.warn('[LOYAL BOOST REFRESH CHANNEL]',channelId,e.message);}
+        }
+        return {updated,failed,scanned,skipped:scanned-updated};
+      }finally{loyalBoostRefreshRunning=false;}
+    }
+    client.on(Events.MessageCreate, async message=>{
+      if(message.author.bot||!message.guild||(GUILD_ID&&message.guild.id!==GUILD_ID)||message.content.trim().toLowerCase()!==',refreshloyalboost')return;
+      if(!canBlacklist(message.member))return;
+      try {
+        let tutorial='updated';
+        try{await upsertLoyalTutorial(message.guild);}catch(e){tutorial='failed: '+e.message;}
+        const r=await refreshLoyalBoostHistory(message.guild);
+        await message.reply({content:`Loyal tutorial: ${tutorial}. Announcements: ${r.updated} updated, ${r.scanned} scanned, ${r.failed} errors.`,allowedMentions:NONE});
+      }catch(e){console.error('[LOYAL BOOST REFRESH]',e);await message.reply({content:'Refresh failed: '+e.message,allowedMentions:NONE}).catch(()=>{});}
+    });
     async function handleLoyalTutorial(message) {
       if (!canBlacklist(message.member)) return message.reply({content:"Only Owner, Admin and Mod can post this tutorial.",allowedMentions:NONE});
       try { await upsertLoyalTutorial(message.guild); return message.reply({content:`Loyal Chuppy tutorial updated in <#${LOYAL_TUTORIAL_CHANNEL_ID}>.`,allowedMentions:NONE}); }
@@ -1363,11 +1430,11 @@
         .setDescription(`Thank you <@${user.id}> for repping **${BRAND}** tag!`)
         .setTimestamp();
     }
-    async function sendLoyalTagAnnouncement(userId) {
+    async function sendLoyalTagAnnouncement(userId, preview = false) {
       const guild = await client.guilds.fetch(GUILD_ID);
       const channel = await getLoyalTagChannel(guild);
       const user = await client.users.fetch(userId);
-      await channel.send(cleanRolePanel("New Loyal Chuppy", `Thank you <@${user.id}> for repping **${BRAND}** tag!`));
+      await channel.send({...cleanRolePanel("New Loyal Chuppy", `Thank you <@${user.id}> for repping **${BRAND}** tag!`),allowedMentions:{parse:[],users:preview?[]:[user.id],repliedUser:false}});
     }
     async function baselineLoyalTags() {
       if (!GUILD_ID) return;
@@ -1427,7 +1494,7 @@
     // Staff preview. Does not change roles, tag states or ping a member.
     client.on(Events.MessageCreate, message => {
       if(message.guild?.id!==GUILD_ID || message.author.bot || message.content.trim().toLowerCase()!==",testloyal" || !isVerificationStaff(message.member))return;
-      void sendLoyalTagAnnouncement(message.author.id).catch(e=>{
+      void sendLoyalTagAnnouncement(message.author.id, true).catch(e=>{
         console.error("[LOYAL TAG TEST]",e.message);
         void message.channel.send({content:"Could not send Loyal Chuppy preview. Check the destination channel and bot permissions.",allowedMentions:{parse:[]}}).catch(()=>{});
       });
@@ -5385,91 +5452,67 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
       } finally { locks.role.delete(key); }
     }
 
+    // Preservation-first refresh: raw REST avoids the global payload rewriter.
     async function handleRefreshAll(message) {
-      if (message.author.id !== message.guild.ownerId && !message.member?.roles.cache.has(OWNER_ROLE_ID)) return message.reply({content:"Only the server owner or Owner role can refresh everything.",allowedMentions:NONE});
-      if (GUILD_ID && message.guild.id !== GUILD_ID) return;
+      if (!message.guild || (GUILD_ID && message.guild.id !== GUILD_ID)) return;
+      if (message.author.id !== message.guild.ownerId && !message.member?.roles.cache.has(OWNER_ROLE_ID)) return message.reply({content:"Only the Owner can refresh everything.",allowedMentions:NONE});
       const key = `refresh-all:${message.guild.id}`;
       if (!lock(locks.role,key)) return message.reply({content:"A refresh is already running.",allowedMentions:NONE});
-      let report;
-      const summary = {updated:0, failed:0, scanned:0, kinds:new Map(), errors:[]};
+      let scanned=0, updated=0, unchanged=0, failed=0, skipped=0, report;
+      const errors=[];
+      const fail=(where,e)=>{failed++;console.warn('[REFRESH ALL]',where,e);if(errors.length<8)errors.push(`${where}: ${String(e.message||e).slice(0,120)}`);};
+      const style = c => {
+        const n={...c};
+        if(n.type===17) delete n.accent_color;
+        if(n.type===2 && [1,2,3,4].includes(n.style)) n.style=2;
+        if(n.components) n.components=n.components.map(style);
+        if(n.accessory) n.accessory=style(n.accessory);
+        return n;
+      };
       try {
-        report = await message.channel.send({content:"Refreshing Chuppys panels, tutorials, recent announcements, active giveaways and open tickets…",allowedMentions:NONE});
-        const channels = await message.guild.channels.fetch();
-        const candidates = [...channels.values()].filter(ch => [ChannelType.GuildText, ChannelType.GuildAnnouncement].includes(ch?.type) && ch.messages?.fetch && !REFRESH_SKIP_CHANNELS.has(ch.id) && (REFRESH_FIXED_CHANNELS.has(ch.id) || !/^(?:closed-)?(?:purchase|purchasing|cashout|cash-out|verification|unblacklist|giveaway|support|partnership)-\d+(?:-vouched)?$/i.test(ch.name || "") && !/(?:archive|transcript|ticket.logs|private.data)/i.test(`${ch.name} ${ch.parent?.name || ""}`)));
-        candidates.sort((a,b) => Number(REFRESH_FIXED_CHANNELS.has(b.id)) - Number(REFRESH_FIXED_CHANNELS.has(a.id)));
-        for (const channel of candidates) {
+        report=await message.reply({content:'Refreshing existing messages in place. No messages or saved records will be deleted.',allowedMentions:NONE});
+        const channels=await message.guild.channels.fetch();
+        const all=new Map([...channels].filter(([,c])=>c));
+        try {const active=await message.guild.channels.fetchActiveThreads();for(const [id,c] of active.threads)all.set(id,c);}catch(e){fail('active threads',e);}
+        for(const ch of [...all.values()]) {
+          if(!ch.threads?.fetchArchived)continue;
+          for(const type of ['public','private']) {
+            if(type==='private' && ch.type!==ChannelType.GuildText)continue;
+            try {
+              let before;
+              for(;;){const page=await ch.threads.fetchArchived({type,limit:100,...(before?{before}:{})},false);for(const [id,t] of page.threads)all.set(id,t);if(!page.hasMore)break;const last=page.threads.last();const next=last?.archiveTimestamp;if(!next||next===before)throw Error('Archived thread pagination stalled');before=next;}
+            }catch(e){fail(ch.name+' '+type+' archives',e);}
+          }
+        }
+        for(const ch of all.values()) {
+          if(!ch.messages?.fetch)continue;
+          if(!ch.permissionsFor(message.guild.members.me)?.has([PermissionFlagsBits.ViewChannel,PermissionFlagsBits.ReadMessageHistory])){skipped++;continue;}
+          let before;
           try {
-            const bot = message.guild.members.me;
-            if (bot && !channel.permissionsFor(bot)?.has([PermissionFlagsBits.ViewChannel,PermissionFlagsBits.ReadMessageHistory])) continue;
-            await queuePanelUpdate(channel.id, async () => {
-              // Deep scan for old rules, up to 1000 messages in known panel channels, 100 elsewhere.
-              const pages = channel.id === RULES_CHANNEL_ID ? 50 : REFRESH_ANNOUNCEMENT_CHANNELS.has(channel.id) ? 1 : REFRESH_FIXED_CHANNELS.has(channel.id) ? 10 : 1;
-              const messages = await findBotMessages(channel,m => m.embeds?.some(e => refreshPanelKind(m,e)),pages);
-              for (const target of messages) {
-                try {
-                  const edit = buildRefreshPanelEdit(target);
-                  if (!edit) continue;
-                  await target.edit(edit.payload);
-                  summary.updated++;
-                  summary.kinds.set(edit.kind,(summary.kinds.get(edit.kind)||0)+1);
-                } catch(error) { summary.failed++; if(summary.errors.length<8) summary.errors.push(`${channel.name}: ${safeText(error.message,120)}`); }
+            for(;;){
+              const page=await client.rest.get(Routes.channelMessages(ch.id),{query:new URLSearchParams({limit:'100',...(before?{before}:{})})});
+              if(!Array.isArray(page))throw Error('Invalid history response');if(!page.length)break;
+              for(const post of page){
+                if(post.author?.id!==client.user.id || post.webhook_id || post.id===report.id)continue;
+                scanned++;
+                const body={allowed_mentions:{parse:[],replied_user:false}};
+                const old=post.components||[];const components=old.map(style);
+                if(JSON.stringify(old)!==JSON.stringify(components))body.components=components;
+                if(!(Number(post.flags||0)&32768) && (post.embeds||[]).some(e=>e.color!==undefined))body.embeds=post.embeds.map(e=>{const n={...e};delete n.color;return n;});
+                if(!body.components&&!body.embeds){unchanged++;continue;}
+                // Keep original mention resolution for existing accounts, without replaying sends.
+                const ids=[...new Set((post.mentions||[]).map(u=>u.id).filter(Boolean))];
+                if(ids.length>100){skipped++;continue;}
+                if(ids.length)body.allowed_mentions.users=ids;
+                if((post.mention_roles||[]).length<=100)body.allowed_mentions.roles=post.mention_roles||[];
+                try{await client.rest.patch(Routes.channelMessage(ch.id,post.id),{body});updated++;}catch(e){fail(ch.name+'/'+post.id,e);}
               }
-            });
-            summary.scanned++;
-          } catch(error) { summary.failed++; if(summary.errors.length<8) summary.errors.push(`${channel.name}: ${safeText(error.message,120)}`); }
-        }
-        // Refresh recent bot-authored reminders and staff auto-replies without resending or pinging.
-        for (const channel of channels.values()) {
-          if (![ChannelType.GuildText, ChannelType.GuildAnnouncement].includes(channel?.type) || !channel.messages?.fetch || REFRESH_SKIP_CHANNELS.has(channel.id) || /(?:archive|transcript|ticket.logs|private.data)/i.test(`${channel.name} ${channel.parent?.name || ""}`) || /^closed-/i.test(channel.name || "")) continue;
-          try {
-            const bot=message.guild.members.me;
-            if (bot && !channel.permissionsFor(bot)?.has([PermissionFlagsBits.ViewChannel,PermissionFlagsBits.ReadMessageHistory])) continue;
-            const posts=await channel.messages.fetch({limit:100,cache:false});
-            for (const post of posts.values()) {
-              if (post.author?.id!==client.user.id) continue;
-              let changed=false;
-              const embeds=post.embeds.map(old=>{
-                const title=String(old.title||"").toLowerCase();
-                const autoReply=!old.title && /will be right with you/i.test(old.description||"");
-                const key=title.startsWith("reminder to vouch")?"vouchreminder":title==="ticket reminder"?"ticketreminder":null;
-                if(!key&&!autoReply)return EmbedBuilder.from(old);
-                const data=old.toJSON();
-                if(key){data.color=WHITE;data.thumbnail={url:bunny.url(key)};changed=true;}
-                if(autoReply){const description=String(data.description||"").replace(/<a?:zvpocong:\d+>|:zvpocong:/gi,bunny.tag("chuppy"));if(description!==data.description){data.description=description;data.color=WHITE;changed=true;}}
-                return new EmbedBuilder(data);
-              });
-              if(changed){try{await post.edit({embeds,allowedMentions:NONE});summary.updated++;}catch(error){summary.failed++;if(summary.errors.length<8)summary.errors.push(`${channel.name}: ${safeText(error.message,120)}`);}}
+              const next=page.at(-1)?.id;if(!next||next===before)throw Error('History pagination stalled');before=next;if(page.length<100)break;
             }
-          }catch(error){summary.failed++;if(summary.errors.length<8)summary.errors.push(`${channel.name}: ${safeText(error.message,120)}`);}
+          }catch(e){fail(ch.name,e);}
         }
-        // Use the modules' own locks and saved state for active controls. Never replay a command or reset state.
-        const moduleResults = [];
-        for (const [label, run] of [
-          ["Questions", () => refreshQuestionHistory(message.guild)],
-          ["Loyal Chuppy tutorial", async () => { const r=await upsertLoyalTutorial(message.guild); return {updated:1,skipped:0,failed:0}; }],
-          ["Active giveaways", typeof giveawayRuntime.refreshStyling === "function" ? () => giveawayRuntime.refreshStyling(message.guild.id) : null],
-          ["Open ticket controls", typeof ticketModule.refreshStyling === "function" ? () => ticketModule.refreshStyling(message.guild) : null]
-        ]) {
-          if (!run) { moduleResults.push(`${label}: update module first`); continue; }
-          try {
-            const r = await run();
-            moduleResults.push(`${label}: ${r.updated} updated, ${r.skipped} skipped, ${r.failed} failed`);
-            summary.updated += r.updated; summary.failed += r.failed;
-          } catch(error) { summary.failed++; moduleResults.push(`${label}: failed (${safeText(error.message,100)})`); }
-        }
-        try {
-          await report.edit({content:"Panels refreshed. Now refreshing vouch embeds and bunny reactions…",allowedMentions:NONE});
-          const result = await require("./vouch").refreshGuildVouches(message.guild);
-          moduleResults.push(result.text);
-          summary.updated += result.updated; summary.failed += result.failed;
-        } catch(error) { summary.failed++; moduleResults.push(`Vouches: ${safeText(error.message,150)}`); }
-        try { const roles = await refreshAllRolePanels(message.guild); moduleResults.push(`Roles: ${roles.every(r=>r.success) ? "refreshed" : "failed"}`); } catch(error) { summary.failed++; moduleResults.push(`Roles: ${safeText(error.message,100)}`); }
-        await handleRefreshWelcome(message);
-        await runThemeMigration(message, false);
-        const missing = ["rules","verify","ticket",...Object.keys(ROLE_MENU_CONFIG).map(t=>`role:${t}`),...Object.keys(VOUCH_TUTORIALS).map(t=>`tutorial:${t}`)].filter(t=>!summary.kinds.has(t));
-        await report.edit({content:(`**Chuppys refresh complete**\nUpdated: ${summary.updated} existing messages • Channels scanned: ${summary.scanned} • Errors: ${summary.failed}\n${missing.length?`Not updated: ${missing.join(", ")}\n`:""}${moduleResults.join("\n")}${summary.errors.length?`\n${summary.errors.join("\n")}\n`:""}\nLoyal tutorial created if missing; other recognized panels and vouches edited in place. Recent announcements and reminders styled without repinging. The separate theme migration report includes bills and ticket archives where accessible. Use \`!vouchtut\` to post missing tutorials.`).slice(0,2000),allowedMentions:NONE});
-      } catch(error) { console.error("[REFRESH ALL]",error); const content=`Refresh stopped: ${safeText(error.message,350)}. ${summary.updated} existing messages updated.`; if(report) await report.edit({content,allowedMentions:NONE}).catch(()=>{}); else await message.reply({content,allowedMentions:NONE}).catch(()=>{}); }
-      finally { locks.role.delete(key); }
+      }catch(e){fail('refresh',e);}
+      finally{locks.role.delete(key);const content=`Refresh complete. Bot messages scanned: ${scanned}. Updated: ${updated}. Unchanged: ${unchanged}. Skipped: ${skipped}. Errors: ${failed}.\nExisting text, media, controls and saved state retained. Legacy embeds kept intact except color.\n${errors.join('\n')}`.slice(0,1900);if(report)await client.rest.patch(Routes.channelMessage(message.channelId,report.id),{body:{content,allowed_mentions:{parse:[]}}}).catch(console.error);else await message.reply({content,allowedMentions:NONE}).catch(console.error);}
     }
 
     async function handleVouchTutorialCommand(message, type) {
@@ -5825,7 +5868,7 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
       const extra = [...slash].filter(x => !listed.has(x)).sort();
       if (extra.length) groups.push(["Vouch & other registered slash commands", extra]);
       const descriptions = {
-        ",refreshall": "Refresh panels, questions, tutorials, announcements, vouches, bunny reactions, open tickets and active giveaways",
+        ",refreshall": "Scan accessible bot history and refresh styling without rebuilding messages or resetting data",
         ",fixemojis": "Same as refreshall", ",refreshwelcome": "Fix welcome layout, remove duplicate footers and refresh channel links", ",refreshquestions": "Restyle existing questions without changing reply or ticket buttons", ",loyaltut": "Post or refresh Loyal Chuppy server tag tutorial",
         ",rules": "Refresh the original server rules embed in place",
         "/seller": "Add a seller or update their limit on the seller list", ",r @user seller": "Assign seller role and announce; add test to preview",
@@ -6008,7 +6051,7 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
     function paymentRevealNote(method) {
       const name = String(method.name).toLowerCase().replace(/\s/g, "");
       if (name === "cashapp" || name === "zelle") return "Always use an accurate note describing your purchase.";
-      if (name === "paypal") return "Use your PayPal balance if available and select Goods and Services for purchases.";
+      if (name === "paypal") return "Use your PayPal balance only and select Friends and Family for purchases only.";
       return method.note || "";
     }
     async function handlePrivatePayment(interaction) {
