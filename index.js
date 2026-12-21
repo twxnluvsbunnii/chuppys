@@ -1198,8 +1198,8 @@
       vouchMentionRepairRunning = true;
       const seen=new Set(), matched=new Set(), errors=[], accessible=[];
       let scanned=0, found=0, eligible=0, edited=0, correct=0, review=0, failed=0;
-      const buyerLine=/^(\s*(?:\*\*)?(?:buyer|customer|vouched by|submitted by)(?:\*\*)?\s*:(?:\*\*)?[ \t]*)([^\r\n]+)/im;
-      const buyerLabel=/^(?:buyer|customer|vouched by|submitted by)\s*:?$/i;
+      const buyerLine=/^(\s*(?:\*\*)?(?:client|buyer|customer|vouched by|submitted by)(?:\*\*)?\s*:(?:\*\*)?[ \t]*)([^\r\n]+)/im;
+      const buyerLabel=/^(?:client|buyer|customer|vouched by|submitted by)\s*:?$/i;
       const title=/\b(?:new vouch|(?:market|purchase|cash[ -]?out|giveaway|invite(?: challenge)?|converter|middle\s*man) vouch)\b/i;
       const report=(where,e)=>{failed++;const s=`${where}: ${e?.message||e}`;if(errors.length<20)errors.push(s);console.warn('[VOUCH REPAIR]',s);};
       const walk=(nodes,fn)=>{for(const c of nodes||[]){if(c.type===10)fn(c,'content');if(c.components)walk(c.components,fn);if(c.accessory?.type===10)fn(c.accessory,'content');}};
@@ -1220,6 +1220,8 @@
         for(const e of embeds){add(e,'description');for(const f of e.fields||[]){if(buyerLabel.test(String(f.name||'').replace(/\*/g,'').trim()))slots.push({o:f,k:'value',m:['', '',f.value],field:true});}}
         if(slots.length!==1){review++;return;}
         const {o,k,m,field}=slots[0];const old=m[2].trim();
+        const labelCorrect=field ? /^client\s*:?$/i.test(String(o.name||'').replace(/\*/g,'').trim()) : /\bclient\b/i.test(m[1]);
+        const clientPrefix=prefix=>prefix.replace(/buyer|customer|vouched by|submitted by/i,'client');
         const existing=old.match(/^<@!?(\d{17,20})>$/)?.[1];
         if(logged&&existing&&logged!==existing){review++;return;}
         let id=logged||existing;
@@ -1234,15 +1236,16 @@
         if(!user?.username){review++;return;}
         const display=`<@${id}>`;
         // V2 needs the user in the message mention metadata, not just the text.
-        if(old===display && (!(post.flags & nativeThemeFlag) || (post.mentions||[]).some(u=>u.id===id))){correct++;return;}
+        if(labelCorrect && old===display && (!(post.flags & nativeThemeFlag) || (post.mentions||[]).some(u=>u.id===id))){correct++;return;}
         eligible++;if(dryRun)return;
-        o[k]=field?display:o[k].replace(buyerLine,(_,prefix)=>prefix+display);
+        o[k]=field?display:o[k].replace(buyerLine,(_,prefix)=>clientPrefix(prefix)+display);
+        if(field)o.name=clientPrefix(o.name);
         const ids=[...new Set([...JSON.stringify({components,embeds,content:post.content||''}).matchAll(/<@!?(\d{17,20})>/g)].map(m=>m[1]))];
         const body={allowed_mentions:{parse:[],users:ids.slice(0,100),replied_user:false}};
         if(post.flags & nativeThemeFlag)body.components=components;
         else {body.embeds=embeds.map(e=>{const {type,provider,video,...rest}=e;return rest;});}
         await client.rest.patch(Routes.channelMessage(channelId,post.id),{body});edited++;
-        for(const c of components){if(c.type!==17||!c.id)continue;const file=path.join(nativeThemeDir,Number(c.id)+'.json');if(!fs.existsSync(file))continue;try{const meta=JSON.parse(fs.readFileSync(file,'utf8'));for(const e of meta.embeds||[]){if(typeof e.description==='string')e.description=e.description.replace(buyerLine,(_,prefix)=>prefix+display);for(const f of e.fields||[])if(buyerLabel.test(String(f.name||'').replace(/\*/g,'').trim()))f.value=display;}fs.writeFileSync(file,JSON.stringify(meta));}catch(e){report('metadata '+post.id,e);}}
+        for(const c of components){if(c.type!==17||!c.id)continue;const file=path.join(nativeThemeDir,Number(c.id)+'.json');if(!fs.existsSync(file))continue;try{const meta=JSON.parse(fs.readFileSync(file,'utf8'));for(const e of meta.embeds||[]){if(typeof e.description==='string')e.description=e.description.replace(buyerLine,(_,prefix)=>clientPrefix(prefix)+display);for(const f of e.fields||[])if(buyerLabel.test(String(f.name||'').replace(/\*/g,'').trim())){f.value=display;f.name=clientPrefix(f.name);}}fs.writeFileSync(file,JSON.stringify(meta));}catch(e){report('metadata '+post.id,e);}}
       }
       try{
         for(const channelId of VOUCH_SOURCE_CHANNEL_IDS){let before;let count=0;try{
