@@ -923,6 +923,12 @@
       for(;;){id=require('node:crypto').randomInt(100000000,2147483647);file=path.join(nativeThemeDir,id+'.json');try{fs.writeFileSync(file,metadata,{flag:'wx',mode:0o600});break;}catch(e){if(e.code!=='EEXIST')throw e;}}
       body.components=[...(body.content?[text(body.content)]:[]),{type:17,id,components:[...parts,...rows]}];
       body.content=null;body.embeds=[];body.flags=Number(body.flags||0)|nativeThemeFlag;
+       // V2 text mentions must be included in allowed_mentions to resolve reliably.
+       if (embeds.some(e => /^new vouch$/i.test(e.title || ''))) {
+         const ids = [...new Set([...JSON.stringify(embeds).matchAll(/<@!?(\d{17,20})>/g)].map(m=>m[1]))];
+         if (ids.length) body.allowed_mentions = {parse:[],users:ids.slice(0,100),replied_user:false};
+       }
+
     }
     {
       const proto=require('discord.js').Message.prototype;
@@ -1041,6 +1047,56 @@
     client.on(Events.MessageCreate, async message => {
       const cmd = message.content.trim().toLowerCase();
       if ([",cleantheme", ",refreshlogs"].includes(cmd)) await runThemeMigration(message, cmd === ",refreshlogs");
+    });
+
+
+    // Repair existing V2 vouch mentions in place using the original component IDs and text.
+    let vouchMentionRepairRunning = false;
+    async function repairVouchMentions(guild, dryRun = true) {
+      if (vouchMentionRepairRunning) throw Error('Vouch repair already running');
+      vouchMentionRepairRunning = true;
+      let found=0, repaired=0, review=0, failed=0;
+      try {
+        for (const channelId of [PERSONAL_VOUCH_CHANNEL_ID,VOUCH_CHANNEL_ID]) {
+          let before;
+          try {
+            for (;;) {
+              const query=new URLSearchParams({limit:'100',...(before?{before}:{})});
+              const page=await client.rest.get(Routes.channelMessages(channelId),{query});
+              if (!Array.isArray(page)||!page.length) break;
+              for (const post of page) {
+                if(post.author?.id!==client.user.id || !(post.flags & nativeThemeFlag)) continue;
+                const components=post.components||[];
+                const texts=[];
+                const walk=nodes=>{for(const c of nodes){if(c.type===10)texts.push(c.content||'');if(c.components)walk(c.components);}};
+                walk(components);
+                if(!texts.some(t=>/^\*\*NEW VOUCH\*\*$/i.test(t.trim())))continue;
+                found++;
+                const text=texts.join('\n');
+                const buyer=text.match(/^\s*\*\*(?:buyer|customer|vouched by):\*\*\s*<@!?(\d{17,20})>/im);
+                if(!buyer){review++;continue;}
+                const ids=[...new Set([...text.matchAll(/<@!?(\d{17,20})>/g)].map(m=>m[1]))];
+                if(!ids.length||ids.length>100){review++;continue;}
+                if(dryRun)continue;
+                try {
+                  // Raw PATCH avoids re-conversion, cropping, metadata replacement or attachment changes.
+                  await client.rest.patch(Routes.channelMessage(channelId,post.id),{body:{components,allowed_mentions:{parse:[],users:ids,replied_user:false}}});
+                  repaired++;
+                }catch(e){failed++;console.warn('[VOUCH MENTION REPAIR]',post.id,e.message);}
+              }
+              const next=page.at(-1)?.id;if(!next||next===before||page.length<100)break;before=next;
+            }
+          }catch(e){failed++;console.warn('[VOUCH MENTION CHANNEL]',channelId,e.message);}
+        }
+        return `Vouch mention ${dryRun?'preview':'repair'}: ${found} found, ${repaired} edited, ${review} need manual review, ${failed} errors.`;
+      }finally{vouchMentionRepairRunning=false;}
+    }
+    client.on(Events.MessageCreate, async message=>{
+      const cmd=message.content.trim().toLowerCase();
+      if(![',repairvouches',',repairvouches apply'].includes(cmd)||!message.guild||message.author.bot||(GUILD_ID&&message.guild.id!==GUILD_ID))return;
+      if(message.author.id!==message.guild.ownerId&&!message.member?.roles.cache.has(OWNER_ROLE_ID))return;
+      try{await message.channel.send({content:await repairVouchMentions(message.guild,cmd===',repairvouches'),allowedMentions:NONE});}
+      catch(e){console.warn('[VOUCH MENTION REPAIR]',e);await message.channel.send({content:'Vouch mention repair failed.',allowedMentions:NONE}).catch(()=>{});}
     });
 
     bunny.bind(client);
