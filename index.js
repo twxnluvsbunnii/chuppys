@@ -890,6 +890,7 @@
     const nativeThemeFlag = 32768;
     function nativeThemeConvert(body, payload) {
       const embeds = body.embeds;
+      const logLayout = embeds.some(e => /log|archive|transcript|private ticket|ticket counter|ticket report/i.test(e.title || '') || /CHUPPYS_ARCHIVE|Private Ticket Storage/i.test(e.footer?.text || ''));
       const rows = body.components || [];
       const text = content => ({type:10,content});
       const sep = () => ({type:14,divider:true,spacing:1});
@@ -903,9 +904,12 @@
         if(parts.length)parts.push(sep());
         if(e.author?.name)add(e.author.name);
         if(e.title){add('**'+e.title+'**');parts.push(sep());}
-        add([e.description,...(e.fields||[]).map(f=>'**'+f.name+'**\n'+f.value)].filter(Boolean).join('\n\n'));
+        if (logLayout) {
+          add(e.description);
+          for (const f of e.fields || []) { if(parts.length && parts.at(-1).type !== 14) parts.push(sep()); add('**'+f.name+'**\n'+f.value); }
+        } else add([e.description,...(e.fields||[]).map(f=>'**'+f.name+'**\n'+f.value)].filter(Boolean).join('\n\n'));
         if(e.image?.url)parts.push({type:12,items:[{media:{url:e.image.url}}]});
-        if(e.url)add('[Open link]('+e.url+')');
+        if(e.url && !/[?&]chuppys_(?:state_v3|counter_v1)=/.test(e.url))add('[Open link]('+e.url+')');
         if(e.timestamp && Number.isFinite(Date.parse(e.timestamp)))add('<t:'+Math.floor(Date.parse(e.timestamp)/1000)+':f>');
       }
       while(parts.at(-1)?.type===14)parts.pop();
@@ -973,14 +977,17 @@
     // Explicit owner-only migration; no reposts, no changes to customer messages.
     let cleanMigrationRunning = false;
     client.on(Events.MessageCreate, async message => {
-      if (!message.guild || message.author.bot || message.content.trim().toLowerCase() !== ',cleantheme' || (GUILD_ID && message.guild.id !== GUILD_ID)) return;
+      if (!message.guild || message.author.bot || ![',cleantheme', ',refreshlogs'].includes(message.content.trim().toLowerCase()) || (GUILD_ID && message.guild.id !== GUILD_ID)) return;
       if (message.author.id !== message.guild.ownerId && !message.member?.roles.cache.has(OWNER_ROLE_ID)) return;
       if (cleanMigrationRunning) return;
       cleanMigrationRunning = true;
+      const logsOnly = message.content.trim().toLowerCase() === ',refreshlogs';
       let updated=0, failed=0, skipped=0, reactionsRemoved=0;
       try {
         const channels = await message.guild.channels.fetch();
         for (const ch of channels.values()) {
+          if (logsOnly && ![BLACKLIST_LOG_CHANNEL_ID, '1570913954333728808'].includes(ch?.id) && !/(?:log|transcript|archive)/i.test(ch?.name || '')) continue;
+          if (logsOnly && ch?.id === '1571112668037644388') continue;
           if (!ch?.messages?.fetch || !ch.permissionsFor(message.guild.members.me)?.has([PermissionFlagsBits.ViewChannel,PermissionFlagsBits.ReadMessageHistory])) { skipped++; continue; }
           let before;
           try {
@@ -988,7 +995,7 @@
               const batch = await ch.messages.fetch({limit:100,cache:false,...(before?{before}:{})});
               if (!batch.size) break;
               for (const post of batch.values()) {
-                for (const r of post.reactions.cache.values()) if (r.me) { try { await r.users.remove(client.user.id); reactionsRemoved++; } catch(e) { failed++; } }
+                for (const r of post.reactions.cache.values()) if (!logsOnly && r.me) { try { await r.users.remove(client.user.id); reactionsRemoved++; } catch(e) { failed++; } }
                 if (post.author.id !== client.user.id || !post.editable) continue;
                 const roleType = Object.keys(ROLE_MENU_CONFIG).find(type => isRolePanelMessage(post,type));
                 if (roleType) {
@@ -998,6 +1005,10 @@
                   continue;
                 }
                 if (post.flags?.has(32768)) {
+                  if (logsOnly && post.nativeThemeRawComponents && post.embeds.length) {
+                    try { await post.edit({content:post.content,embeds:post.embeds.map(e=>e.toJSON()),components:post.components.map(c=>c.toJSON()),allowedMentions:NONE}); updated++; } catch(e) { failed++; console.warn('[LOG THEME]',post.id,e.message); }
+                    continue;
+                  }
                   const original = (post.nativeThemeRawComponents || post.components).map(c=>c.toJSON());
                   const components = cleanThemeComponents(original);
                   if (JSON.stringify(original)!==JSON.stringify(components)) {
@@ -5607,36 +5618,36 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
       const sections = [];
       for (const [name, commands] of groups) {
         let section = `**${name}**`;
-        for (const command of commands) {
+        for (const command of [...new Set(commands)]) {
           const detail = descriptions[command] || registeredDescriptions[command] ||
             (ROLE_COMMANDS[command] ? `Post ${ROLE_COMMANDS[command]} role panel` :
               BOOSTER_PERKS_COMMANDS.includes(command) ? "Post booster perks" :
               /^[,!](nitro|decor|boosties|digital|sellers|staff)$/.test(command) ? `Post ${command.slice(1)} information` : "Run this command");
-          const line = `\`\`\`\n${command}\n\`\`\`\n-# ${detail}\n`;
-          if (section.length + line.length + 1 > 3500) {
+          const line = `\n\`${command}\` — ${String(detail).replace(/\n/g, " ")}`;
+          if (section.length + line.length > 3400) {
             sections.push(section);
             section = `**${name} (continued)**`;
           }
-          section += "\n" + line;
+          section += line;
         }
         sections.push(section);
       }
       const pages = [];
-      let body = "Here is a list of available commands.";
-      for (const section of sections) {
-        if (body.length + section.length + 2 > 3900) {
-          pages.push(body);
-          body = "";
-        }
-        body += (body ? "\n\n" : "") + section;
+      const text = content => ({type:10, content});
+      const separator = () => ({type:14, divider:true, spacing:1});
+      let parts, length;
+      function start() {
+        const heading = pages.length ? "**.gg/chuppys Bot Commands (continued)**" : "**.gg/chuppys Bot Commands**\nHere is a list of available commands.";
+        parts = [text(heading)]; length = heading.length;
       }
-      if (body) pages.push(body);
-      return pages.map((description, i) => new EmbedBuilder()
-        .setColor(WHITE)
-        .setTitle(i === 0 ? ".gg/chuppys Bot Commands" : ".gg/chuppys Bot Commands (continued)")
-        .setThumbnail(bunny.url("help"))
-        .setDescription(description)
-        .setFooter({text: BRAND}));
+      function finish() { pages.push({components:[{type:17,components:parts}],flags:32768,allowedMentions:NONE}); }
+      start();
+      for (const section of sections) {
+        if (length + section.length > 3800 || parts.length + 2 > 38) { finish(); start(); }
+        parts.push(separator(), text(section)); length += section.length;
+      }
+      finish();
+      return pages;
     }
 
     // ============================================================
@@ -5753,8 +5764,8 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
     }
     function paymentRevealNote(method) {
       const name = String(method.name).toLowerCase().replace(/\s/g, "");
-      if (name === "cashapp" || name === "zelle") return "Always use note purchases as food.";
-      if (name === "paypal") return "Use your PayPal balance only and select Friends and Family for purchases.";
+      if (name === "cashapp" || name === "zelle") return "Always use an accurate note describing your purchase.";
+      if (name === "paypal") return "Use your PayPal balance if available and select Goods and Services for purchases.";
       return method.note || "";
     }
     async function handlePrivatePayment(interaction) {
@@ -7087,9 +7098,9 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
             ]);
             const pages = makeHelpEmbeds([...guildCommands.values(), ...globalCommands.values()]);
             // One embed per private message avoids Discord's combined 6000-character limit.
-            await interaction.editReply({ embeds: [pages[0]], allowedMentions: NONE });
+            await interaction.editReply(pages[0]);
             for (const page of pages.slice(1)) {
-              await interaction.followUp({ embeds: [page], flags: EPHEMERAL, allowedMentions: NONE });
+              await interaction.followUp({ ...page, flags: 32768 | EPHEMERAL });
             }
             return;
           }
