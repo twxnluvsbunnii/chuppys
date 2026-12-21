@@ -1051,6 +1051,51 @@
 
 
     // Repair existing V2 vouch mentions in place using the original component IDs and text.
+    const vouchLogBuyers = Object.freeze({
+  "1583258496949031037": "1311276761987809333",
+  "1583259026823581878": "1070154537161203742",
+  "1583260859583438998": "1565355886279393281",
+  "1583269498054643796": "1363314719452041398",
+  "1583184804193636454": "1498459940896116967",
+  "1583225525055520878": "1153103431318372364",
+  "1583231811264450581": "1565355886279393281",
+  "1583249403752222790": "1356110491747094660",
+  "1583256855767941151": "1311276761987809333",
+  "1583131052291920053": "1006077446933721158",
+  "1583173607763484723": "1565355886279393281",
+  "1583174633891434567": "979242820093227089",
+  "1582634482098241607": "834746360019943434",
+  "1582637088992403558": "1133466795366424659",
+  "1582637250632745011": "1133466795366424659",
+  "1582863513884426332": "1313018564608786446",
+  "1582896031505322085": "1500281364476461247",
+  "1582907034813341730": "1334046993303080986",
+  "1582954392783556710": "1515094775177543682",
+  "1583070499414745150": "842154018809708574",
+  "1583090349583368263": "1311276761987809333",
+  "1583109673781829733": "1311276761987809333",
+  "1583130814072356915": "1006077446933721158",
+  "1582549199340310620": "1070154537161203742",
+  "1582555998982250509": "1006077446933721158",
+  "1582600314333171762": "1530733554869473320",
+  "1582601513954713652": "1381473377696350238",
+  "1582531098317955152": "992718625838481448",
+  "1582532088391934034": "1344561330559914027",
+  "1582532712634519616": "992718625838481448",
+  "1582541338681811056": "1006077446933721158",
+  "1582524734262739045": "1399860063325130863",
+  "1582526644898238495": "663910069288697871",
+  "1582527300132667505": "1399860063325130863",
+  "1582527792598351995": "663910069288697871",
+  "1582495241162727475": "827842654406574100",
+  "1582498807378346027": "1023260637910024252",
+  "1582501722486743172": "951585459220389909",
+  "1582523642745720978": "1399860063325130863",
+  "1584230562644893748": "1399551095881207942",
+  "1584338619626422273": "1399551095881207942",
+  "1584359853256867961": "1133466795366424659",
+  "1584361854547792086": "1542732823386136627"
+});
     let vouchMentionRepairRunning = false;
     async function repairVouchMentions(guild, dryRun = true) {
       if (vouchMentionRepairRunning) throw Error('Vouch repair already running');
@@ -1073,14 +1118,24 @@
                 if(!texts.some(t=>/^\*\*NEW VOUCH\*\*$/i.test(t.trim())))continue;
                 found++;
                 const text=texts.join('\n');
-                const buyer=text.match(/^\s*\*\*(?:buyer|customer|vouched by):\*\*\s*<@!?(\d{17,20})>/im);
-                if(!buyer){review++;continue;}
-                const ids=[...new Set([...text.matchAll(/<@!?(\d{17,20})>/g)].map(m=>m[1]))];
-                if(!ids.length||ids.length>100){review++;continue;}
+                const buyerLine = /^(\s*\*\*(?:buyer|customer|vouched by):\*\*[ \t]*)([^\r\n]+)/im;
+                const buyer = text.match(buyerLine);
+                const existing = buyer?.[2].match(/^<@!?(\d{17,20})>$/);
+                const logged = vouchLogBuyers[post.id];
+                const buyerId = logged || existing?.[1];
+                if (!buyer || !buyerId || (logged && existing && existing[1] !== logged)) {review++;continue;}
                 if(dryRun)continue;
                 try {
-                  // Raw PATCH avoids re-conversion, cropping, metadata replacement or attachment changes.
-                  await client.rest.patch(Routes.channelMessage(channelId,post.id),{body:{components,allowed_mentions:{parse:[],users:ids,replied_user:false}}});
+                  const user = await client.users.fetch(buyerId);
+                  if (!user?.username) {review++;continue;}
+                  const display = '@'+user.username.replace(/([\\`*_~|<>])/g,'\\$1');
+                  const replace = nodes => nodes.map(c => ({...c,...(c.type===10?{content:c.content.replace(buyerLine,(_,prefix)=>prefix+display)}:{}),...(c.components?{components:replace(c.components)}:{})}));
+                  const updated = replace(components);
+                  const ids=[...new Set([...JSON.stringify(updated).matchAll(/<@!?(\d{17,20})>/g)].map(m=>m[1]))];
+                  if(ids.length>100){review++;continue;}
+                  await client.rest.patch(Routes.channelMessage(channelId,post.id),{body:{components:updated,allowed_mentions:{parse:[],users:ids,replied_user:false}}});
+                  // Keep compatibility metadata aligned so later refreshes retain the buyer.
+                  for(const c of components){if(c.type!==17||!c.id)continue;const file=path.join(nativeThemeDir,Number(c.id)+'.json');if(!fs.existsSync(file))continue;const meta=JSON.parse(fs.readFileSync(file,'utf8'));for(const e of meta.embeds||[]){if(typeof e.description==='string')e.description=e.description.replace(buyerLine,(_,prefix)=>prefix+display);}fs.writeFileSync(file,JSON.stringify(meta));}
                   repaired++;
                 }catch(e){failed++;console.warn('[VOUCH MENTION REPAIR]',post.id,e.message);}
               }
