@@ -312,26 +312,26 @@ function getVouchTypeName(type,transaction){
  return ({giveaway:"Giveaway",invite:"Invite Challenge",converter:"Converter Fees",middleman:"Middleman"})[type]||(transaction==="cashout"?"Market Cash Out":"Market Purchase");
 }
 
-function makeVouchEmbed({sellerId,userId,rating,proof,vouchType,transaction,items,conversion,fee,trade,feedback}){
+function makeVouchEmbed({sellerId,userId,buyerName,rating,proof,vouchType,transaction,items,conversion,fee,trade,feedback}){
  const typeName=getVouchTypeName(vouchType,transaction);
  let description="";
  if(vouchType==="market")description=`**seller:** <@${sellerId}>
-**buyer:** <@${userId}>
+**buyer:** ${buyerName ? "@"+safeText(buyerName,100).replace(/([\\`*_~|])/g,"\\$1") : `<@${userId}>`}
 **vouch type:** ${typeName}
 **items ${transaction==="purchase"?"purchased":"cashed out"}:** ${safeText(items)}
 `;
  if(vouchType==="giveaway"||vouchType==="invite")description=`**host:** <@${sellerId}>
-**vouched by:** <@${userId}>
+**vouched by:** ${buyerName ? "@"+safeText(buyerName,100).replace(/([\\`*_~|])/g,"\\$1") : `<@${userId}>`}
 **vouch type:** ${typeName}
 `;
  if(vouchType==="converter")description=`**converter:** <@${sellerId}>
-**customer:** <@${userId}>
+**customer:** ${buyerName ? "@"+safeText(buyerName,100).replace(/([\\`*_~|])/g,"\\$1") : `<@${userId}>`}
 **vouch type:** Converter Fees
 **converted:** ${safeText(conversion)}
 **converter fee:** ${safeText(fee,100)}
 `;
  if(vouchType==="middleman")description=`**middleman:** <@${sellerId}>
-**customer:** <@${userId}>
+**customer:** ${buyerName ? "@"+safeText(buyerName,100).replace(/([\\`*_~|])/g,"\\$1") : `<@${userId}>`}
 **vouch type:** Middleman
 **trade:** ${safeText(trade)}
 `+(feedback?.trim()?`**feedback:** ${safeText(feedback)}
@@ -394,7 +394,7 @@ async function submitVouch(interaction){
   const o=interaction.options,vouchType=o.getSubcommand(true);
   if(!Object.values(VOUCH_TYPES).includes(vouchType))throw new Error("Invalid vouch category.");
   const sellerId=o.getString(({market:"seller",converter:"converter",middleman:"middleman"})[vouchType]||"host",true);
-  const data={sellerId,userId:interaction.user.id,vouchType,rating:o.getInteger("rating",true),proof:o.getAttachment("proof",true)};
+  const data={sellerId,userId:interaction.user.id,buyerName:interaction.user.username,vouchType,rating:o.getInteger("rating",true),proof:o.getAttachment("proof",true)};
   if(vouchType==="market"){data.transaction=o.getString("transaction",true);data.items=o.getString("items",true).trim();}
   if(vouchType==="converter"){data.conversion=o.getString("conversion",true).trim();data.fee=o.getString("fee",true).trim();}
   if(vouchType==="middleman"){data.trade=o.getString("trade",true).trim();data.feedback=o.getString("feedback")?.trim()||null;}
