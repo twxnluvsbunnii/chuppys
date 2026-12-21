@@ -116,6 +116,7 @@ const ACCOUNTS = [
 const initializedClients = new WeakSet();
 
 const accountLocks = new Set();
+const detectionBackoff = new Map();
 
 const runtimeStatus = new Map();
 
@@ -1107,6 +1108,8 @@ async function checkAccount(
     };
   }
 
+  const retry = detectionBackoff.get(account.username);
+  if (retry && Date.now() < retry.next) return runtimeStatus.get(account.username) || {state:"unknown"};
   accountLocks.add(
     account.username
   );
@@ -1121,6 +1124,7 @@ async function checkAccount(
         account
       );
 
+    detectionBackoff.delete(account.username);
     const result = {
       state:
         status.live ? "live" : "offline",
@@ -1177,6 +1181,8 @@ async function checkAccount(
     return result;
 
   } catch (error) {
+    const failures = (detectionBackoff.get(account.username)?.failures || 0) + 1;
+    detectionBackoff.set(account.username,{failures,next:Date.now()+Math.min(900000,CHECK_INTERVAL*2**Math.min(failures,5))});
     const previous =
       savedData[account.username];
 
