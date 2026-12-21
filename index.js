@@ -890,10 +890,11 @@
     const nativeThemeFlag = 32768;
     function nativeThemeConvert(body, payload) {
       const embeds = body.embeds;
+      const mustUseV2 = !!(Number(body.flags || 0) & nativeThemeFlag) || !!payload.target?.flags?.has?.(nativeThemeFlag) || !!payload.target?.message?.flags?.has?.(nativeThemeFlag);
       // Archive uploads must retain standard Discord attachment handling and durable markers.
       // Keep these embeds colorless; do not convert file-bearing archives to V2.
-      if (embeds.some(e => /CHUPPYS_ARCHIVE|CHUPPYS_MANIFEST|Private Ticket Storage/i.test(e.footer?.text || ''))) return;
-      if (payload.options?.files?.length || body.attachments?.length) return;
+      if (!mustUseV2 && embeds.some(e => /CHUPPYS_ARCHIVE|CHUPPYS_MANIFEST|Private Ticket Storage/i.test(e.footer?.text || ''))) return;
+      if (!mustUseV2 && (payload.options?.files?.length || body.attachments?.length)) return;
       const logLayout = embeds.some(e => /log|archive|transcript|private ticket|ticket counter|ticket report/i.test(e.title || '') || /CHUPPYS_ARCHIVE|Private Ticket Storage/i.test(e.footer?.text || ''));
       const rows = body.components || [];
       const text = content => ({type:10,content});
@@ -920,7 +921,7 @@
       if(!parts.length)add('Details');
       if(rows.length)parts.push(sep());
       const count = 1+parts.length+rows.reduce((n,r)=>n+1+(r.components?.length||0),0)+(body.content?1:0);
-      if(count>40 || parts.filter(x=>x.type===10).reduce((n,x)=>n+x.content.length,0)+(body.content?.length||0)>4000) {console.warn('[THEME] Oversized legacy payload retained');return;}
+      if(count>40 || parts.filter(x=>x.type===10).reduce((n,x)=>n+x.content.length,0)+(body.content?.length||0)>4000) {if(mustUseV2)throw Error('Existing native message exceeds safe conversion limits');console.warn('[THEME] Oversized legacy payload retained');return;}
       fs.mkdirSync(nativeThemeDir,{recursive:true});
       let id, file;
       const metadata=JSON.stringify({embeds,content:body.content||'',rows});
@@ -6051,7 +6052,7 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
     function paymentRevealNote(method) {
       const name = String(method.name).toLowerCase().replace(/\s/g, "");
       if (name === "cashapp" || name === "zelle") return "Always use an accurate note describing your purchase.";
-      if (name === "paypal") return "Use your PayPal balance only and select Friends and Family for purchases only.";
+      if (name === "paypal") return "Use your PayPal balance if available and select Goods and Services for purchases.";
       return method.note || "";
     }
     async function handlePrivatePayment(interaction) {
