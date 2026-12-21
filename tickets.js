@@ -3660,6 +3660,17 @@ async function getArchiveThread(logs, state) {
 // ARCHIVE CATALOG
 // ============================================================
 
+// Re-fetch uploads before declaring failure; never bypass attachment verification.
+async function verifyArchiveUpload(thread, message, expectedSize) {
+  if (message.attachments?.some(a => a.size === expectedSize)) return true;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    if (attempt) await new Promise(resolve => setTimeout(resolve, 500 * attempt));
+    const fresh = await thread.messages.fetch({ message: message.id, force: true, cache: false }).catch(() => null);
+    if (fresh?.attachments?.some(a => a.size === expectedSize)) return true;
+  }
+  return false;
+}
+
 async function buildArchiveCatalog(
  logs,
  thread,
@@ -4121,8 +4132,7 @@ const message = await thread.send({
 });
 
 if (
-  message.attachments.first()?.size !==
-  bytes.length
+  !await verifyArchiveUpload(thread, message, bytes.length)
 ){
   throw new Error(
      `Attachment upload verification failed: ${filename}`
@@ -4463,8 +4473,7 @@ async function flush() {
          });
 
         if (
-          message.attachments.first()?.size !==
-          buffer.length
+          !await verifyArchiveUpload(thread, message, buffer.length)
         ){
           throw new Error(
              "Transcript upload verification failed."
@@ -5055,8 +5064,7 @@ if (buffer.length <= FILE_PART_SIZE) {
          });
 
         if (
-          message.attachments.first()?.size !==
-          bytes.length
+          !await verifyArchiveUpload(thread, message, bytes.length)
         ){
           throw new Error(
              "Manifest part upload failed."
@@ -5095,8 +5103,7 @@ const message =
 
 if (
   files.length &&
-  message.attachments.first()?.size !==
-     buffer.length
+  !await verifyArchiveUpload(thread, message, buffer.length)
 ){
         throw new Error(
            "Archive manifest upload failed."
@@ -8357,3 +8364,4 @@ module.exports.refreshStyling = async function(guild) {
   }
   return summary;
 };
+
