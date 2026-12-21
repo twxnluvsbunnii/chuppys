@@ -1413,11 +1413,9 @@ async function saveState(channel, entry) {
 
     if (entry.storageMessageId) {
       try {
-        message =
-         await storage.messages.edit(
-            entry.storageMessageId,
-            payload
-         );
+        const existing = await storage.messages.fetch({message: entry.storageMessageId, force: true});
+        if (existing.author.id !== channel.client.user.id) throw new Error("Invalid ticket storage author");
+        message = await editArchiveRoot(existing, payload);
 
         } catch (error) {
           if (!isMissing(error)) {
