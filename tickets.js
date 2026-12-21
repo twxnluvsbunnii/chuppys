@@ -115,7 +115,6 @@ const TICKET_BRAND_NAME = "chuppys-ticket-footer.png";
 let warnedMissingTicketBrand = false;
 function customerTicketPayload(payload) { return payload; }
 
-const WHITE = 0x2B2D31;
 const PREFIX = ",";
 const EPHEMERAL = MessageFlags.Ephemeral;
 const NONE = { parse: [] };
@@ -527,7 +526,6 @@ function parseTicketName(name) {
 
 function whiteEmbed(title, description) {
   return new EmbedBuilder()
-   .setColor(WHITE)
    .setTitle(String(title).slice(0, 256))
    .setDescription(
      String(description || " ").slice(0, 4096)
@@ -2554,8 +2552,10 @@ function refreshedControlPayload(message, components) {
   const payload = { components };
   if (!message.embeds.length) return payload;
   const embeds = message.embeds.map(old => {
-    const embed = EmbedBuilder.from(old).setColor(WHITE);
-    if (!old.thumbnail || /\/emojis\//i.test(old.thumbnail.url || "")) embed;
+    const embed = EmbedBuilder.from(old);
+    delete embed.data.color;
+    delete embed.data.thumbnail;
+    if (isTicketFooterAttachment({name: (old.image?.url || "").split("/").pop().split("?")[0]})) delete embed.data.image;
     const title = (old.title || "").replace(/^<a?:chuppyhi:\d+>\s*/i, "");
     if (title && title !== old.title) embed.setTitle(title);
     return embed;
@@ -2565,11 +2565,7 @@ function refreshedControlPayload(message, components) {
   // Re-upload ONE footer and use attachment:// to bind it to the embed.
   // Explicitly remove old footer attachments, preserving unrelated files.
   // Reusing a resolved CDN image URL can display the file separately.
-  if (fs.existsSync(TICKET_BRAND_FILE) || /^https:\/\//i.test(TICKET_BRAND_URL)) {
-    return customerTicketPayload({ ...payload, embeds, attachments: otherFiles.map(file => ({id:file.id})) });
-  }
-  // The branding asset is unavailable. Do not destroy existing attachments.
-  return { ...payload, embeds };
+  return customerTicketPayload({ ...payload, embeds, attachments: otherFiles.map(file => ({id:file.id})) });
 }
 async function updateControls(channel, state) {
  if (!state.controlMessageId) return;
@@ -2763,13 +2759,12 @@ function panelPayload() {
     return customerTicketPayload({
      embeds: [
        new EmbedBuilder()
-         .setColor(WHITE)
-         .setDescription(
+              .setDescription(
            "Welcome to .gg/chuppys tickets\n\n" +
            "Select the category that best suits what you would like to do today\n\n" +
            ".gg/chuppys tickets"
          )
-         .setFooter({ text: ".gg/chuppys tickets" })
+
      ],
 
      components: [
