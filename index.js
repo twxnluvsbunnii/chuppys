@@ -885,6 +885,59 @@
         return c;
       });
     }
+    // Persistent compatibility metadata for handlers that inspect legacy embeds.
+    const nativeThemeDir = path.join(process.env.SPENDING_DATA_DIR || process.env.DATA_DIR || __dirname, 'native-theme-metadata');
+    const nativeThemeFlag = 32768;
+    function nativeThemeConvert(body, payload) {
+      const embeds = body.embeds;
+      const rows = body.components || [];
+      const text = content => ({type:10,content});
+      const sep = () => ({type:14,divider:true,spacing:1});
+      const parts = [];
+      const add = value => {
+        if (!value) return;
+        while (value.length > 3900) { let n=value.lastIndexOf('\n',3900); if(n<1)n=3900; parts.push(text(value.slice(0,n))); value=value.slice(n).trimStart(); }
+        if(value)parts.push(text(value));
+      };
+      for (const e of embeds) {
+        if(parts.length)parts.push(sep());
+        if(e.author?.name)add(e.author.name);
+        if(e.title){add('**'+e.title+'**');parts.push(sep());}
+        add([e.description,...(e.fields||[]).map(f=>'**'+f.name+'**\n'+f.value)].filter(Boolean).join('\n\n'));
+        if(e.image?.url)parts.push({type:12,items:[{media:{url:e.image.url}}]});
+        if(e.url)add('[Open link]('+e.url+')');
+        if(e.timestamp && Number.isFinite(Date.parse(e.timestamp)))add('<t:'+Math.floor(Date.parse(e.timestamp)/1000)+':f>');
+      }
+      while(parts.at(-1)?.type===14)parts.pop();
+      if(!parts.length)add('Details');
+      if(rows.length)parts.push(sep());
+      const count = 1+parts.length+rows.reduce((n,r)=>n+1+(r.components?.length||0),0)+(body.content?1:0);
+      if(count>40 || parts.filter(x=>x.type===10).reduce((n,x)=>n+x.content.length,0)+(body.content?.length||0)>4000) {console.warn('[THEME] Oversized legacy payload retained');return;}
+      fs.mkdirSync(nativeThemeDir,{recursive:true});
+      let id, file;
+      const metadata=JSON.stringify({embeds,content:body.content||'',rows});
+      for(;;){id=require('node:crypto').randomInt(100000000,2147483647);file=path.join(nativeThemeDir,id+'.json');try{fs.writeFileSync(file,metadata,{flag:'wx',mode:0o600});break;}catch(e){if(e.code!=='EEXIST')throw e;}}
+      body.components=[...(body.content?[text(body.content)]:[]),{type:17,id,components:[...parts,...rows]}];
+      body.content=null;body.embeds=[];body.flags=Number(body.flags||0)|nativeThemeFlag;
+    }
+    {
+      const proto=require('discord.js').Message.prototype;
+      const patch=proto._patch;
+      proto._patch=function(data){
+        const result=patch.call(this,data);
+        if(!this.flags?.has(nativeThemeFlag)||!Array.isArray(data.components)||this.author?.id!==this.client.user?.id)return result;
+        for(const c of data.components){
+          if(c.type!==17||!c.id)continue;
+          try{
+            const meta=JSON.parse(fs.readFileSync(path.join(nativeThemeDir,Number(c.id)+'.json'),'utf8'));
+            this.nativeThemeRawComponents=this.components;
+            patch.call(this,{embeds:meta.embeds,content:meta.content,components:meta.rows});
+            break;
+          }catch(e){if(e.code!=='ENOENT')console.warn('[THEME METADATA]',e.message);}
+        }
+        return result;
+      };
+    }
     {
       const proto = require('discord.js').MessagePayload.prototype;
       const previous = proto.resolveBody;
@@ -901,29 +954,17 @@
           if (typeof body.content === 'string') body.content = cleanThemeText(body.content);
           if (Array.isArray(body.embeds)) body.embeds = body.embeds.map(cleanThemeEmbed).filter(e=>e.title||e.description||e.fields?.length||e.image||e.author||e.footer);
           if (Array.isArray(body.components)) body.components = cleanThemeComponents(body.components);
-          // Convert display-only messages; do not convert routing/archive embeds.
-          const displayOnly = e => !e.footer && !e.image && !e.video && !e.url && !e.author &&
-            /^(?:Client Transactions History|Calculator|Timer Created|Timer Completed|Your Timers|(?:chuppy|dman|vynx)'s (?:payments|Cash App|PayPal|Venmo|Chime|Apple Pay|Zelle)(?: payment)?)$/i.test(e.title || /^\*\*([^*\n]+)\*\*/.exec(e.description || '')?.[1] || '');
-          if (body.embeds?.length && body.embeds.every(displayOnly) && (!body.components?.length || body.components.every(c=>c.type===1 && c.components?.every(b=>b.type===2 && (b.custom_id?.startsWith("chuppys_privatepay:") || b.style===5)))) && !body.attachments?.length && !this.options?.files?.length && !(Number(body.flags || 0) & 32768)) {
-            const text = content => ({type:10,content});
-            const separator = () => ({type:14,divider:true,spacing:1});
-            const containers = body.embeds.map(e => {
-              let description = e.description || '';
-              const heading = e.title || /^\*\*([^*\n]+)\*\*/.exec(description)?.[1];
-              if (!e.title) description = description.replace(/^\*\*[^*\n]+\*\*\s*/, '');
-              const parts = [text('**'+heading+'**')];
-              const detail = [description,...(e.fields || []).map(f=>'**'+f.name+'**\n'+f.value)].filter(Boolean).join('\n\n');
-              if (detail) parts.push(separator(),text(detail));
-              if(e.timestamp) parts.push(text('<t:'+Math.floor(Date.parse(e.timestamp)/1000)+':f>'));
-              return {type:17,components:parts};
-            });
-            if (containers.every(c=>c.components.every(x=>x.type!==10 || x.content.length<=4000)) && containers.reduce((n,c)=>n+1+c.components.length,0)<=39) {
-              const actions = body.components || [];
-              if (actions.length) containers[containers.length-1].components.push(separator(), ...actions);
-              body.components = [...(body.content ? [text(body.content)] : []),...containers];
-              body.content = null; body.embeds = []; body.flags = Number(body.flags || 0) | 32768;
-            }
+          // Convert all legacy embed payloads, retaining logical metadata off-message.
+          const target = this.target?.nativeThemeRawComponents ? this.target : this.target?.message?.nativeThemeRawComponents ? this.target.message : null;
+          if(target && !body.embeds?.length && !body.components?.some(c=>c.type===17) && (body.components!==undefined || body.content!==undefined)) {
+            body.embeds=target.embeds.map(e=>e.toJSON());
+            if(body.components===undefined)body.components=target.components.map(c=>c.toJSON());
+            if(body.content===undefined)body.content=target.content;
           }
+          if (body.embeds?.length && !body.components?.some(c=>c.type===17)) {
+            nativeThemeConvert(body, this);
+          }
+
 
         }
         return result;
@@ -957,7 +998,7 @@
                   continue;
                 }
                 if (post.flags?.has(32768)) {
-                  const original = post.components.map(c=>c.toJSON());
+                  const original = (post.nativeThemeRawComponents || post.components).map(c=>c.toJSON());
                   const components = cleanThemeComponents(original);
                   if (JSON.stringify(original)!==JSON.stringify(components)) {
                     try { await post.edit({components,allowedMentions:NONE}); updated++; }
@@ -5712,8 +5753,8 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
     }
     function paymentRevealNote(method) {
       const name = String(method.name).toLowerCase().replace(/\s/g, "");
-      if (name === "cashapp" || name === "zelle") return "Always use an accurate note describing your purchase.";
-      if (name === "paypal") return "Use your PayPal balance if available and select Goods and Services for purchases.";
+      if (name === "cashapp" || name === "zelle") return "Always use note purchases as food.";
+      if (name === "paypal") return "Use your PayPal balance only and select Friends and Family for purchases.";
       return method.note || "";
     }
     async function handlePrivatePayment(interaction) {
