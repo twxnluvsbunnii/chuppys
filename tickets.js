@@ -3556,8 +3556,24 @@ function archiveRootPayload(
 // Existing archive roots may already be Components V2; the main theme
 // converter must retain that format and its logical archive marker.
 async function editArchiveRoot(root, payload) {
-  if (root.flags?.has(32768)) payload = {...payload, flags: 32768};
-  return root.edit(payload);
+  const { Routes, MessagePayload } = require('discord.js');
+  const route = Routes.channelMessage(root.channelId, root.id);
+  const current = await root.client.rest.get(route);
+  if (current.author?.id !== root.client.user.id) throw new Error('Invalid archive message author');
+  if (!(Number(current.flags || 0) & 32768)) return root.edit(payload);
+  // Resolve logical metadata through the existing theme serializer, then send
+  // only V2-compatible fields directly to Discord. No legacy fields, even empty.
+  if (payload.files?.length) throw new Error('Unexpected files in archive metadata edit');
+  const resolved = MessagePayload.create(root, {...payload, flags: Number(current.flags)}).resolveBody().body;
+  if (!resolved.components?.some(c => c.type === 17)) throw new Error('Archive metadata V2 conversion failed');
+  const body = {components: resolved.components, allowed_mentions: {parse: [], replied_user: false}};
+  if (payload.attachments !== undefined) body.attachments = payload.attachments;
+  await root.client.rest.patch(route, {body});
+  const saved = await root.channel.messages.fetch({message: root.id, force: true});
+  const expected = payload.embeds?.[0]?.toJSON?.() || payload.embeds?.[0];
+  if (expected?.url && !saved.embeds.some(e => e.url === expected.url)) throw new Error('Archive metadata readback mismatch');
+  if (expected?.footer?.text && !saved.embeds.some(e => e.footer?.text === expected.footer.text)) throw new Error('Archive marker readback mismatch');
+  return saved;
 }
 
 async function findArchiveRoot(logs, state) {
