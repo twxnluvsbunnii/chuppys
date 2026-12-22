@@ -912,7 +912,17 @@
         if(parts.length)parts.push(sep());
         if(e.author?.name)add(e.author.name);
         if(e.title){add('**'+e.title+'**');parts.push(sep());}
-        if (logLayout) {
+        const shopPanel = ['nitro','decors','boost','services'].includes(e.title) && e.footer?.text === 'CHUPPYS_SHOP_PANEL';
+        if (shopPanel) {
+          if (e.title === 'boost' && e.fields?.length === 2) {
+            const left = [e.fields[0].name, ...e.fields[0].value.split('\n')];
+            const right = [e.fields[1].name, ...e.fields[1].value.split('\n')];
+            const lines = left.map((line, i) => line.padEnd(17, '\u00a0') + (right[i] || ''));
+            add('```\n' + lines.join('\n') + '\n```');
+          } else add(e.description);
+          parts.push(sep());
+          add('-# .gg/chuppys jays shop');
+        } else if (logLayout) {
           add(e.description);
           for (const f of e.fields || []) { if(parts.length && parts.at(-1).type !== 14) parts.push(sep()); add('**'+f.name+'**\n'+f.value); }
         } else add([e.description,...(e.fields||[]).map(f=>'**'+f.name+'**\n'+f.value)].filter(Boolean).join('\n\n'));
@@ -6112,23 +6122,12 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
 
         message =>
           message.embeds.some(existing => {
-            const description =
-              existing.description || "";
-
-            if (serviceName.toLowerCase() === "decor") {
-              return description.toLowerCase().includes("# decor") || description.toLowerCase().includes("jays digital shop • decors");
-            }
-
-            if (serviceName.toLowerCase() === "nitro") {
-              return description.toLowerCase().includes("nitro");
-            }
-            if (serviceName === "Digital") {
-              return description.toLowerCase().includes("jays digital shop");
-            }
-            return (
-              description.toLowerCase().includes("1 month boost") ||
-              description.toLowerCase().includes("3 month boost")
-            );
+            const description = (existing.description || "").toLowerCase();
+            const title = (existing.title || "").toLowerCase();
+            const name = serviceName.toLowerCase();
+            if (name === "decor") return title === "decors" || /# decor|jays digital shop\s*[• ]*\s*decors/.test(description);
+            if (name === "nitro") return title === "nitro" || description.includes("nitro");
+            return title === "boost" || description.includes("1 month boost") || description.includes("3 month boost");
           }),
 
         {
@@ -6148,28 +6147,9 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
 
     async function sendDecorServices(channel) {
       const embed = new EmbedBuilder()
-        .setColor(WHITE)
-        .setDescription(
-          `# jays digital shop • decors\n\n` +
-          "*original price • our price*\n\n" +
-          "$4.99 • **$1.90**\n" +
-          "$5.99 • **$2.50**\n" +
-          "$6.99 • **$3.00**\n" +
-          "$8.99 • **$4.00**\n" +
-          "$9.99 • **$5.00**\n" +
-          "$10.99 • **$6.00**\n" +
-          "$11.99 • **$6.25**\n" +
-          "$12.99 • **$6.50**\n" +
-          "$15.99 • **$8.00**\n" +
-          "$17.99 • **$9.00**\n" +
-          "$21.99 • **$11.00**\n" +
-          "$22.99 • **$11.50**\n\n" +
-          "All legally purchased and sent the same day!\n\n" +
-          `${PAYMENT_METHODS_TEXT}\n\n` +
-          "**jays digital shop**"
-        )
-        .setThumbnail(bunny.url("chuppy"))
-        .setFooter({ text: BRAND });
+        .setTitle("decors")
+        .setFooter({ text: "CHUPPYS_SHOP_PANEL" } )
+        .setDescription("original price / our price\n\n$4.99 — **$1.90**\n$5.99 — **$2.50**\n$6.99 — **$3.00**\n$8.99 — **$4.00**\n$9.99 — **$5.00**\n$10.99 — **$6.00**\n$11.99 — **$6.25**\n$12.99 — **$6.50**\n$15.99 — **$8.00**\n$17.99 — **$9.00**\n$21.99 — **$11.00**\n$22.99 — **$11.50**\n\n-# All legally purchased and sent the same day!");
 
       return updateServiceMessage(channel, embed, "DECOR");
     }
@@ -6180,16 +6160,9 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
 
     async function sendNitroServices(channel) {
       const embed = new EmbedBuilder()
-        .setColor(WHITE)
-        .setDescription(
-          `# jays digital shop • nitro\n\n` +
-          "**1 Month + No War — $6.00**\n\n" +
-          "**1 Month + War — $8.00**\n\n" +
-          `${PAYMENT_METHODS_TEXT}\n\n` +
-          "**jays digital shop**"
-        )
-        .setThumbnail(bunny.url("chuppy"))
-        .setFooter({ text: BRAND });
+        .setTitle("nitro")
+        .setFooter({ text: "CHUPPYS_SHOP_PANEL" } )
+        .setDescription("1 month + no war — **$6.00**\n\n1 month + war — **$8.00**");
 
       return updateServiceMessage(channel, embed, "Nitro");
     }
@@ -6227,21 +6200,14 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
         [30, "$15.00"]
       ];
 
-      const lines = list =>
-        list.map(([count, price]) => `**${count} • ${price}**`).join("\n");
-
+      const lines = list => list.map(([count, price]) => `${count} — ${price}`).join("\n");
       const embed = new EmbedBuilder()
-        .setColor(WHITE)
-        .setDescription(
-          `# jays digital shop • 1 month boost\n\n` +
-          `${lines(one)}\n\n` +
-          `# jays digital shop • 3 month boost\n\n` +
-          `${lines(three)}\n\n` +
-          `${PAYMENT_METHODS_TEXT}\n\n` +
-          "**jays digital shop**"
-        )
-        .setThumbnail(bunny.url("chuppy"))
-        .setFooter({ text: BRAND });
+        .setTitle("boost")
+        .setFooter({ text: "CHUPPYS_SHOP_PANEL" } )
+        .addFields(
+          { name: "1 month", value: lines(one), inline: true },
+          { name: "3 months", value: lines(three), inline: true }
+        );
 
       return updateServiceMessage(channel, embed, "Boosties");
     }
@@ -6264,20 +6230,17 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
       ];
 
       const description = sections.map(([heading, items]) =>
-        `**${heading}**\n${items.map(item => `• ${item}`).join("\n")}`
+        `**${heading}**\n${items.join("\n")}`
       ).join("\n\n");
-
       const embed = new EmbedBuilder()
-        .setColor(WHITE)
-        .setTitle("jays digital shop")
-        .setDescription(`${description}\n\n${PAYMENT_METHODS_TEXT}`)
-        .setThumbnail(bunny.url("chuppy"))
-        .setFooter({ text: BRAND });
+        .setTitle("services")
+        .setFooter({ text: "CHUPPYS_SHOP_PANEL" } )
+        .setDescription(description);
 
       return upsertBotMessage(
         channel,
         message => message.embeds.some(
-          existing => (existing.title || "").toLowerCase() === "jays digital shop"
+          existing => ["jays digital shop", "services"].includes((existing.title || "").toLowerCase())
         ),
         {
           content: "",
