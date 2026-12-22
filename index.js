@@ -6298,6 +6298,7 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
     // SELLERS EMBED
     // ============================================================
 
+    const REMOVED_SELLER_ID = "1535956608335487046";
     const DEFAULT_SELLER_ROWS = [
         ["1490962480963260466", "seller", "no limit"],
         ["1530733554869473320", "seller", "no limit"],
@@ -6308,7 +6309,6 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
         ["780184708059234335", "seller", "$350"],
         ["1484688432470036628", "seller", "$200"],
         ["1318095981031719015", "seller", "$150"],
-        ["1535956608335487046", "seller", "$100"],
         ["1457452077918847199", "seller", "$75"],
         ["979242820093227089", "seller", "$20"]
     ];
@@ -6347,7 +6347,10 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
     }
     function loadSellerRows(guildId) {
       const file = sellerRosterFile(guildId);
-      return fs.existsSync(file) ? validateSellerRows(JSON.parse(fs.readFileSync(file, "utf8"))) : DEFAULT_SELLER_ROWS.map(row => [...row]);
+      const rows = fs.existsSync(file) ? validateSellerRows(JSON.parse(fs.readFileSync(file, "utf8"))) : DEFAULT_SELLER_ROWS.map(row => [...row]);
+      const filtered = rows.filter(row => row[0] !== REMOVED_SELLER_ID);
+      if (filtered.length !== rows.length) saveSellerRows(guildId, filtered);
+      return filtered;
     }
     function saveSellerRows(guildId, rows) {
       validateSellerRows(rows);
@@ -6370,6 +6373,7 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
         const actor = await guild.members.fetch({user:interaction.user.id,force:true});
         if (!canManageSellers(actor)) return interaction.editReply("You no longer have permission.");
         const user = interaction.options.getUser("user", true);
+        if (user.id === REMOVED_SELLER_ID) return interaction.editReply("This seller has been removed.");
         const target = await guild.members.fetch({user:user.id,force:true}).catch(() => null);
         if (!target || user.bot || await isBlacklisted(target)) return interaction.editReply("Choose a current member who is not blacklisted or a bot.");
         const limit = normalizeSellerLimit(interaction.options.getString("limit", true));
@@ -6404,6 +6408,7 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
       const reply = content => message.reply({content,allowedMentions:NONE});
       const guild = message.guild;
       if (guild.id !== GUILD_ID || !canManageSellers(message.member)) return reply("Only the owner and admins can assign the seller role or preview announcements.");
+      if (targetId === REMOVED_SELLER_ID) return reply("This seller has been removed.");
       const key = guild.id + ":" + targetId;
       if (sellerOnboardingLocks.has(key)) return reply("This seller is already being processed.");
       sellerOnboardingLocks.add(key);
