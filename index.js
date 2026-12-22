@@ -6069,8 +6069,8 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
     }
     function paymentRevealNote(method) {
       const name = String(method.name).toLowerCase().replace(/\s/g, "");
-      if (name === "cashapp" || name === "zelle") return "Always use an accurate note describing your purchase.";
-      if (name === "paypal") return "Use your PayPal balance if available and select Goods and Services for purchases.";
+      if (name === "cashapp" || name === "zelle") return "Always use food as the note.";
+      if (name === "paypal") return "Use your PayPal balance only and select friends and family for purchases.";
       return method.note || "";
     }
     async function handlePrivatePayment(interaction) {
