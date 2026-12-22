@@ -88,6 +88,7 @@ const IDS = Object.freeze({
   verify: "1528716328985301052"
 });
 
+const REMOVED_SELLER_ID = "1535956608335487046";
 const SELLER_USER_IDS = new Set([
   "1192248188409749684",
   "1079241163455873074",
@@ -683,7 +684,7 @@ function isSupport(member) {
 }
 
 function isSeller(member) {
-  return hasRole(member, IDS.seller);
+  return member?.id !== REMOVED_SELLER_ID && hasRole(member, IDS.seller);
 }
 
 function isVerificationStaff(member) {
@@ -719,6 +720,7 @@ function isAppealTicket(state) {
 }
 
 function canClaim(member, state) {
+ if (member?.id === REMOVED_SELLER_ID && !isVerificationStaff(member)) return false;
  if (state.panel === "staff") return isAppealStaff(member);
  if (isChuppy(state)) return CHUPPY_IDS.includes(member.id);
  if (state.panel) return isVerificationStaff(member) || member.id === state.sellerId || (state.sellerName === "up-for-grabs" && (state.claimedBy ? member.id === state.claimedBy : eligibleGrabSellers(state).includes(member.id)));
@@ -749,6 +751,7 @@ function canClaim(member, state) {
 }
 
 function canManage(member, state) {
+ if (member?.id === REMOVED_SELLER_ID && !isVerificationStaff(member)) return false;
  if (state.panel === "staff") return isAppealStaff(member);
  if (isChuppy(state)) return CHUPPY_IDS.includes(member.id);
  if (state.panel) return isVerificationStaff(member) || member.id === state.sellerId || (state.sellerName === "up-for-grabs" && (state.claimedBy ? member.id === state.claimedBy : eligibleGrabSellers(state).includes(member.id)));
