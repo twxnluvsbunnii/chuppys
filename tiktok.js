@@ -100,12 +100,12 @@ const ACCOUNTS = [
   },
 
   {
-    username: "a04120326",
+    username: "twxnified",
 
     displayName: "twxn",
 
     liveUrl:
-      "https://www.tiktok.com/@a04120326/live"
+      "https://www.tiktok.com/@twxnified/live"
   }
 ];
 
