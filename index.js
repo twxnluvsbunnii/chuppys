@@ -878,7 +878,7 @@
         if (c.accessory) c.accessory = cleanThemeComponents([c.accessory])[0];
         if (c.type === 2 && c.emoji && !c.label) c.label = 'Select';
         delete c.emoji;
-        if (c.type === 10 && typeof c.content === "string") c.content = (cleanThemeText(c.content) || "Details").replace(/^(\s*)- (?=18(?:\s|$))/gm, "$1\\- ");
+        if (c.type === 10 && typeof c.content === "string" && !c.content.startsWith("**BID: ")) c.content = (cleanThemeText(c.content) || "Details").replace(/^(\s*)- (?=18(?:\s|$))/gm, "$1\\- ");
         if (typeof c.label === 'string') c.label = cleanThemeText(c.label) || 'Select';
         if (typeof c.placeholder === 'string') c.placeholder = cleanThemeText(c.placeholder) || 'Select an option';
         if (c.options) c.options = c.options.map(o => { const n={...o,label:cleanThemeText(o.label)||'Option'};delete n.emoji;if(n.description)n.description=cleanThemeText(n.description)||undefined;return n; });
@@ -6069,8 +6069,8 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
     }
     function paymentRevealNote(method) {
       const name = String(method.name).toLowerCase().replace(/\s/g, "");
-      if (name === "cashapp" || name === "zelle") return "Always use food as the note.";
-      if (name === "paypal") return "Use your PayPal balance only and select friends and family for purchases.";
+      if (name === "cashapp" || name === "zelle") return "Always use an accurate note describing your purchase.";
+      if (name === "paypal") return "Use your PayPal balance if available and select Goods and Services for purchases.";
       return method.note || "";
     }
     async function handlePrivatePayment(interaction) {
