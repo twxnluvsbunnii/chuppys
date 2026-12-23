@@ -4941,255 +4941,37 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
     // VOUCH TUTORIAL SETTINGS
     // ============================================================
 
-    const VOUCH_COMMAND_BOX =
-      "`/vouch`";
-
-    const VOUCH_TUTORIAL_CHANNELS = Object.freeze({
-      personal: VOUCH_TUTORIAL_CHANNEL_ID,
-      market: VOUCH_TUTORIAL_CHANNEL_ID,
-      invite: INVITE_VOUCH_TUTORIAL_CHANNEL_ID,
-      giveaway: GIVEAWAY_VOUCH_TUTORIAL_CHANNEL_ID,
-      middleman: MIDDLEMAN_VOUCH_TUTORIAL_CHANNEL_ID,
-      converter: CONVERTER_VOUCH_TUTORIAL_CHANNEL_ID
-    });
-
-    // ============================================================
-    // VOUCH TUTORIAL DEFINITIONS
-    // ============================================================
-
-    const VOUCH_TUTORIALS = {
-      middleman: {
-        title: "HOW TO VOUCH — MIDDLEMAN",
-        command: "/vouch",
-        description: "**1.** Run /vouch and choose Middleman.\n" +
-          "**2.** Select minitwxn, twxn or jay and enter what was traded in details.\n" +
-          "**3.** Rate 1–5, attach screenshot proof and submit. Feedback is optional.\n\n" +
-          `**Vouches:** <#${PERSONAL_VOUCH_CHANNEL_ID}>\n` +
-          "Only vouch after your trade is complete. No duplicates.",
-        images: []
-      },
-      personal: {
-        title: "HOW TO VOUCH — CHUPPYS MARKET",
-        command: "/vouch",
-        description: "**1.** Run this command in your original purchase or cashout ticket.\n" +
-          "**2.** Choose Purchase or Cash Out, select minitwxn or twxn, and enter your items.\n" +
-          "**3.** Rate 1–5, attach screenshot proof and submit.\n\n" +
-          `**Vouches:** <#${PERSONAL_VOUCH_CHANNEL_ID}>\n` +
-          "Only vouch after completion. No duplicates.",
-        images: []
-      },
-      market: {
-        title: "HOW TO VOUCH — MARKET SELLERS",
-        command: "/vouch",
-        description: "**1.** Run this command in your original purchase or cashout ticket.\n" +
-          "**2.** Choose Purchase or Cash Out, select your seller, and enter your items.\n" +
-          "**3.** Rate 1–5, attach screenshot proof and submit.\n\n" +
-          `**Vouches:** <#${VOUCH_CHANNEL_ID}>\n` +
-          "Only vouch after completion. No duplicates.",
-        images: []
-      },
-      invite: {
-        title: "HOW TO VOUCH — INVITE CHALLENGE",
-        command: "/vouch",
-        description: "**1.** Run the command above in the server.\n" +
-          "**2.** Choose Invite Challenge and select minitwxn or twxn after receiving your invite reward.\n" +
-          "**3.** Rate 1–5, attach screenshot proof and submit.\n\n" +
-          `**Vouches:** <#${PERSONAL_VOUCH_CHANNEL_ID}>\n` +
-          "Only vouch after completion. No duplicates.",
-        images: []
-      },
-      giveaway: {
-        title: "HOW TO VOUCH — GIVEAWAY",
-        command: "/vouch",
-        description: "**1.** Run the command above in the server.\n" +
-          "**2.** Choose Giveaway and select your host after receiving your prize.\n" +
-          "**3.** Rate 1–5, attach screenshot proof and submit.\n\n" +
-          `**Vouches:** <#${PERSONAL_VOUCH_CHANNEL_ID}>\n` +
-          "Only vouch after completion. No duplicates.",
-        images: []
-      },
-      converter: {
-        title: "HOW TO VOUCH — CONVERTER FEES",
-        command: "/vouch",
-        description: "**1.** Run the command above in the server.\n" +
-          "**2.** Choose Converter, select minitwxn, twxn or jay and enter the conversion details and fee.\n" +
-          "**3.** Rate 1–5, attach screenshot proof and submit.\n\n" +
-          `**Vouches:** <#${PERSONAL_VOUCH_CHANNEL_ID}>\n` +
-          "Only vouch after completion. No duplicates.",
-        images: []
-      },
-    };
-
-    // ============================================================
-    // VOUCH TUTORIAL COMMANDS
-    // ============================================================
-
-    const VOUCH_TUTORIAL_COMMANDS = Object.freeze({
-      "!vouchtut": "all",
-      "!personalvouchtut": "personal",
-      "!marketvouchtut": "market",
-      "!invitevouchtut": "invite",
-      "!giveawayvouchtut": "giveaway",
-      "!middlemanvouchtut": "middleman",
-      "!convertervouchtut": "converter"
-    });
-
-    function makeVouchTutorialEmbed(type) {
-      const tutorial =
-        VOUCH_TUTORIALS[type];
-
-      if (!tutorial) {
-        throw new Error(
-          "Invalid vouch tutorial type."
-        );
-      }
-
-      return new EmbedBuilder()
-        .setColor(WHITE)
-        .setTitle(tutorial.title)
-        .setThumbnail(bunny.url("tutorial"))
-        .setDescription("```\n" + tutorial.command + "\n```\n" + tutorial.description)
-        .setFooter({
-          text: BRAND
-        });
+    const VOUCH_TUTORIAL_CHANNELS = Object.freeze({ all: VOUCH_TUTORIAL_CHANNEL_ID });
+    const VOUCH_TUTORIALS = { all: { title: "how to vouch" } };
+    const VOUCH_TUTORIAL_COMMANDS = Object.freeze({ "!vouchtut": "all" });
+    const OLD_VOUCH_TUTORIAL_TITLES = new Set([
+      "HOW TO VOUCH — CHUPPYS MARKET", "HOW TO VOUCH — MARKET SELLERS",
+      "HOW TO VOUCH — INVITE CHALLENGE", "HOW TO VOUCH — GIVEAWAY",
+      "HOW TO VOUCH — CONVERTER FEES", "HOW TO VOUCH — MIDDLEMAN"
+    ]);
+    function makeVouchTutorialEmbed() {
+      return new EmbedBuilder().setTitle("how to vouch").setDescription([
+        "Use `/vouch` and choose the correct type.",
+        "**Purchase / Cash Out:** select your seller and enter the items.",
+        "**Giveaway / Invite Challenge:** select your host after receiving your reward.",
+        "**Converter:** select your converter, enter conversion details and fee.",
+        "**Middleman:** select your middleman and enter what was traded. Feedback is optional.",
+        "Select a rating from 1–5 and attach screenshot proof. Cover usernames and private information in the screenshot, but keep the transaction visible.",
+        "Submit only after completion. No duplicate or fake vouches."
+      ].join("\n\n"));
     }
-
-    function makeVouchTutorialImageEmbeds(type) {
-      const tutorial =
-        VOUCH_TUTORIALS[type];
-
-      if (!tutorial) {
-        return [];
-      }
-
-      const labels = [
-        "STEP 1 — USE /VOUCH",
-        "EXAMPLE OF A COMPLETED VOUCH",
-        "SUCCESSFULLY SUBMITTED"
-      ];
-
-      return tutorial.images
-        .filter(Boolean)
-        .slice(0, 9)
-        .map((url, index) =>
-          new EmbedBuilder()
-            .setColor(WHITE)
-            .setDescription(
-              `**${labels[index] || "VOUCH EXAMPLE"}**`
-            )
-            .setImage(url)
-        );
+    function makeQuickVouchEmbed() {
+      return new EmbedBuilder().setTitle("how to vouch").setDescription(
+        "Use `/vouch` and select the correct vouch type and seller. Rate your experience and attach a screenshot of your completed transaction or reward.\n\n" +
+        "Please cover the username and any private information in your screenshot, while keeping proof visible.\n\n" +
+        `For the full tutorial, go to <#${VOUCH_TUTORIAL_CHANNEL_ID}>.`
+      );
     }
-
-    function getVouchTutorialChannelId(type) {
-      const channelId =
-        VOUCH_TUTORIAL_CHANNELS[type];
-
-      if (!channelId) {
-        throw new Error(
-          `No tutorial channel configured for ${type}.`
-        );
-      }
-
-      return channelId;
-    }
-
-    async function sendSingleVouchTutorial(guild, type) {
-      const tutorial =
-        VOUCH_TUTORIALS[type];
-
-      if (!tutorial) {
-        throw new Error(
-          "Unknown vouch tutorial."
-        );
-      }
-
-      const channelId =
-        getVouchTutorialChannelId(type);
-
-      const channel =
-        await guild.channels.fetch(channelId);
-
-      if (!channel?.send || !channel?.messages) {
-        throw new Error(
-          `Tutorial channel ${channelId} unavailable.`
-        );
-      }
-
-      const embeds = [
-        makeVouchTutorialEmbed(type),
-        ...makeVouchTutorialImageEmbeds(type)
-      ];
-
-      const result =
-        await upsertBotMessage(
-          channel,
-
-          message =>
-            message.embeds.some(
-              existing =>
-                existing.title === tutorial.title
-            ),
-
-          {
-            content: "",
-            embeds,
-            components: [],
-            allowedMentions: NONE
-          },
-
-          10
-        );
-
-      return {
-        ...result,
-        channelId,
-        type
-      };
-    }
-
     async function sendVouchTutorial(guild) {
-      const types = [
-        "personal",
-        "market",
-        "invite",
-        "giveaway",
-        "converter",
-        "middleman"
-      ];
-
-      const results = [];
-
-      for (const type of types) {
-        try {
-          const result =
-            await sendSingleVouchTutorial(
-              guild,
-              type
-            );
-
-          results.push({
-            type,
-            channelId: result.channelId,
-            success: true,
-            updated: result.updated
-          });
-
-        } catch (error) {
-          console.error(
-            `[VOUCH TUTORIAL] ${type}:`,
-            error
-          );
-
-          results.push({
-            type,
-            success: false,
-            error: error.message
-          });
-        }
-      }
-
-      return results;
+      const channel = await guild.channels.fetch(VOUCH_TUTORIAL_CHANNEL_ID);
+      if (!channel?.send || !channel?.messages) throw new Error("Tutorial channel unavailable.");
+      const result = await upsertBotMessage(channel, message => message.embeds.some(e => e.title === "how to vouch" || OLD_VOUCH_TUTORIAL_TITLES.has(e.title)), {content:"", embeds:[makeVouchTutorialEmbed()], components:[], allowedMentions:NONE}, 10);
+      return result;
     }
 
     // Refresh only recognized reusable panels, in place. Never modify orders or logs.
@@ -5534,77 +5316,14 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
       finally{locks.role.delete(key);const content=`Refresh complete. Bot messages scanned: ${scanned}. Updated: ${updated}. Unchanged: ${unchanged}. Skipped: ${skipped}. Errors: ${failed}.\nExisting text, media, controls and saved state retained. Legacy embeds kept intact except color.\n${errors.join('\n')}`.slice(0,1900);if(report)await client.rest.patch(Routes.channelMessage(message.channelId,report.id),{body:{content,allowed_mentions:{parse:[]}}}).catch(console.error);else await message.reply({content,allowedMentions:NONE}).catch(console.error);}
     }
 
-    async function handleVouchTutorialCommand(message, type) {
-      if (!canManageServer(message.member)) {
-        return message.reply(
-          "You need Manage Server permission."
-        );
-      }
-
-      const key =
-        `${message.guild.id}:vouch-tutorials`;
-
-      if (!lock(locks.vouchTutorial, key)) {
-        return;
-      }
-
+    async function handleVouchTutorialCommand(message) {
+      if (!canManageServer(message.member)) return message.reply("You need Manage Server permission.");
+      const key = `${message.guild.id}:vouch-tutorials`;
+      if (!lock(locks.vouchTutorial, key)) return;
       try {
-        if (type === "all") {
-          const results =
-            await sendVouchTutorial(
-              message.guild
-            );
-
-          const successful =
-            results.filter(r => r.success);
-
-          const failed =
-            results.filter(r => !r.success);
-
-          const details =
-            successful.map(
-              r =>
-                `**${r.type}:** <#${r.channelId}>`
-            );
-
-          if (failed.length) {
-            details.push(
-              "",
-              "**Failed:**",
-              ...failed.map(
-                r =>
-                  `${r.type}: ${safeText(r.error, 150)}`
-              )
-            );
-          }
-
-          return message.reply({
-            content:
-              `**${successful.length}/${Object.keys(VOUCH_TUTORIALS).length} tutorials updated.**\n\n` +
-              details.join("\n"),
-
-            allowedMentions: NONE
-          });
-        }
-
-        const result =
-          await sendSingleVouchTutorial(
-            message.guild,
-            type
-          );
-
-        return message.reply({
-          content:
-            `The **${type}** tutorial was ` +
-            `${result.updated ? "updated" : "posted"} ` +
-            `in <#${result.channelId}>!`,
-
-          allowedMentions: NONE
-        });
-
-      } finally {
-        locks.vouchTutorial.delete(key);
-      }
+        await sendVouchTutorial(message.guild);
+        return message.reply({content:`Tutorial updated in <#${VOUCH_TUTORIAL_CHANNEL_ID}>.`,allowedMentions:NONE});
+      } finally { locks.vouchTutorial.delete(key); }
     }
 
     // ============================================================
@@ -5621,24 +5340,7 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
       rall: "all"
     });
 
-    function makeVouchReminder(type) {
-      const details = {
-        market: ["Market", VOUCH_TUTORIAL_CHANNEL_ID, "Choose your seller and transaction type."],
-        invite: ["Invite Challenge", INVITE_VOUCH_TUTORIAL_CHANNEL_ID, "Select your host after receiving your reward."],
-        giveaway: ["Giveaway", GIVEAWAY_VOUCH_TUTORIAL_CHANNEL_ID, "Choose Giveaway and select your host after receiving your prize."],
-        converter: ["Converter Fees", CONVERTER_VOUCH_TUTORIAL_CHANNEL_ID, "Select your converter and enter the conversion details and fee."],
-        middleman: ["Middleman", MIDDLEMAN_VOUCH_TUTORIAL_CHANNEL_ID, "Choose minitwxn or twxn and enter what was traded."]
-      };
-      const box = category => "```\n/vouch\n```\nChoose type: " + ({market:"Purchase or Cash Out",invite:"Invite Challenge",giveaway:"Giveaway",converter:"Converter",middleman:"Middleman"})[category];
-      if (type === "all") {
-        const list = Object.entries(details).map(([key, [title, channel]]) => `**${title}** — <#${channel}>\n${box(key)}`).join("\n\n");
-        return whiteEmbed("Reminder to Vouch — .gg/chuppys", "Please choose the correct vouch type after your transaction or reward is complete.\n\n" + list + "\n\nRate 1–5, attach screenshot proof and submit. No duplicate or fake vouches.");
-      }
-      const info = details[type];
-      if (!info) throw new Error(`Unknown reminder type: ${type}`);
-      const [title, tutorial, instruction] = info;
-      return whiteEmbed(`Reminder to Vouch — ${title}`, `${box(type)}\n${instruction}\n\nRate 1–5, attach screenshot proof and submit.\n\n**Tutorial:** <#${tutorial}>` + (type === "market" ? `\n**Quick Vouch:** <#${QUICK_VOUCH_CHANNEL_ID}>\n\nPlease vouch within the 2-day grace period.` : "\n\nOnly vouch once completed."));
-    }
+    function makeVouchReminder(type) { return makeQuickVouchEmbed(); }
 
     // Staff-triggered ticket reminder; explicit recipient avoids guessing ticket ownership.
     const ticketReminderCooldowns = new Map();
@@ -5861,7 +5563,7 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
         ["General Commands", ["/help", "/question", "/request", "/vouch", "/bill", "/chuppy request", ",pay", ",dman", ",vynx", ",boom", ",afk [reason]", ",client", ",verify"]],
         ["Giveaways", [",winner @user", "/giveaway start", "/giveaway end", "/giveaway reroll", "/giveaway cancel", "/giveaway list", "/giveaway refresh"]],
         ["Utilities", ["/timer create", "/timer list", "/timer cancel", "/calculator"]],
-        ["Vouch Tutorial Commands", Object.keys(VOUCH_TUTORIAL_COMMANDS)],
+        ["Vouch Tutorial Commands", [",vouch", ...Object.keys(VOUCH_TUTORIAL_COMMANDS)]],
         ["Panel & Vouch Maintenance", [",refreshall", ",fixemojis", ",refreshquestions", ",refreshwelcome", "/refreshvouches", ",clearvouchhearts", ",loyaltut"]],
         ["Vouch Reminder Commands", [",r @user r", ",r @user rmarket", ",r @user rinv", ",r @user rgive", ",r @user rconv", ",r @user rmm", ",r @user rall"]],
         ["Moderation & verification", [",r @user b reason", ",r @user ub", ",r @user c", ",appealpanel", ",unblacklistpanel", ",vclose", ",vcancel"]],
@@ -5903,9 +5605,7 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
         ",add @user amount": "Record spending", ",add @user amount purchase": "Record purchase",
         ",add @user amount cashout": "Record cash-out", ",history @user": "Transaction history",
         ",removep @user amount": "Remove purchase amount", ",removec @user amount": "Remove cash-out amount",
-        "!vouchtut": "Update all tutorials", "!personalvouchtut": "Chuppys Market",
-        "!marketvouchtut": "Regular Market", "!invitevouchtut": "Invite Challenge",
-        "!giveawayvouchtut": "Giveaway", "!convertervouchtut": "Converter Fees", "!middlemanvouchtut": "Middleman",
+        "!vouchtut": "Update the combined tutorial", ",vouch": "Send quick vouch instructions",
         ",r @user r": "Market", ",r @user rmarket": "Market", ",r @user rinv": "Invite",
         ",r @user rgive": "Giveaway", ",r @user rconv": "Converter", ",r @user rmm": "Middleman", ",r @user rall": "All categories",
         ",r @user b reason": "Blacklist member", ",r @user c": "Give Chuppy and remove Non Chuppy role",
@@ -8218,6 +7918,12 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
               );
             }
 
+            return;
+          }
+
+          if (cmd === ",vouch") {
+            if (!isVerificationStaff(message.member) && !isTicketSupport(message.member) && !message.member?.roles?.cache?.has(SELLER_ROLE_ID)) return reply("Only staff and sellers can send vouch instructions.");
+            await message.channel.send({embeds:[makeQuickVouchEmbed()],allowedMentions:NONE});
             return;
           }
 
