@@ -288,7 +288,7 @@ function isChuppy(state) { return state.panel === 'duo'; }
 function routedSellerIds(state) { return isChuppy(state) ? CHUPPY_IDS : [state.sellerId].filter(Boolean); }
 function eligibleGrabSellers(state) { return Object.entries(SELLER_IDS).filter(([name]) => state.type !== "cashout" || name !== "Jay").map(([,id]) => id); }
 const STAFF_TICKET_ROLES = [IDS.owner, IDS.admin, IDS.mod];
-const STAFF_TICKET_TYPES = {application: "Applications", support: "Support", question: "Questions"};
+const STAFF_TICKET_TYPES = {application: "Applications", support: "Support", question: "Questions", giveaway: "Giveaway"};
 const TYPES = Object.freeze({
  application: {label:"Application", env:"APPLICATION_TICKET_CATEGORY_ID", categories:["Applications"], description:"Please explain what you are applying for."},
  question: {label:"Question", env:"QUESTION_TICKET_CATEGORY_ID", categories:["Questions"], description:"Please ask your question."},
@@ -1991,7 +1991,7 @@ async function existingTicket(
           state.deleted ||
           state.ownerId !== userId ||
           state.type !== type ||
-          (routing && (state.panel !== routing.panel || state.sellerId !== routing.sellerId)) ||
+          (routing && (state.panel !== routing.panel || state.sellerId !== routing.sellerId || (routing.bidId && state.bidId !== routing.bidId))) ||
           state.status !== "open"
         ){
           continue;
@@ -2952,6 +2952,7 @@ const state = {
  sellerId: routing?.sellerId || null,
  sellerName: routing?.sellerName || null,
  item: routing?.item || null,
+ bidId: routing?.bidId || null,
  type,
  number,
  status: "open",
@@ -7352,7 +7353,8 @@ async function routedInteraction(i) {
  const n=panel==='duo'?0:kind==='chuppys_ticket_route'?Number(i.values[0]):Number(index);
  const seller=SELLERS[panel][n];
  if(!seller) throw new TicketUserError('Invalid seller.');
- if(kind==='chuppys_ticket_route' && panel!=='jay') return i.reply({flags:EPHEMERAL,content:'Purchase or cashout?',components:[new ActionRowBuilder().addComponents(...['purchase','cashout'].map(t=>new ButtonBuilder().setCustomId(`chuppys_ticket_kind:${panel}:${n}:${t}`).setLabel(t==='purchase'?'Purchase':'Cashout').setStyle(ButtonStyle.Primary)))]});
+ if(kind==='chuppys_ticket_route' && panel!=='jay') return i.reply({flags:EPHEMERAL,content:'Purchase, cashout or highest bidder?',components:[new ActionRowBuilder().addComponents(...['purchase','cashout',...(panel==='duo'?['bid']:[])].map(t=>new ButtonBuilder().setCustomId(`chuppys_ticket_kind:${panel}:${n}:${t}`).setLabel(t==='purchase'?'Purchase':t==='bid'?'Highest Bidder':'Cashout').setStyle(ButtonStyle.Primary)))]});
+ if(type==='bid' && panel==='duo' && i.isButton()) return claimBidTicket(i);
  const chosen=panel==='jay'?'purchase':type;
  if(!['purchase','cashout'].includes(chosen)) throw new TicketUserError('Invalid transaction.');
  const questions=[chosen==='cashout'?'What are you selling?':'What are you buying?','Payment method','Roblox username'];
@@ -7830,6 +7832,7 @@ function setupTickets(client) {
 
     client.__chuppysTicketsInstalled =
      true;
+    installBids(client);
 
     const vouchRenameTimer = setInterval(() => {
       for (const [id, entry] of tickets) {
@@ -8337,9 +8340,53 @@ client.on(
 // EXPORTS
 // ============================================================
 
+
+// Bidding: one active auction per server. Persist on the configured data volume.
+const BID_CHANNEL = '1585079235847135442';
+const bidCommands = [new SlashCommandBuilder().setName('bid').setDescription('Manage bidding')
+ .addSubcommand(s=>s.setName('start').setDescription('Start a bid'))
+ .addSubcommand(s=>s.setName('end').setDescription('End bidding now'))
+ .addSubcommand(s=>s.setName('cancel').setDescription('Cancel bidding'))
+ .addSubcommand(s=>s.setName('status').setDescription('View active bid'))
+ .addSubcommand(s=>s.setName('extend').setDescription('Extend bidding').addIntegerOption(o=>o.setName('minutes').setDescription('Extra minutes').setMinValue(1).setMaxValue(10080).setRequired(true))),
+ new SlashCommandBuilder().setName('leaderboard').setDescription('Show bid rankings'),
+ new SlashCommandBuilder().setName('ticketcleanup').setDescription('Review or delete empty obsolete ticket categories').setDefaultMemberPermissions(P.ManageGuild).addBooleanOption(o=>o.setName('confirm').setDescription('Delete listed empty legacy categories'))];
+const bidPayments = ['Apple Pay','Venmo','Cash App','Chime','PayPal','Zelle'];
+const bidQueues = new Map();
+const bidFile = g=>path.join(process.env.SPENDING_DATA_DIR || process.env.DATA_DIR || __dirname,`bids-${g.id}.json`);
+function readBids(g){try{return JSON.parse(fs.readFileSync(bidFile(g),'utf8'));}catch(e){if(e.code==='ENOENT')return [];throw e;}}
+function writeBids(g,a){const f=bidFile(g);fs.mkdirSync(path.dirname(f),{recursive:true});fs.writeFileSync(f+'.tmp',JSON.stringify(a),{mode:0o600});fs.renameSync(f+'.tmp',f);}
+const bidMoney = n=>'$'+(n/100).toFixed(2);
+function bidCents(s){if(!/^\d{1,9}(?:\.\d{1,2})?$/.test(s.trim()))return 0;return Math.round(Number(s)*100);}
+const bidText = content=>({type:10,content});
+const bidDivider = ()=>({type:14,divider:true,spacing:1});
+function bidCard(parts, ephemeral=false, users=[]){return {flags:32768|(ephemeral?64:0),components:[{type:17,components:parts}],allowedMentions:{parse:[],users}};}
+function bidView(a){const h=a.bids.at(-1),prev=a.bids.at(-2);return bidCard([bidText('**BID: '+a.item+'**'),bidDivider(),bidText(a.status==='ended'?(h?`Congratulations <@${h.user}>! You had the highest bid.\nWinning bid: ${bidMoney(h.amount)}\nPlease make a <#${PANEL_CHANNELS.duo}> and select **Highest Bidder**.`:'Bidding ended with no bids.'):a.status==='cancelled'?'Bidding cancelled.':`Current bid: ${h?bidMoney(h.amount)+' by <@'+h.user+'>':'No bids yet'}\n-# Previous bid: ${prev?bidMoney(prev.amount)+' by <@'+prev.user+'>':'None'}`),bidDivider(),...(a.status==='active'?[bidText(`Time left: <t:${Math.floor(a.ends/1000)}:R>`),bidDivider(),{type:1,components:[{type:2,style:2,label:'Enter Bid',custom_id:'auction:enter:'+a.id}]}]:[])]);}
+async function syncBid(g,a){const c=await textChannel(g,BID_CHANNEL,'Bids');if(a.message){const m=await c.messages.fetch(a.message);await m.edit(bidView(a));}else{const m=await c.send(bidView(a));a.message=m.id;}}
+async function settleBids(g,all){for(const a of all){if(a.status==='active'&&Date.now()>=a.ends){a.status='ended';a.dirty=true;writeBids(g,all);}if(a.dirty){await syncBid(g,a);a.dirty=false;writeBids(g,all);}}}
+function bidModal(id,title,fields){return {custom_id:id,title,components:fields.map(([key,label])=>({type:1,components:[{type:4,custom_id:key,label,style:1,required:true,max_length:100}]}))};}
+async function claimBidTicket(i){await i.deferReply({flags:EPHEMERAL});return queueByKey(bidQueues,i.guild.id,async()=>{const all=readBids(i.guild);await settleBids(i.guild,all);const a=all.find(x=>x.status==='ended'&&x.bids.at(-1)?.user===i.user.id&&!x.ticket);if(!a)return reply(i,'You have no unclaimed winning bids.');const h=a.bids.at(-1);await init(i.guild);const prior=[...tickets.values()].find(e=>e.state.bidId===a.id);if(prior){a.ticket=prior.state.channelId;writeBids(i.guild,all);return reply(i,'A ticket was already created for this bid.');}const result=await createTicket(i,'purchase',[],{panel:'duo',sellerId:SELLER_IDS.minitwxn,sellerName:'Chuppy',item:a.item,bidId:a.id,details:`**Highest Bidder**\n**Item:** ${safe(a.item)}\n**Winning bid:** ${bidMoney(h.amount)}\n**Buyer:** <@${h.user}>\n**Payment method:** ${h.payment}`});a.ticket=result.channel.id;writeBids(i.guild,all);return reply(i,`Your ticket is ready: ${result.channel}`);});}
+function installBids(client){
+ const tick=()=>{for(const g of client.guilds.cache.values())if(correctGuild(g.id))void queueByKey(bidQueues,g.id,()=>settleBids(g,readBids(g))).catch(e=>console.error('[BIDS]',e));};
+ const timer=setInterval(tick,5000);timer.unref?.();client.once(Events.ClientReady,tick);
+ client.on(Events.InteractionCreate,async i=>{const slash=i.isChatInputCommand()&&['bid','leaderboard','ticketcleanup'].includes(i.commandName);const component=(i.isButton()||i.isModalSubmit())&&i.customId.startsWith('auction:');if(!slash&&!component)return;if(!i.inGuild()||!correctGuild(i.guildId))return;
+ try{const g=i.guild, staff=isAppealStaff(await getMember(i));const sub=slash&&i.commandName==='bid'?i.options.getSubcommand():null;
+ if((sub&&sub!=='status'||i.commandName==='ticketcleanup'||i.customId==='auction:start')&&!staff)return reply(i,'Staff only.');
+ if(sub==='start')return i.showModal(bidModal('auction:start','Start a bid',[['item','Item name (emoji optional)'],['duration','Duration in minutes']]));
+ if(i.isButton()&&i.customId.startsWith('auction:enter:')){const a=readBids(g).find(x=>x.id===i.customId.split(':')[2]);if(!a||a.status!=='active'||Date.now()>=a.ends)return reply(i,'Bidding is closed.');return i.showModal({custom_id:'auction:submit:'+a.id,title:'Enter Bid',components:[{type:18,label:'how much is your bid?',component:{type:4,custom_id:'amount',style:1,required:true,max_length:12}},{type:18,label:'payment method?',component:{type:3,custom_id:'payment',required:true,min_values:1,max_values:1,options:bidPayments.map(v=>({label:v,value:v}))}}]});}
+ await i.deferReply({flags:EPHEMERAL});
+ if(i.commandName==='ticketcleanup'){const legacy=new Set(['chuppys-purchase','Purchasing tickets','Purchase tickets','chuppys-cashout','Cashout tickets','Cash Out tickets','chuppys-giveaway','Giveaway tickets','chuppys-partnership','Partnership tickets','Support tickets','Support ticket','Support-tickets','Help and Support','chuppys-support']);const channels=await g.channels.fetch();const candidates=[...channels.values()].filter(c=>c.type===ChannelType.GuildCategory&&legacy.has(c.name)&&!channels.some(x=>x.parentId===c.id)&&!Object.values(process.env).includes(c.id));if(!i.options.getBoolean('confirm'))return reply(i,'Empty legacy categories: '+(candidates.map(c=>c.name).join(', ')||'None')+'. Run again with confirm:true to delete.');let count=0;for(const c of candidates){const fresh=await g.channels.fetch();if(!fresh.some(x=>x.parentId===c.id)){await c.delete('Confirmed obsolete empty ticket category');count++;}}return reply(i,`Deleted ${count} empty legacy categories.`);}
+ return await queueByKey(bidQueues,g.id,async()=>{const all=readBids(g);await settleBids(g,all);let a=all.find(x=>x.status==='active');
+ if(i.customId==='auction:start'){if(a)return reply(i,'A bid is already active.');const item=i.fields.getTextInputValue('item').trim().replace(/[\r\n]/g,' ');const mins=Number(i.fields.getTextInputValue('duration'));if(!item||!Number.isInteger(mins)||mins<1||mins>10080)return reply(i,'Enter an item and a duration of 1–10080 minutes.');a={id:i.id,item,ends:Date.now()+mins*60000,status:'active',bids:[],dirty:true};all.push(a);writeBids(g,all);await settleBids(g,all);return reply(i,'Bid posted in <#'+BID_CHANNEL+'>.');}
+ if(i.isModalSubmit()&&i.customId.startsWith('auction:submit:')){if(!a||a.id!==i.customId.split(':')[2]||Date.now()>=a.ends)return reply(i,'Bidding is closed.');if(await isBlacklisted(await getMember(i)))return reply(i,'You cannot bid.');const amount=bidCents(i.fields.getTextInputValue('amount'));const payment=i.fields.getStringSelectValues?.('payment')?.[0]||i.fields.fields.get('payment')?.values?.[0];if(!bidPayments.includes(payment))return reply(i,'Select a payment method.');const last=a.bids.findLast(b=>b.user===i.user.id);if(last&&Date.now()-last.time<5000)return reply(i,'Wait five seconds between bids.');if(amount<=(a.bids.at(-1)?.amount||0))return reply(i,'Your bid must be higher than the current bid.');if(Date.now()>=a.ends)return reply(i,'Bidding is closed.');a.bids.push({user:i.user.id,amount,payment,time:Date.now()});a.dirty=true;writeBids(g,all);await settleBids(g,all);return reply(i,'Bid accepted: '+bidMoney(amount));}
+ if(i.commandName==='leaderboard'){const b=a||all.at(-1);if(!b)return reply(i,'No bids yet.');const best=new Map();for(const x of b.bids)best.set(x.user,x);const ranks=[...best.values()].sort((x,y)=>y.amount-x.amount).slice(0,20);return i.editReply(bidCard([bidText('**bid leaderboard**'),bidDivider(),bidText(ranks.map((x,n)=>`${n+1}. <@${x.user}> — ${bidMoney(x.amount)}`).join('\n')||'No bids yet.')],false));}
+ if(!a)return reply(i,'No active bid.');if(sub==='status')return reply(i,`Current bid: ${bidMoney(a.bids.at(-1)?.amount||0)}. Ends <t:${Math.floor(a.ends/1000)}:R>.`);if(sub==='extend')a.ends+=i.options.getInteger('minutes')*60000;else if(sub==='end')a.status='ended';else if(sub==='cancel')a.status='cancelled';else return reply(i,'Unknown bid action.');a.dirty=true;writeBids(g,all);await settleBids(g,all);return reply(i,'Bid updated.');});
+ }catch(e){console.error('[BIDS]',e);await reply(i,'Unable to complete bidding action. Check bot logs.').catch(()=>{});}});
+}
+
 module.exports = setupTickets;
 module.exports.openJay = i => i.showModal(new ModalBuilder().setCustomId("chuppys_ticket_routedform:jay:0:purchase").setTitle("Jay • Digital Shop").addComponents(...["What are you buying?","Payment method","Roblox username"].map((q,j)=>new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId("answer_"+j).setLabel(q).setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(250)))));
-module.exports.commands = managementCommands;
+module.exports.commands = [...managementCommands, ...bidCommands];
 
 module.exports.command =
  command;
