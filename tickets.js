@@ -7793,6 +7793,10 @@ async function handlePrefix(message) {
       commandName.length
     ).trim().slice(0, 500);
 
+    if (name === "claim" && message.author.id === SELLER_IDS.Jay) {
+      const entry = await loadState(message.channel);
+      if (!entry || entry.state.type !== "purchase" || entry.state.sellerName !== "up-for-grabs" || entry.state.panel !== "other") return;
+    }
     return runTicketAction(
        messageContext(message),
        message.channel,
@@ -8041,7 +8045,8 @@ client.on(
        .split(/\s+/, 1)[0]
        ?.toLowerCase();
 
-      if (true) {
+      // Enable the claim shortcut for Jay without re-enabling other legacy commands.
+      if (name !== "claim" || message.author.id !== SELLER_IDS.Jay) {
         return;
       }
 
