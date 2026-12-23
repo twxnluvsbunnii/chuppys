@@ -72,38 +72,14 @@ function person(sub,name,description,sellers){return sub.addStringOption(o=>o.se
 function textOption(sub,name,description,max=500,required=true){return sub.addStringOption(o=>o.setName(name).setDescription(description).setRequired(required).setMinLength(1).setMaxLength(max));}
 function ratingProof(sub,ratingDescription,proofDescription){return sub.addIntegerOption(o=>o.setName("rating").setDescription(ratingDescription).setRequired(true).setMinValue(1).setMaxValue(5)).addAttachmentOption(o=>o.setName("proof").setDescription(proofDescription).setRequired(true));}
 
-const vouchCommand=new SlashCommandBuilder().setName("vouch").setDescription("Submit a Chuppys Market, Giveaway, Invite, Converter, or Middleman vouch.")
- .addSubcommand(sub=>{
-  sub.setName("market").setDescription("Market Purchase or Cash Out vouch.");
-  person(sub,"seller","Choose the seller you purchased from or cashed out with.",SELLERS);
-  sub.addStringOption(o=>o.setName("transaction").setDescription("Choose Purchase or Cash Out.").setRequired(true).addChoices({name:"Purchase",value:"purchase"},{name:"Cash Out",value:"cashout"}));
-  textOption(sub,"items","Type what you purchased or cashed out.");
-  return ratingProof(sub,"Rate your experience from 1 to 5.","Upload a screenshot of your purchase or cash out.");
- })
- .addSubcommand(sub=>{
-  sub.setName("giveaway").setDescription(`Vouch for a Giveaway reward.`);
-  person(sub,"host","Choose your giveaway host.",SELLERS);
-  return ratingProof(sub,"Rate your giveaway experience from 1 to 5.","Upload proof that you received your giveaway.");
- })
- .addSubcommand(sub=>{
-  sub.setName("invite").setDescription(`Vouch for an Invite Challenge reward.`);
-  person(sub,"host","Choose minitwxn or twxn.",SPECIAL_HOSTS);
-  return ratingProof(sub,"Rate your Invite Challenge experience from 1 to 5.","Upload proof of your Invite Challenge reward.");
- })
- .addSubcommand(sub=>{
-  sub.setName("converter").setDescription(`Vouch for Converter Fees.`);
-  person(sub,"converter","Choose minitwxn, twxn or jay as your converter.",CONVERTER_HOSTS);
-  textOption(sub,"conversion","What money or payment method did you convert?");
-  textOption(sub,"fee","How much was the converter fee? Example: $2",100);
-  return ratingProof(sub,"Rate your conversion experience from 1 to 5.","Upload a screenshot proving the conversion.");
- })
- .addSubcommand(sub=>{
-  sub.setName("middleman").setDescription(`Vouch for a completed Middleman trade.`);
-  person(sub,"middleman","Choose minitwxn, twxn or jay as your middleman.",MIDDLEMAN_HOSTS);
-  textOption(sub,"trade","What was traded?");
-  ratingProof(sub,"Rate your middleman experience from 1 to 5.","Upload a screenshot of your completed trade.");
-  return textOption(sub,"feedback","Optional feedback about your experience.",500,false);
- });
+const vouchCommand=new SlashCommandBuilder().setName("vouch").setDescription("Submit a Chuppys vouch.")
+ .addStringOption(o=>o.setName("type").setDescription("Choose your vouch type").setRequired(true).addChoices(...[["Purchase","purchase"],["Cash Out","cashout"],["Giveaway","giveaway"],["Invite Challenge","invite"],["Converter","converter"],["Middleman","middleman"]].map(([name,value])=>({name,value}))))
+ .addStringOption(o=>o.setName("seller").setDescription("Choose your seller, host, converter or middleman").setRequired(true).addChoices(...sellerChoices(SELLERS)))
+ .addIntegerOption(o=>o.setName("rating").setDescription("Rate your experience from 1 to 5").setRequired(true).setMinValue(1).setMaxValue(5))
+ .addAttachmentOption(o=>o.setName("proof").setDescription("Upload screenshot proof").setRequired(true))
+ .addStringOption(o=>o.setName("details").setDescription("Required for purchase, cash out, converter or middleman: items, conversion or trade").setMaxLength(500))
+ .addStringOption(o=>o.setName("fee").setDescription("Required for converter vouches: fee paid").setMaxLength(100))
+ .addStringOption(o=>o.setName("feedback").setDescription("Optional middleman feedback").setMaxLength(500));
 
 // Staff-only migration. Edits existing bot posts instead of reposting them.
 const refreshCommand=new SlashCommandBuilder().setName('refreshvouches')
@@ -287,7 +263,7 @@ async function registerVouch(client){
   const refresh=commands.find(c=>c.name==="refreshvouches");
   if(refresh)await guild.commands.edit(refresh.id,refreshCommand.toJSON());
   else await guild.commands.create(refreshCommand.toJSON());
-  console.log("[VOUCH] All five categories and refresh command registered.");
+  console.log("[VOUCH] Six vouch types and refresh command registered.");
  }catch(error){console.error("[VOUCH] Registration failed:",error);}
 }
 
@@ -405,13 +381,14 @@ async function submitVouch(interaction){
   const member=await interaction.guild.members.fetch({user:interaction.user.id,force:true});
   if(!member)throw new Error("I couldn't verify your server membership.");
   if(!member.roles.cache.has(CLIENT_ROLE_ID))return replyPrivate(interaction,{embeds:[makeClientRequiredEmbed()]});
-  const o=interaction.options,vouchType=o.getSubcommand(true);
-  if(!Object.values(VOUCH_TYPES).includes(vouchType))throw new Error("Invalid vouch category.");
-  const sellerId=o.getString(({market:"seller",converter:"converter",middleman:"middleman"})[vouchType]||"host",true);
-  const data={sellerId,userId:interaction.user.id,buyerName:interaction.user.username,vouchType,rating:o.getInteger("rating",true),proof:o.getAttachment("proof",true)};
-  if(vouchType==="market"){data.transaction=o.getString("transaction",true);data.items=o.getString("items",true).trim();}
-  if(vouchType==="converter"){data.conversion=o.getString("conversion",true).trim();data.fee=o.getString("fee",true).trim();}
-  if(vouchType==="middleman"){data.trade=o.getString("trade",true).trim();data.feedback=o.getString("feedback")?.trim()||null;}
+   const o=interaction.options, type=o.getString("type",true);
+   const vouchType=["purchase","cashout"].includes(type)?"market":type;
+   const sellerId=o.getString("seller",true);
+   const data={sellerId,userId:interaction.user.id,buyerName:interaction.user.username,vouchType,rating:o.getInteger("rating",true),proof:o.getAttachment("proof",true)};
+   const details=o.getString("details")?.trim();
+   if(vouchType==="market"){data.transaction=type;data.items=details;}
+   if(vouchType==="converter"){data.conversion=details;data.fee=o.getString("fee")?.trim();}
+   if(vouchType==="middleman"){data.trade=details;data.feedback=o.getString("feedback")?.trim()||null;}
   const seller=validateVouch(data),channel=await getDestinationChannel(interaction,sellerId,vouchType);
 
   const message=await channel.send(buildVouchMessagePayload(data,sellerId));
@@ -422,13 +399,16 @@ async function submitVouch(interaction){
 
   await replyPrivate(interaction,`Your **${typeName}** vouch for ${seller.name} was submitted successfully!\n\n**Sent to:** <#${channel.id}>`).catch(error=>console.warn("[VOUCH] Confirmation failed:",error));
 
-  try{
-   const recipient=await interaction.client.users.fetch(sellerId);
-   await recipient.send(buildSellerDmPayload(data,message.url));
-   console.log(`[VOUCH DM] Delivered | Recipient: ${sellerId} | Vouch: ${message.id}`);
-  }catch(error){
-   console.warn(`[VOUCH DM] Delivery failed | Recipient: ${sellerId} | Vouch: ${message.id} | Code: ${error?.code??"unknown"}`,error?.message);
-  }
+   const recipientIds=getSeller(sellerId)?.personal?SPECIAL_HOSTS.map(s=>s.id):[sellerId];
+   await Promise.all([...new Set(recipientIds)].map(async id=>{
+    try{
+     const recipient=await interaction.client.users.fetch(id,{force:true});
+     await recipient.send(buildSellerDmPayload(data,message.url));
+     console.log(`[VOUCH DM] Delivered | Recipient: ${id} | Vouch: ${message.id}`);
+    }catch(error){
+     console.warn(`[VOUCH DM] Delivery failed | Recipient: ${id} | Vouch: ${message.id} | Code: ${error?.code??"unknown"}`,error?.message);
+    }
+   }));
   await sendTicketReceipt(interaction,seller,data,message.url);
   return;
  }catch(error){
