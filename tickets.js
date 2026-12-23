@@ -2125,9 +2125,7 @@ async function permissions(guild, state) {
          add({
            id,
            type: OverwriteType.Member,
-           allow: readOnly
-             ? READ_ONLY
-             : FULL,
+           allow: readOnly ? READ_ONLY : (id === SELLER_IDS.Jay && state.type === "purchase" && (state.sellerId === id || (state.sellerName === "up-for-grabs" && !state.claimedBy && !closed))) ? [...FULL, P.UseApplicationCommands] : FULL,
            deny: readOnly
              ? WRITE_PERMISSIONS
              : []
