@@ -4960,9 +4960,9 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
     const VOUCH_TUTORIALS = {
       middleman: {
         title: "HOW TO VOUCH — MIDDLEMAN",
-        command: "/vouch middleman",
-        description: "**1.** Run the command above in the server.\n" +
-          "**2.** Select minitwxn or twxn and enter what was traded.\n" +
+        command: "/vouch",
+        description: "**1.** Run /vouch and choose Middleman.\n" +
+          "**2.** Select minitwxn, twxn or jay and enter what was traded in details.\n" +
           "**3.** Rate 1–5, attach screenshot proof and submit. Feedback is optional.\n\n" +
           `**Vouches:** <#${PERSONAL_VOUCH_CHANNEL_ID}>\n` +
           "Only vouch after your trade is complete. No duplicates.",
@@ -4970,29 +4970,29 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
       },
       personal: {
         title: "HOW TO VOUCH — CHUPPYS MARKET",
-        command: "/vouch market",
+        command: "/vouch",
         description: "**1.** Run this command in your original purchase or cashout ticket.\n" +
           "**2.** Choose Purchase or Cash Out, select minitwxn or twxn, and enter your items.\n" +
-          "**3.** Rate 1–5, attach screenshot proof and submit. Leave bill blank unless choosing a specific completed bill.\n\n" +
+          "**3.** Rate 1–5, attach screenshot proof and submit.\n\n" +
           `**Vouches:** <#${PERSONAL_VOUCH_CHANNEL_ID}>\n` +
           "Only vouch after completion. No duplicates.",
         images: []
       },
       market: {
         title: "HOW TO VOUCH — MARKET SELLERS",
-        command: "/vouch market",
+        command: "/vouch",
         description: "**1.** Run this command in your original purchase or cashout ticket.\n" +
           "**2.** Choose Purchase or Cash Out, select your seller, and enter your items.\n" +
-          "**3.** Rate 1–5, attach screenshot proof and submit. Leave bill blank unless choosing a specific completed bill.\n\n" +
+          "**3.** Rate 1–5, attach screenshot proof and submit.\n\n" +
           `**Vouches:** <#${VOUCH_CHANNEL_ID}>\n` +
           "Only vouch after completion. No duplicates.",
         images: []
       },
       invite: {
         title: "HOW TO VOUCH — INVITE CHALLENGE",
-        command: "/vouch invite",
+        command: "/vouch",
         description: "**1.** Run the command above in the server.\n" +
-          "**2.** Select minitwxn or twxn after receiving your invite reward.\n" +
+          "**2.** Choose Invite Challenge and select minitwxn or twxn after receiving your invite reward.\n" +
           "**3.** Rate 1–5, attach screenshot proof and submit.\n\n" +
           `**Vouches:** <#${PERSONAL_VOUCH_CHANNEL_ID}>\n` +
           "Only vouch after completion. No duplicates.",
@@ -5000,9 +5000,9 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
       },
       giveaway: {
         title: "HOW TO VOUCH — GIVEAWAY",
-        command: "/vouch giveaway",
+        command: "/vouch",
         description: "**1.** Run the command above in the server.\n" +
-          "**2.** Select your giveaway host after receiving your prize.\n" +
+          "**2.** Choose Giveaway and select your host after receiving your prize.\n" +
           "**3.** Rate 1–5, attach screenshot proof and submit.\n\n" +
           `**Vouches:** <#${PERSONAL_VOUCH_CHANNEL_ID}>\n` +
           "Only vouch after completion. No duplicates.",
@@ -5010,9 +5010,9 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
       },
       converter: {
         title: "HOW TO VOUCH — CONVERTER FEES",
-        command: "/vouch converter",
+        command: "/vouch",
         description: "**1.** Run the command above in the server.\n" +
-          "**2.** Select minitwxn or twxn and enter the conversion details and fee.\n" +
+          "**2.** Choose Converter, select minitwxn, twxn or jay and enter the conversion details and fee.\n" +
           "**3.** Rate 1–5, attach screenshot proof and submit.\n\n" +
           `**Vouches:** <#${PERSONAL_VOUCH_CHANNEL_ID}>\n` +
           "Only vouch after completion. No duplicates.",
@@ -5625,14 +5625,14 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
       const details = {
         market: ["Market", VOUCH_TUTORIAL_CHANNEL_ID, "Choose your seller and transaction type."],
         invite: ["Invite Challenge", INVITE_VOUCH_TUTORIAL_CHANNEL_ID, "Select your host after receiving your reward."],
-        giveaway: ["Giveaway", GIVEAWAY_VOUCH_TUTORIAL_CHANNEL_ID, "Select your giveaway host after receiving your prize."],
+        giveaway: ["Giveaway", GIVEAWAY_VOUCH_TUTORIAL_CHANNEL_ID, "Choose Giveaway and select your host after receiving your prize."],
         converter: ["Converter Fees", CONVERTER_VOUCH_TUTORIAL_CHANNEL_ID, "Select your converter and enter the conversion details and fee."],
         middleman: ["Middleman", MIDDLEMAN_VOUCH_TUTORIAL_CHANNEL_ID, "Choose minitwxn or twxn and enter what was traded."]
       };
-      const box = category => "```\n/vouch " + category + "\n```";
+      const box = category => "```\n/vouch\n```\nChoose type: " + ({market:"Purchase or Cash Out",invite:"Invite Challenge",giveaway:"Giveaway",converter:"Converter",middleman:"Middleman"})[category];
       if (type === "all") {
         const list = Object.entries(details).map(([key, [title, channel]]) => `**${title}** — <#${channel}>\n${box(key)}`).join("\n\n");
-        return whiteEmbed("Reminder to Vouch — .gg/chuppys", "Please choose the correct command after your transaction or reward is complete.\n\n" + list + "\n\nRate 1–5, attach screenshot proof and submit. No duplicate or fake vouches.");
+        return whiteEmbed("Reminder to Vouch — .gg/chuppys", "Please choose the correct vouch type after your transaction or reward is complete.\n\n" + list + "\n\nRate 1–5, attach screenshot proof and submit. No duplicate or fake vouches.");
       }
       const info = details[type];
       if (!info) throw new Error(`Unknown reminder type: ${type}`);
