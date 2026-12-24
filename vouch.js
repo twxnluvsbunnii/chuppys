@@ -77,7 +77,7 @@ const vouchCommand=new SlashCommandBuilder().setName("vouch").setDescription("Su
  .addStringOption(o=>o.setName("seller").setDescription("Choose your seller, host, converter or middleman").setRequired(true).addChoices(...sellerChoices(SELLERS)))
  .addIntegerOption(o=>o.setName("rating").setDescription("Rate your experience from 1 to 5").setRequired(true).setMinValue(1).setMaxValue(5))
  .addAttachmentOption(o=>o.setName("proof").setDescription("Upload screenshot proof").setRequired(true))
- .addStringOption(o=>o.setName("details").setDescription("Required for purchase, cash out, converter or middleman: items, conversion or trade").setMaxLength(500))
+ .addStringOption(o=>o.setName("details").setDescription("What you purchased, cashed out, won, received, converted or traded").setRequired(true).setMinLength(1).setMaxLength(500))
  .addStringOption(o=>o.setName("fee").setDescription("Required for converter vouches: fee paid").setMaxLength(100))
  .addStringOption(o=>o.setName("feedback").setDescription("Optional middleman feedback").setMaxLength(500));
 
@@ -313,6 +313,7 @@ function makeVouchEmbed({sellerId,userId,buyerName,rating,proof,vouchType,transa
  if(vouchType==="giveaway"||vouchType==="invite")description=`**host:** <@${sellerId}>
 **client:** <@${userId}>
 **vouch type:** ${typeName}
+**details:** ${safeText(items)}
 `;
  if(vouchType==="converter")description=`**converter:** <@${sellerId}>
 **client:** <@${userId}>
@@ -385,8 +386,10 @@ async function submitVouch(interaction){
    const vouchType=["purchase","cashout"].includes(type)?"market":type;
    const sellerId=o.getString("seller",true);
    const data={sellerId,userId:interaction.user.id,buyerName:interaction.user.username,vouchType,rating:o.getInteger("rating",true),proof:o.getAttachment("proof",true)};
-   const details=o.getString("details")?.trim();
+   const details=o.getString("details",true).trim();
+    if(!details)throw new Error("Please enter your vouch details.");
    if(vouchType==="market"){data.transaction=type;data.items=details;}
+    if(vouchType==="giveaway"||vouchType==="invite")data.items=details;
    if(vouchType==="converter"){data.conversion=details;data.fee=o.getString("fee")?.trim();}
    if(vouchType==="middleman"){data.trade=details;data.feedback=o.getString("feedback")?.trim()||null;}
   const seller=validateVouch(data),channel=await getDestinationChannel(interaction,sellerId,vouchType);
