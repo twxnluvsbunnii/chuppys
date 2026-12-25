@@ -2868,6 +2868,7 @@ async function createTicket(
  type,
  answers = [], routing = null
 ){
+ if (type === "verification") throw new TicketUserError("Verification tickets are disabled. Use the verify panel.");
  return queued(async () => {
    const guild = interaction.guild;
    const config = TYPES[type];
@@ -7473,27 +7474,8 @@ async function submitForm(interaction) {
 // VERIFICATION BUTTON
 // ============================================================
 
-async function handleVerificationButton(
- interaction
-){
- await interaction.deferReply({
-   flags: EPHEMERAL
-    });
-
-    const result =
-     await openVerificationTicket(
-        interaction
-     );
-
-    return reply(
-     interaction,
-
-         result.existing
-
-           ? `You already have a verification ticket: ${result.channel}`
-
-           : `Your verification ticket is ready: ${result.channel}`
-    );
+async function handleVerificationButton(interaction) {
+  return reply(interaction, `Verification tickets are no longer required. Use the current verify button in <#${IDS.verify}>.`);
 }
 
 // ============================================================
@@ -7917,7 +7899,6 @@ async function onReady() {
 
 for (
   const type of [
-    "verification",
     "unblacklist"
   ]
 ){
