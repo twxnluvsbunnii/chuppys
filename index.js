@@ -5354,7 +5354,7 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
       if (message.author.id !== message.guild.ownerId && !message.member?.roles.cache.has(OWNER_ROLE_ID)) return message.reply({content:"Only the Owner can refresh everything.",allowedMentions:NONE});
       const key = `refresh-all:${message.guild.id}`;
       if (!lock(locks.role,key)) return message.reply({content:"A refresh is already running.",allowedMentions:NONE});
-      let scanned=0, updated=0, unchanged=0, failed=0, skipped=0, report;
+      let scanned=0, updated=0, unchanged=0, failed=0, skipped=0, report, removedBanners=0, lastProgress=0;
       const errors=[];
       const fail=(where,e)=>{failed++;console.warn('[REFRESH ALL]',where,e);if(errors.length<8)errors.push(`${where}: ${String(e.message||e).slice(0,120)}`);};
       const style = c => {
@@ -5382,7 +5382,7 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
         }
         for(const ch of all.values()) {
           if(!ch.messages?.fetch)continue;
-          if(!ch.permissionsFor(message.guild.members.me)?.has([PermissionFlagsBits.ViewChannel,PermissionFlagsBits.ReadMessageHistory])){skipped++;continue;}
+          if(!ch.permissionsFor(message.guild.members.me || await message.guild.members.fetchMe())?.has([PermissionFlagsBits.ViewChannel,PermissionFlagsBits.ReadMessageHistory])){skipped++;continue;}
           let before;
           try {
             for(;;){
@@ -5391,6 +5391,18 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
               for(const post of page){
                 if(post.author?.id!==client.user.id || post.webhook_id || post.id===report.id)continue;
                 scanned++;
+                if(Date.now()-lastProgress>15000){lastProgress=Date.now();await client.rest.patch(Routes.channelMessage(message.channelId,report.id),{body:{content:`Refreshing: ${scanned} scanned, ${updated} updated, ${failed} errors. Current channel: ${ch.name}`,allowed_mentions:{parse:[]}}}).catch(()=>{});}
+                try {
+                let removedHere=0;
+                const bannerName = u => {
+                  let filename=String(u||'').split(/[?#]/)[0].split('/').pop();
+                  try{filename=decodeURIComponent(filename);}catch{}
+                  const direct=filename.match(/^chuppys-banner-(rules|roles|tickets|boosts|services|nitro|decors)\.png$/i);
+                  if(direct)return direct[1].toLowerCase();
+                  if(/\/chuppys-banners\//i.test(String(u||'')))return filename.match(/^(rules|roles|tickets|boosts|services|nitro|decors)\.png$/i)?.[1]?.toLowerCase();
+                  return null;
+                };
+                const isRoleMedia = item => bannerName(item?.media?.url)==='roles' || bannerName(item?.media?.proxy_url)==='roles';
                 const body={allowed_mentions:{parse:[],replied_user:false}};
                 const old=post.components||[];const components=old.map(style);
                 if(JSON.stringify(old)!==JSON.stringify(components))body.components=components;
@@ -5410,13 +5422,17 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
                   if(c.type!==17 || !c.components)continue;
                   const title=c.components.find(x=>x.type===10)?.content?.match(/^\*\*(.*?)\*\*$/)?.[1];
                   if(isActualVouchTitle(title) || c.components.some(x=>x.type===10 && isActualVouchTitle(String(x.content||'').replace(/^\*\*|\*\*$/g,'')))) {
-                    const before=c.components.length;
-                    c.components=c.components.filter(x=>!(x.type===12 && x.items?.length===1 && /(?:chuppys-banner-|\/chuppys-banners\/)roles\.png(?:\?|$)/i.test(x.items[0].media?.url||'')));
-                    if(before!==c.components.length){body.components=components;body.attachments=(post.attachments||[]).filter(a=>a.filename!=='chuppys-banner-roles.png').map(a=>({id:a.id}));}
+                    c.components=c.components.flatMap(x=>{
+                      if(x.type!==12 || !Array.isArray(x.items))return [x];
+                      const items=x.items.filter(item=>!isRoleMedia(item));
+                      removedHere+=x.items.length-items.length;
+                      return items.length?[{...x,items}]:[];
+                    });
+                    if(removedHere)body.components=components;
                     continue;
                   }
                   const name=panelBannerKey(title); if(!name)continue;
-                  const known = u => String(u||'').match(/(?:chuppys-banner-|\/chuppys-banners\/)(rules|roles|tickets|boosts|services|nitro|decors)\.png(?:\?|$)/i)?.[1];
+                  const known = bannerName;
                   const existing = c.components.find(x=>x.type===12 && x.items?.length===1 && known(x.items[0].media?.url));
                   if(existing && known(existing.items[0].media.url)===name)continue;
                   const url=attachBanner(name);if(url){if(existing)c.components.splice(c.components.indexOf(existing),1);c.components.unshift(bannerMedia(url));body.components=components;}
@@ -5424,12 +5440,13 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
                 if(!(Number(post.flags||0)&32768)) {
                   const embeds=(body.embeds||post.embeds||[]).map(e=>({...e}));
                   if(embeds.some(e=>isActualVouchTitle(e.title))) {
-                    const known=u=>/(?:chuppys-banner-|\/chuppys-banners\/)roles\.png(?:\?|$)/i.test(u||'');
-                    for(let j=embeds.length-1;j>=0;j--){const e=embeds[j];if(!e.title&&!e.description&&!e.fields?.length&&known(e.image?.url))embeds.splice(j,1);else if(isActualVouchTitle(e.title)&&known(e.image?.url))delete e.image;}
-                    body.embeds=embeds;
+                    const known=u=>bannerName(u)==='roles';
+                    for(let j=embeds.length-1;j>=0;j--){const e=embeds[j];if(!e.title&&!e.description&&!e.fields?.length&&known(e.image?.url)){embeds.splice(j,1);removedHere++;}else if(isActualVouchTitle(e.title)&&known(e.image?.url)){delete e.image;removedHere++;}}
+                    if(removedHere)body.embeds=embeds;
                   }
                   for(const e of [...embeds]){const name=panelBannerKey(e.title);if(!name)continue;const known=u=>String(u||'').match(/(?:chuppys-banner-|\/chuppys-banners\/)(rules|roles|tickets|boosts|services|nitro|decors)\.png(?:\?|$)/i)?.[1]; if(known(e.image?.url)===name)continue; const prior=embeds.find(x=>!x.title&&!x.description&&!x.fields?.length&&known(x.image?.url));if(prior&&known(prior.image.url)===name)continue;const url=attachBanner(name);if(!url)continue;if(!e.image||known(e.image.url))e.image={url};else if(prior)prior.image={url};else if(embeds.length<10)embeds.unshift({image:{url}});else continue;body.embeds=embeds;}
                 }
+                if(removedHere && !JSON.stringify(body.components||post.components||[]).includes('chuppys-banner-roles.png') && !JSON.stringify(body.embeds||post.embeds||[]).includes('chuppys-banner-roles.png'))body.attachments=(post.attachments||[]).filter(a=>a.filename!=='chuppys-banner-roles.png').map(a=>({id:a.id}));
                 if(bannerFiles.length)body.attachments=[...(post.attachments||[]).map(a=>({id:a.id})),...bannerFiles.map((f,id)=>({id,filename:f.name}))];
                 if(!body.components&&!body.embeds){unchanged++;continue;}
                 // Keep original mention resolution for existing accounts, without replaying sends.
@@ -5437,14 +5454,15 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
                 if(ids.length>100){skipped++;continue;}
                 if(ids.length)body.allowed_mentions.users=ids;
                 if((post.mention_roles||[]).length<=100)body.allowed_mentions.roles=post.mention_roles||[];
-                try{await client.rest.patch(Routes.channelMessage(ch.id,post.id),{body,files:bannerFiles});updated++;}catch(e){fail(ch.name+'/'+post.id,e);}
+                try{await client.rest.patch(Routes.channelMessage(ch.id,post.id),{body,files:bannerFiles});updated++;removedBanners+=removedHere;}catch(e){fail(ch.name+'/'+post.id,e);}
+                }catch(e){fail(ch.name+'/'+post.id,e);}
               }
               const next=page.at(-1)?.id;if(!next||next===before)throw Error('History pagination stalled');before=next;if(page.length<100)break;
             }
           }catch(e){fail(ch.name,e);}
         }
       }catch(e){fail('refresh',e);}
-      finally{locks.role.delete(key);const content=`Refresh complete. Bot messages scanned: ${scanned}. Updated: ${updated}. Unchanged: ${unchanged}. Skipped: ${skipped}. Errors: ${failed}.\nExisting text, media, controls and saved state retained. Legacy embeds kept intact except color.\n${errors.join('\n')}`.slice(0,1900);if(report)await client.rest.patch(Routes.channelMessage(message.channelId,report.id),{body:{content,allowed_mentions:{parse:[]}}}).catch(console.error);else await message.reply({content,allowedMentions:NONE}).catch(console.error);}
+      finally{locks.role.delete(key);const content=`Refresh complete. Bot messages scanned: ${scanned}. Updated: ${updated}. Vouch banners removed: ${removedBanners}. Unchanged: ${unchanged}. Skipped: ${skipped}. Errors: ${failed}.\nExisting text, media, controls and saved state retained. Legacy embeds kept intact except color.\n${errors.join('\n')}`.slice(0,1900);if(report)await client.rest.patch(Routes.channelMessage(message.channelId,report.id),{body:{content,allowed_mentions:{parse:[]}}}).catch(console.error);else await message.reply({content,allowedMentions:NONE}).catch(console.error);}
     }
 
     async function handleVouchTutorialCommand(message) {
