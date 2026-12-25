@@ -925,7 +925,17 @@ function bannerMedia(url) { return {type:12,items:[{media:{url}}]}; }
       if(jay || parts.some(x=>x.type===10 && jayBrand(x.content)))return c;
       if(!parts.some(x=>x.type===10))return c;
       const footerIndex=parts.findIndex(x=>x.type===10 && x.content===MARKET_FOOTER);
-      if(footerIndex>=0){if(parts[footerIndex-1]?.type!==14 && parts.length<38)parts.splice(footerIndex,0,{type:14,divider:true,spacing:1});return c;}
+      if(footerIndex>=0){
+        const footer=parts[footerIndex];
+        const hasDivider=parts[footerIndex-1]?.type===14 && parts[footerIndex-1]?.divider!==false;
+        if(footerIndex===parts.length-1 && hasDivider)return c;
+        if(!hasDivider && parts.length>=38)return c;
+        parts.splice(footerIndex,1);
+        if(hasDivider)parts.splice(footerIndex-1,1);
+        if(parts.at(-1)?.type!==14 || parts.at(-1)?.divider===false)parts.push({type:14,divider:true,spacing:1});
+        parts.push(footer);
+        return c;
+      }
       if(parts.length>=37 || parts.filter(x=>x.type===10).reduce((n,x)=>n+String(x.content||"").length,0)+MARKET_FOOTER.length>4000)return c;
       if(parts.at(-1)?.type!==14)parts.push({type:14,divider:true,spacing:1});
       parts.push({type:10,content:MARKET_FOOTER});
@@ -984,6 +994,7 @@ function bannerMedia(url) { return {type:12,items:[{media:{url}}]}; }
       const metadata=JSON.stringify({embeds,content:body.content||'',rows});
       for(;;){id=require('node:crypto').randomInt(100000000,2147483647);file=path.join(nativeThemeDir,id+'.json');try{fs.writeFileSync(file,metadata,{flag:'wx',mode:0o600});break;}catch(e){if(e.code!=='EEXIST')throw e;}}
       body.components=[...(body.content?[text(body.content)]:[]),{type:17,id,components:[...parts,...rows]}];
+      marketContainer(body.components.at(-1));
       body.content=null;body.embeds=[];body.flags=Number(body.flags||0)|nativeThemeFlag;
       if (mustUseV2) { delete body.embeds; delete body.content; }
        // V2 text mentions must be included in allowed_mentions to resolve reliably.
@@ -3168,12 +3179,13 @@ function bannerMedia(url) { return {type:12,items:[{media:{url}}]}; }
       return new EmbedBuilder().setTitle("Verify to Access .gg/chuppys")
         .setDescription("━━━━━━━━━━━━━━━━━━━\n\n" +
           `Complete your age, pronouns and time zone roles in <#${ROLES_CHANNEL_ID}> before verifying.\n\n` +
-          "Press verify below to gain access to the server.");
+          "Press verify below to gain access to the server.\n\nIf verification does not work, select verification help to open a private ticket.");
     }
 
     function makeVerificationButton() {
       return new ActionRowBuilder().addComponents(new ButtonBuilder()
-        .setCustomId(VERIFY_BUTTON_ID).setLabel("verify").setStyle(ButtonStyle.Secondary));
+        .setCustomId(VERIFY_BUTTON_ID).setLabel("verify").setStyle(ButtonStyle.Secondary), new ButtonBuilder()
+        .setCustomId(VERIFY_TICKET_BUTTON_ID).setLabel("verification help").setStyle(ButtonStyle.Secondary));
     }
 
     async function handleSelfVerification(interaction) {
