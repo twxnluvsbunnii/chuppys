@@ -2856,7 +2856,7 @@ function closeModal(channelId) {
 }
 
 function verificationWelcomeDescription(userId) {
-  return `Welcome <@${userId}>!`;
+  return `Welcome <@${userId}>!\n\nPlease explain what went wrong with verification and wait for staff to assist you.`;
 }
 
 // ============================================================
@@ -2868,7 +2868,7 @@ async function createTicket(
  type,
  answers = [], routing = null
 ){
- if (type === "verification") throw new TicketUserError("Verification tickets are disabled. Use the verify panel.");
+
  return queued(async () => {
    const guild = interaction.guild;
    const config = TYPES[type];
@@ -7475,7 +7475,10 @@ async function submitForm(interaction) {
 // ============================================================
 
 async function handleVerificationButton(interaction) {
-  return reply(interaction, `Verification tickets are no longer required. Use the current verify button in <#${IDS.verify}>.`);
+  if (!interaction.inGuild() || interaction.channelId !== IDS.verify) return reply(interaction, `Please use the verification panel in <#${IDS.verify}>.`);
+  await interaction.deferReply({flags:EPHEMERAL});
+  const result = await openVerificationTicket(interaction);
+  return reply(interaction, result.existing ? `You already have an open verification ticket: ${result.channel}` : `Your verification help ticket is ready: ${result.channel}`);
 }
 
 // ============================================================
