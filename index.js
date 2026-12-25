@@ -875,7 +875,7 @@
     }
     function cleanThemeComponents(rows) {
       return grayButtonComponents(rows).map(c => {
-        if (c.type === 17) { delete c.accent_color; if(c.components?.some(x=>x.type===10 && /^(?:\*\*)?(?:chuppy[’']?s?\s+)?bids?[:\s*]/i.test(x.content||'')) && !c.components.some(x=>x.type===12)) {const url=chuppysBanner('roles');if(url)c.components.unshift(bannerMedia(url));} }
+        if (c.type === 17) { delete c.accent_color; const heading=c.components?.find(x=>x.type===10)?.content?.match(/^\s*\*\*([^\n]+?)\*\*/)?.[1]; const key=panelBannerKey(heading); if(['cashout','giveaway','flashsale','tyboost','verify'].includes(key) && !c.components.some(x=>x.type===12)){const url=chuppysBanner(key);if(url)c.components.unshift(bannerMedia(url));} if(c.components?.some(x=>x.type===10 && /^(?:\*\*)?(?:chuppy[’']?s?\s+)?bids?[:\s*]/i.test(x.content||'')) && !c.components.some(x=>x.type===12)) {const url=chuppysBanner('roles');if(url)c.components.unshift(bannerMedia(url));} }
         if (c.components) c.components = cleanThemeComponents(c.components);
         if (c.accessory) c.accessory = cleanThemeComponents([c.accessory])[0];
         if (c.type === 2 && c.emoji && !c.label) c.label = 'Select';
@@ -900,14 +900,22 @@ function chuppysBanner(name) {
 }
 function bannerMedia(url) { return {type:12,items:[{media:{url}}]}; }
     function isActualVouchTitle(title) { return /^(?:new vouch|(?:market|purchase|cash[ -]?out|giveaway|invite(?: challenge)?|converter|middle\s*man) vouch)$/i.test(String(title||'').trim()); }
+    function bannerFreeVouch(title) { return isActualVouchTitle(title) || /^how to vouch$/i.test(String(title||'').trim()); }
+    function compactPaymentText(value) {
+      return typeof value === 'string' ? value.replace(/Please select a payment method below & show a screenshot after\.\s*(?:\*\*(?:cash app|paypal|venmo|chime|apple pay|zelle)\*\*\s*)*/gi, 'Please select a payment method below & show a screenshot after.') : value;
+    }
     function panelBannerKey(title) {
       const t = String(title || '').toLowerCase().trim().replace(/’/g, "'");
+      if (t === "chuppy's payments") return 'roles';
       if (t === "welcome to chuppy's market") return 'roles';
       if (/\bbids?\b/.test(t) || t === 'client role') return 'roles';
       if (t === '.gg/chuppys rules' || t === 'seller rules') return 'rules';
       if (['services','jays digital shop','market'].includes(t)) return 'services';
-      if (['boost','boosts','booster perks'].includes(t) || t.startsWith('thank you for boosting')) return 'roles';
-      if (t === '.gg/chuppys ranked roles' || t === 'how to vouch' || t.startsWith('reminder to vouch')) return 'roles';
+      if (/^(?:thank you for boosting|ty for boost)/.test(t)) return 'tyboost';
+      if (['boost','boosts','booster perks'].includes(t)) return 'roles';
+      if (/^(?:verify to access|verification panel)/.test(t)) return 'verify';
+      if (/^(?:(?:new|active|ended) )?giveaway(?:\b|$)/.test(t) && !/vouch|log|tutorial/.test(t)) return 'giveaway';
+      if (t === '.gg/chuppys ranked roles' || t.startsWith('reminder to vouch')) return 'roles';
       if (['nitro','decors'].includes(t)) return t;
       if (t === 'select your roles' || t === 'welcome to chuppy\'s' || t === 'new loyal chuppy' || t === 'how to become a loyal chuppy') return 'roles';
       if (t === 'verify to access .gg/chuppys' || t === "chuppy's payments" || t === 'welcome to .gg/chuppys') return 'roles';
@@ -960,6 +968,7 @@ function bannerMedia(url) { return {type:12,items:[{media:{url}}]}; }
       };
       for (const e of embeds) {
         if(parts.length)parts.push(sep());
+        if (/^chuppy[’']s payments$/i.test(e.title||'') && rows.length) e.description=compactPaymentText(e.description);
         const bannerKey = panelBannerKey(e.title) || (/Please click the button below for the client role/i.test(e.description || "") ? "roles" : null);
         const banner = chuppysBanner(bannerKey || "");
         if (bannerKey && banner) parts.push(bannerMedia(banner));
@@ -3682,9 +3691,9 @@ function bannerMedia(url) { return {type:12,items:[{media:{url}}]}; }
     const stickyFile = path.join(process.env.DATA_DIR || process.env.BLACKLIST_DATA_DIR || __dirname, 'sticky-messages.json');
     let stickyState = {};
     try { stickyState = JSON.parse(fs.readFileSync(stickyFile, 'utf8')); } catch(e) { if(e.code !== 'ENOENT') throw e; }
-    const stickyCommands = ['sticky','edit','unsticky','stickylist'].map(name => {
-      const c = new SlashCommandBuilder().setName(name).setDescription(name === 'stickylist' ? 'List sticky messages' : name === 'unsticky' ? 'Remove a sticky message' : 'Set or edit a silent sticky message');
-      if (['sticky','edit'].includes(name)) c.addStringOption(o=>o.setName('message').setDescription('Message text; use \\n for line breaks').setRequired(true).setMaxLength(2000));
+    const stickyCommands = ['sticky','edit','editsticky','unsticky','unstick','stickylist'].map(name => {
+      const c = new SlashCommandBuilder().setName(name).setDescription(name === 'stickylist' ? 'List sticky messages' : ['unsticky','unstick'].includes(name) ? 'Remove a sticky message' : 'Set or edit a silent sticky message');
+      if (['sticky','edit','editsticky'].includes(name)) c.addStringOption(o=>o.setName('message').setDescription('Message text; use \\n for line breaks').setRequired(true).setMaxLength(2000));
       if(name !== 'stickylist') c.addChannelOption(o=>o.setName('channel').setDescription('Defaults to current channel').addChannelTypes(ChannelType.GuildText,ChannelType.GuildAnnouncement));
       return c;
     });
@@ -3708,20 +3717,20 @@ function bannerMedia(url) { return {type:12,items:[{media:{url}}]}; }
     });
     client.on(Events.InteractionCreate,async i=>{
       if(!i.isChatInputCommand() || i.guildId!==GUILD_ID || !stickyCommands.some(c=>c.name===i.commandName))return;
-      if(!isVerificationStaff(i.member) && !i.memberPermissions?.has(PermissionFlagsBits.ManageGuild))return i.reply({content:'Staff only.',flags:64});
+      if(!isVerificationStaff(i.member) && !i.memberPermissions?.has(PermissionFlagsBits.ManageMessages) && i.user.id!==i.guild?.ownerId)return i.reply({content:'Staff only.',flags:64});
       await i.deferReply({flags:64});
       try {
         if(i.commandName==='stickylist')return i.editReply({content:Object.keys(stickyState).map(id=>`<#${id}>`).join('\n').slice(0,1900)||'No active sticky messages.',allowedMentions:NONE});
         const c=i.options.getChannel('channel')||i.channel;
-        if(!c?.messages||!c.send||c.guildId!==GUILD_ID||!i.memberPermissions?.has(PermissionFlagsBits.ManageMessages) && !isVerificationStaff(i.member))throw Error('Choose a server text channel.');
+        if(!c?.messages||!c.send||c.guildId!==GUILD_ID||!c.permissionsFor?.(i.member)?.has(PermissionFlagsBits.ViewChannel) && i.user.id!==i.guild?.ownerId)throw Error('Choose a server text channel you can access.');
         await stickyQueue(c.id,async()=>{
-          if(i.commandName==='unsticky'){await deleteStickyMessage(c,stickyState[c.id]?.messageId);delete stickyState[c.id];saveSticky();return;}
-          if(i.commandName==='edit'&&!stickyState[c.id])throw Error('No sticky exists. Use /sticky first.');
+          if(['unsticky','unstick'].includes(i.commandName)){if(!stickyState[c.id])throw Error('No active sticky in this channel.');clearTimeout(stickyTimers.get(c.id));stickyTimers.delete(c.id);await deleteStickyMessage(c,stickyState[c.id]?.messageId);delete stickyState[c.id];saveSticky();return;}
+          if(['edit','editsticky'].includes(i.commandName)&&!stickyState[c.id])throw Error('No sticky exists. Use /sticky first.');
           const content=i.options.getString('message',true).replace(/\\n/g,'\n');
           if(!cleanThemeText(content))throw Error('Message cannot be empty.');
           stickyState[c.id]={content,messageId:stickyState[c.id]?.messageId||null};saveSticky();await refreshSticky(c);
         });
-        await i.editReply({content:i.commandName==='unsticky'?'Sticky removed.':'Silent sticky saved.',allowedMentions:NONE});
+        await i.editReply({content:['unsticky','unstick'].includes(i.commandName)?'Sticky removed.':'Silent sticky saved.',allowedMentions:NONE});
       }catch(e){await i.editReply({content:'Sticky error: '+String(e.message).slice(0,300),allowedMentions:NONE});}
     });
     client.once(Events.ClientReady,()=>{for(const id of Object.keys(stickyState))stickyQueue(id,async()=>{const c=await client.channels.fetch(id);if(c?.guildId===GUILD_ID&&c.send)await refreshSticky(c);}).catch(e=>console.warn('[STICKY RESTORE]',e.message));});
@@ -3769,6 +3778,7 @@ function bannerMedia(url) { return {type:12,items:[{media:{url}}]}; }
         }
 
         for (const definition of commands) {
+          try {
           const body =
             definition.toJSON();
 
@@ -3798,6 +3808,7 @@ function bannerMedia(url) { return {type:12,items:[{media:{url}}]}; }
           console.log(
             `[COMMANDS] Registered /${body.name}`
           );
+          } catch (error) { console.error("[COMMANDS] Individual registration failed:", definition?.name, error); }
         }
 
       } catch (error) {
@@ -5437,9 +5448,9 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
                 const bannerName = u => {
                   let filename=String(u||'').split(/[?#]/)[0].split('/').pop();
                   try{filename=decodeURIComponent(filename);}catch{}
-                  const direct=filename.match(/^chuppys-banner-(rules|roles|tickets|boosts|services|nitro|decors)\.png$/i);
+                  const direct=filename.match(/^chuppys-banner-(rules|roles|tickets|boosts|services|nitro|decors|cashout|giveaway|flashsale|tyboost|verify|pay)\.png$/i);
                   if(direct)return direct[1].toLowerCase();
-                  if(/\/chuppys-banners\//i.test(String(u||'')) || (post.attachments||[]).some(a=>a.filename===filename && /^(?:roles|rules|tickets|boosts|services|nitro|decors)\.png$/i.test(filename)))return filename.match(/^(rules|roles|tickets|boosts|services|nitro|decors)\.png$/i)?.[1]?.toLowerCase();
+                  if(/\/chuppys-banners\//i.test(String(u||'')) || (post.attachments||[]).some(a=>a.filename===filename && /^(?:roles|rules|tickets|boosts|services|nitro|decors|cashout|giveaway|flashsale|tyboost|verify|pay)\.png$/i.test(filename)))return filename.match(/^(rules|roles|tickets|boosts|services|nitro|decors|cashout|giveaway|flashsale|tyboost|verify|pay)\.png$/i)?.[1]?.toLowerCase();
                   return null;
                 };
                 const isRoleMedia = item => bannerName(item?.media?.url)==='roles' || bannerName(item?.media?.proxy_url)==='roles';
@@ -5462,6 +5473,7 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
                   const es=post.embeds.map(e=>{const n={...e};delete n.color;delete n.thumbnail;
                     if(n.title)n.title=welcomeDisplay(n.title);
                     if(n.description)n.description=brandDisplay(n.description);
+                    if(/^chuppy[’']s payments$/i.test(n.title||'') && old.some(r=>r.type===1))n.description=compactPaymentText(n.description);
                     if(n.fields)n.fields=n.fields.map(f=>({...f,name:brandDisplay(f.name),value:brandDisplay(f.value)}));
                     if(n.image && isThemeBrandImage(n.image.url))delete n.image;
                     if(/black[ -]?list|unblacklist|softban/i.test(n.title||'')) {n.title=softbanDisplay(n.title);if(n.description)n.description=softbanDisplay(n.description);if(n.fields)n.fields=n.fields.map(f=>({...f,name:softbanDisplay(f.name)}));}
@@ -5486,15 +5498,18 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
                 for(const c of components) {
                   if(c.type!==17 || !c.components)continue;
                   const title=c.components.find(x=>x.type===10)?.content?.match(/^\s*\*\*([^\n]+?)\*\*/)?.[1];
-                  if(isActualVouchTitle(title) || c.components.some(x=>x.type===10 && isActualVouchTitle(String(x.content||'').replace(/^\*\*|\*\*$/g,'')))) {
+                  if(bannerFreeVouch(title) || c.components.some(x=>x.type===10 && isActualVouchTitle(String(x.content||'').replace(/^\*\*|\*\*$/g,'')))) {
                     c.components=c.components.flatMap(x=>{
                       if(x.type!==12 || !Array.isArray(x.items))return [x];
-                      const items=x.items.filter(item=>!isRoleMedia(item));
+                      const items=x.items.filter(item=>!(bannerName(item?.media?.url)||bannerName(item?.media?.proxy_url)));
                       removedHere+=x.items.length-items.length;
                       return items.length?[{...x,items}]:[];
                     });
                     if(removedHere)body.components=components;
                     continue;
+                  }
+                  if (/^chuppy[’']s payments$/i.test(title||'') && c.components.some(x=>x.type===1)) {
+                    for(const x of c.components) if(x.type===10) {const next=compactPaymentText(x.content);if(next!==x.content){x.content=next;body.components=components;}}
                   }
                   const name=panelBannerKey(title); if(!name)continue;
                   const known = bannerName;
@@ -5504,18 +5519,18 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
                 }
                 if(!(Number(post.flags||0)&32768)) {
                   const embeds=(body.embeds||post.embeds||[]).map(e=>({...e}));
-                  if(embeds.some(e=>isActualVouchTitle(e.title))) {
-                    const known=u=>bannerName(u)==='roles';
-                    for(let j=embeds.length-1;j>=0;j--){const e=embeds[j];if(!e.title&&!e.description&&!e.fields?.length&&known(e.image?.url)){embeds.splice(j,1);removedHere++;}else if(isActualVouchTitle(e.title)&&known(e.image?.url)){delete e.image;removedHere++;}}
+                  if(embeds.some(e=>bannerFreeVouch(e.title))) {
+                    const known=u=>!!bannerName(u);
+                    for(let j=embeds.length-1;j>=0;j--){const e=embeds[j];if(!e.title&&!e.description&&!e.fields?.length&&known(e.image?.url)){embeds.splice(j,1);removedHere++;}else if(bannerFreeVouch(e.title)&&known(e.image?.url)){delete e.image;removedHere++;}}
                     if(removedHere)body.embeds=embeds;
                   }
-                  for(const e of [...embeds]){const name=panelBannerKey(e.title);if(!name)continue;const known=u=>String(u||'').match(/(?:chuppys-banner-|\/chuppys-banners\/)(rules|roles|tickets|boosts|services|nitro|decors)\.png(?:\?|$)/i)?.[1]; if(known(e.image?.url)===name)continue; const prior=embeds.find(x=>!x.title&&!x.description&&!x.fields?.length&&known(x.image?.url));if(prior&&known(prior.image.url)===name)continue;const url=attachBanner(name);if(!url)continue;if(!e.image||known(e.image.url))e.image={url};else if(prior)prior.image={url};else if(embeds.length<10)embeds.unshift({image:{url}});else continue;body.embeds=embeds;}
+                  for(const e of [...embeds]){const name=panelBannerKey(e.title);if(!name)continue;const known=u=>String(u||'').match(/(?:chuppys-banner-|\/chuppys-banners\/)(rules|roles|tickets|boosts|services|nitro|decors|cashout|giveaway|flashsale|tyboost|verify|pay)\.png(?:\?|$)/i)?.[1]; if(known(e.image?.url)===name)continue; const prior=embeds.find(x=>!x.title&&!x.description&&!x.fields?.length&&known(x.image?.url));if(prior&&known(prior.image.url)===name)continue;const url=attachBanner(name);if(!url)continue;if(!e.image||known(e.image.url))e.image={url};else if(prior)prior.image={url};else if(embeds.length<10)embeds.unshift({image:{url}});else continue;body.embeds=embeds;}
                 }
 
                 // Only migrate recognized display panels; leave operational legacy records readable.
                 if(!(Number(post.flags||0)&nativeThemeFlag) && !jay && (post.embeds||[]).length===1 && !(post.attachments||[]).length && !old.length) {
                   const original=post.embeds[0];
-                  if(panelBannerKey(original.title) && !/CHUPPYS_|Private Ticket Storage|Question User ID:/i.test(original.footer?.text||'') && !original.url && !original.image && !original.author) {
+                  if((panelBannerKey(original.title) || /^how to vouch$/i.test(original.title||'')) && !/CHUPPYS_|Private Ticket Storage|Question User ID:/i.test(original.footer?.text||'') && !original.url && !original.image && !original.author) {
                     const e={...(body.embeds||post.embeds)[0]};
                     const name=panelBannerKey(e.title);const url=attachBanner(name);
                     const parts=[];if(url)parts.push(bannerMedia(url));
@@ -6021,7 +6036,7 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
     }
     async function sendSellerPaymentMenu(channel, seller, nonce) {
       const methods = sellerPaymentMethods(seller);
-      const embed = whiteEmbed(`${seller}'s payments`, "Please select a payment method below & show a screenshot after.\n\n" + methods.map(m=>`**${m.name.toLowerCase()}**`).join("\n")).setThumbnail(CHUPPY_THUMBNAILS.seller).setFooter(null);
+      const embed = whiteEmbed(`${seller}'s payments`, "Please select a payment method below & show a screenshot after.").setThumbnail(CHUPPY_THUMBNAILS.seller).setFooter(null);
       return channel.send({embeds:[embed],components:privatePaymentRows(seller,methods),allowedMentions:NONE,...(nonce ? {nonce,enforceNonce:true}: {})});
     }
     async function sendSelectedBillPayment(channel, bill) {
