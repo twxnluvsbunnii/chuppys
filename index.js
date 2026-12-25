@@ -891,6 +891,22 @@
     function isArchivePayload(options) {
       return (options?.embeds || []).some(e => /CHUPPYS_(?:ARCHIVE|MANIFEST|PRIVATE_ARCHIVE)|Private Ticket Storage/i.test((e.toJSON?.() || e).footer?.text || ''));
     }
+// Banner URLs: upload the supplied PNGs to a public HTTPS folder and set CHUPPYS_BANNER_BASE_URL.
+function chuppysBanner(name) {
+  const base = String(process.env.CHUPPYS_BANNER_BASE_URL || '').trim().replace(/\/+$/, '');
+  return /^https:\/\//i.test(base) ? `${base}/${name}.png` : null;
+}
+function bannerMedia(url) { return {type:12,items:[{media:{url}}]}; }
+    function panelBannerKey(title) {
+      const t = String(title || '').toLowerCase().trim();
+      if (t === '.gg/chuppys rules' || t === 'seller rules') return 'rules';
+      if (['services','jays digital shop','market'].includes(t)) return 'services';
+      if (['boost','boosts','booster perks'].includes(t) || t.startsWith('thank you for boosting')) return 'boosts';
+      if (['nitro','decors'].includes(t)) return t;
+      if (t === 'verify to access .gg/chuppys' || t === "chuppy's payments") return 'roles';
+      if (['market tickets','chuppy tickets','jays tickets','support tickets'].includes(t)) return 'tickets';
+      return null;
+    }
     function nativeThemeConvert(body, payload) {
       const embeds = body.embeds;
       const mustUseV2 = !!(Number(body.flags || 0) & nativeThemeFlag) || !!payload.target?.flags?.has?.(nativeThemeFlag) || !!payload.target?.message?.flags?.has?.(nativeThemeFlag);
@@ -910,6 +926,8 @@
       };
       for (const e of embeds) {
         if(parts.length)parts.push(sep());
+        const banner = chuppysBanner(panelBannerKey(e.title) || "");
+        if (panelBannerKey(e.title) && banner) parts.push(bannerMedia(banner));
         if(e.author?.name)add(e.author.name);
         if(e.title){add('**'+e.title+'**');parts.push(sep());}
         const shopPanel = ['nitro','decors','boost','services'].includes(e.title) && e.footer?.text === 'CHUPPYS_SHOP_PANEL';
@@ -926,7 +944,7 @@
           add(e.description);
           for (const f of e.fields || []) { if(parts.length && parts.at(-1).type !== 14) parts.push(sep()); add('**'+f.name+'**\n'+f.value); }
         } else add([e.description,...(e.fields||[]).map(f=>'**'+f.name+'**\n'+f.value)].filter(Boolean).join('\n\n'));
-        if(e.image?.url)parts.push({type:12,items:[{media:{url:e.image.url}}]});
+        if(e.image?.url && e.image.url !== banner)parts.push({type:12,items:[{media:{url:e.image.url}}]});
         if(e.url && !/[?&]chuppys_(?:state_v3|counter_v1)=/.test(e.url))add('[Open link]('+e.url+')');
         if(e.timestamp && Number.isFinite(Date.parse(e.timestamp)))add('<t:'+Math.floor(Date.parse(e.timestamp)/1000)+':f>');
       }
@@ -1313,7 +1331,7 @@
     const LOYAL_TUTORIAL_TITLE = "How to become a Loyal Chuppy";
     const LOYAL_TUTORIAL_IMAGES = ["loyal-tag-settings.jpeg", "loyal-tag-profile.jpeg"];
     function cleanRolePanel(title, description, extra = []) {
-      return {flags:32768, components:[{type:17,components:[{type:10,content:'**'+cleanThemeText(title)+'**'},{type:14,divider:true,spacing:1},{type:10,content:cleanThemeText(description)},...extra]}],allowedMentions:NONE};
+      return {flags:32768, components:[{type:17,components:[...(chuppysBanner(title === 'Select your roles' ? 'roles' : panelBannerKey(title) || '') && (title === 'Select your roles' || panelBannerKey(title)) ? [bannerMedia(chuppysBanner(title === 'Select your roles' ? 'roles' : panelBannerKey(title)))] : []),{type:10,content:'**'+cleanThemeText(title)+'**'},{type:14,divider:true,spacing:1},{type:10,content:cleanThemeText(description)},...extra]}],allowedMentions:NONE};
     }
     function rolePanelMatches(post, title) {
       return post.embeds.some(e=>normalizePanelTitle(e.title)===normalizePanelTitle(title)) || (post.nativeThemeRawComponents || post.components).some(c=>c.toJSON().components?.some(x=>x.type===10 && x.content==='**'+cleanThemeText(title)+'**'));
@@ -2547,23 +2565,12 @@
         const index = matches[0];
         const original = target.embeds[index];
         const embed = restyleLegacyEmbed(original);
-        const local = fs.existsSync(PANEL_FOOTER_PATH);
-        if (!local && !/^https:\/\//i.test(PANEL_FOOTER_URL)) return notice("Upload chuppys-footer.png beside index.js and redeploy, then run ,rules again. No changes were made.");
-        // A classic embed has one image slot: don't destroy an unrelated rules image.
-        const image = original.image?.url;
-        if (image && !isRulesFooterImage(image) && !/discord(?:app)?\.(?:com|net)\/emojis\//i.test(image)) {
-          return notice("The rules embed already has a different image. I left it unchanged rather than replace its content.");
-        }
+        if (!chuppysBanner('rules')) return notice("Set CHUPPYS_BANNER_BASE_URL before refreshing rules.");
+        if (embed.data.image?.url && isThemeBrandImage(embed.data.image.url)) embed.setImage(null);
         if (embed.data.footer?.text === BRAND) embed.setFooter(null);
-        embed.setImage(local ? `attachment://${PANEL_FOOTER_NAME}` : PANEL_FOOTER_URL);
         const embeds = target.embeds.map((e, i) => i === index ? embed : EmbedBuilder.from(e));
-        // Keep all unrelated attachments; replace only the old shared footer.
         const attachments = [...target.attachments.values()].filter(a => !isChuppysFooterName(a.name)).map(a => ({ id: a.id }));
-        await target.edit({
-          embeds, attachments,
-          ...(local ? { files: [{ attachment: PANEL_FOOTER_PATH, name: PANEL_FOOTER_NAME }] } : {}),
-          allowedMentions: NONE
-        });
+        await target.edit({embeds, attachments, allowedMentions: NONE});
         return notice("Server rules refreshed. The original message and all rules were preserved.");
       });
     }
