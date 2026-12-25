@@ -901,7 +901,8 @@ function bannerMedia(url) { return {type:12,items:[{media:{url}}]}; }
       const t = String(title || '').toLowerCase().trim();
       if (t === '.gg/chuppys rules' || t === 'seller rules') return 'rules';
       if (['services','jays digital shop','market'].includes(t)) return 'services';
-      if (['boost','boosts','booster perks'].includes(t) || t.startsWith('thank you for boosting')) return 'boosts';
+      if (['boost','boosts','booster perks'].includes(t) || t.startsWith('thank you for boosting')) return 'roles';
+      if (t === '.gg/chuppys ranked roles' || /^(?:new vouch|how to vouch|(?:market|purchase|cash[ -]?out|giveaway|invite(?: challenge)?|converter|middle\s*man) vouch)$/.test(t) || t.startsWith('reminder to vouch')) return 'roles';
       if (['nitro','decors'].includes(t)) return t;
       if (t === 'select your roles' || t === 'welcome to chuppy\'s' || t === 'new loyal chuppy' || t === 'how to become a loyal chuppy') return 'roles';
       if (t === 'verify to access .gg/chuppys' || t === "chuppy's payments" || t === 'welcome to .gg/chuppys') return 'roles';
@@ -5357,12 +5358,14 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
                   if(c.type!==17 || !c.components)continue;
                   const title=c.components.find(x=>x.type===10)?.content?.match(/^\*\*(.*?)\*\*$/)?.[1];
                   const name=panelBannerKey(title); if(!name)continue;
-                  if(c.components.some(x=>x.type===12 && x.items?.some(i=>/chuppys-banner-|\/(rules|roles|tickets|boosts|services|nitro|decors)\.png(?:\?|$)/i.test(i.media?.url||''))))continue;
-                  const url=attachBanner(name);if(url){c.components.unshift(bannerMedia(url));body.components=components;}
+                  const known = u => String(u||'').match(/(?:chuppys-banner-|\/chuppys-banners\/)(rules|roles|tickets|boosts|services|nitro|decors)\.png(?:\?|$)/i)?.[1];
+                  const existing = c.components.find(x=>x.type===12 && x.items?.length===1 && known(x.items[0].media?.url));
+                  if(existing && known(existing.items[0].media.url)===name)continue;
+                  const url=attachBanner(name);if(url){if(existing)c.components.splice(c.components.indexOf(existing),1);c.components.unshift(bannerMedia(url));body.components=components;}
                 }
                 if(!(Number(post.flags||0)&32768)) {
                   const embeds=(body.embeds||post.embeds||[]).map(e=>({...e}));
-                  for(const e of embeds){const name=panelBannerKey(e.title);if(!name||e.image)continue;const url=attachBanner(name);if(url){e.image={url};body.embeds=embeds;}}
+                  for(const e of [...embeds]){const name=panelBannerKey(e.title);if(!name)continue;const known=u=>String(u||'').match(/(?:chuppys-banner-|\/chuppys-banners\/)(rules|roles|tickets|boosts|services|nitro|decors)\.png(?:\?|$)/i)?.[1]; if(known(e.image?.url)===name)continue; const prior=embeds.find(x=>!x.title&&!x.description&&!x.fields?.length&&known(x.image?.url));if(prior&&known(prior.image.url)===name)continue;const url=attachBanner(name);if(!url)continue;if(!e.image||known(e.image.url))e.image={url};else if(prior)prior.image={url};else if(embeds.length<10)embeds.unshift({image:{url}});else continue;body.embeds=embeds;}
                 }
                 if(bannerFiles.length)body.attachments=[...(post.attachments||[]).map(a=>({id:a.id})),...bannerFiles.map((f,id)=>({id,filename:f.name}))];
                 if(!body.components&&!body.embeds){unchanged++;continue;}
