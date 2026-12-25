@@ -373,7 +373,7 @@
       process.env.VERIFICATION_TICKET_CATEGORY_ID || "";
 
     const VERIFICATION_WELCOME_TITLE =
-      "Welcome to Chuppy's";
+      "welcome to chuppy’s market";
 
     // ============================================================
     // LEGACY GIVEAWAY MODULE CONFIGURATION (module controls its own appearance)
@@ -841,7 +841,9 @@
     installGrayButtonTheme();
 
     // Clean theme: normalize outgoing bot messages across all loaded modules.
-    const cleanThemeText = value => typeof value !== 'string' ? value : value
+    const brandDisplay = value => typeof value !== 'string' ? value : value.replace(/\bchuppy['’]s\b/gi, 'chuppy’s');
+    const welcomeDisplay = value => brandDisplay(value).replace(/welcome to (?:\.gg\/chuppys|chuppy’s(?: market)?)(?=\s*\*\*|\s*$)/gi, 'welcome to chuppy’s market');
+    const cleanThemeText = value => typeof value !== 'string' ? value : brandDisplay(value)
       .replace(/<a?:[\w]+:\d+>/g, '')
       .replace(/[0-9#*]\uFE0F?\u20E3/gu, '')
       .replace(/[\p{Extended_Pictographic}\uFE0F\u200D\u20E3]/gu, '')
@@ -899,7 +901,8 @@ function chuppysBanner(name) {
 function bannerMedia(url) { return {type:12,items:[{media:{url}}]}; }
     function isActualVouchTitle(title) { return /^(?:new vouch|(?:market|purchase|cash[ -]?out|giveaway|invite(?: challenge)?|converter|middle\s*man) vouch)$/i.test(String(title||'').trim()); }
     function panelBannerKey(title) {
-      const t = String(title || '').toLowerCase().trim();
+      const t = String(title || '').toLowerCase().trim().replace(/’/g, "'");
+      if (t === "welcome to chuppy's market") return 'roles';
       if (/\bbids?\b/.test(t) || t === 'client role') return 'roles';
       if (t === '.gg/chuppys rules' || t === 'seller rules') return 'rules';
       if (['services','jays digital shop','market'].includes(t)) return 'services';
@@ -921,8 +924,10 @@ function bannerMedia(url) { return {type:12,items:[{media:{url}}]}; }
       const parts=c.components;
       if(jay || parts.some(x=>x.type===10 && jayBrand(x.content)))return c;
       if(!parts.some(x=>x.type===10))return c;
-      if(parts.some(x=>x.type===10 && x.content===MARKET_FOOTER))return c;
-      if(parts.length>=38 || parts.filter(x=>x.type===10).reduce((n,x)=>n+String(x.content||"").length,0)+MARKET_FOOTER.length>4000)return c;
+      const footerIndex=parts.findIndex(x=>x.type===10 && x.content===MARKET_FOOTER);
+      if(footerIndex>=0){if(parts[footerIndex-1]?.type!==14 && parts.length<38)parts.splice(footerIndex,0,{type:14,divider:true,spacing:1});return c;}
+      if(parts.length>=37 || parts.filter(x=>x.type===10).reduce((n,x)=>n+String(x.content||"").length,0)+MARKET_FOOTER.length>4000)return c;
+      if(parts.at(-1)?.type!==14)parts.push({type:14,divider:true,spacing:1});
       parts.push({type:10,content:MARKET_FOOTER});
       return c;
     }
@@ -971,7 +976,7 @@ function bannerMedia(url) { return {type:12,items:[{media:{url}}]}; }
       while(parts.at(-1)?.type===14)parts.pop();
       if(!parts.length)add('Details');
       if(rows.length)parts.push(sep());
-      if(!parts.some(x=>x.type===10 && jayBrand(x.content))) parts.push(text(MARKET_FOOTER));
+      if(!parts.some(x=>x.type===10 && jayBrand(x.content))) {if(parts.at(-1)?.type!==14)parts.push(sep());parts.push(text(MARKET_FOOTER));}
       const count = 1+parts.length+rows.reduce((n,r)=>n+1+(r.components?.length||0),0)+(body.content?1:0);
       if(count>40 || parts.filter(x=>x.type===10).reduce((n,x)=>n+x.content.length,0)+(body.content?.length||0)>4000) {if(mustUseV2)throw Error('Existing native message exceeds safe conversion limits');console.warn('[THEME] Oversized legacy payload retained');return;}
       fs.mkdirSync(nativeThemeDir,{recursive:true});
@@ -1700,7 +1705,7 @@ function bannerMedia(url) { return {type:12,items:[{media:{url}}]}; }
       return [body, channelRows].filter(Boolean).join("\n\n");
     }
     function makeMemberWelcomeEmbed(memberId, guildName) {
-      return whiteEmbed("Welcome to .gg/chuppys", welcomeChannelLinks(
+      return whiteEmbed("welcome to chuppy’s market", welcomeChannelLinks(
         `Welcome <@${memberId}>!\n\nWe're happy to have you here. Follow these steps to get started and enjoy your stay!`
       )).setThumbnail(CHUPPY_THUMBNAILS.welcome).setFooter({text:guildName});
     }
@@ -5104,7 +5109,7 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
       const desc = String(embed.description || "").replace(/<a?:\w+:\d+>/g, "");
       const ids = refreshComponentIds(message);
       const ch = message.channelId || message.channel?.id;
-      if (ch === WELCOME_CHANNEL_ID && title === "welcome to .gg/chuppys") return "welcome";
+      if (ch === WELCOME_CHANNEL_ID && ["welcome to .gg/chuppys", "welcome to chuppy’s market"].includes(title)) return "welcome";
       if (ch === GOODBYE_CHANNEL_ID && title === "goodbye") return "leave";
       if (ch === BOOST_ANNOUNCEMENT_CHANNEL_ID && title === "thank you for boosting .gg/chuppys!") return "boost";
       if (ch === RULES_CHANNEL_ID && isMainRulesEmbed(embed)) return "rules";
@@ -5380,6 +5385,9 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
       const style = c => {
         const n={...c};
         if(n.type===17) delete n.accent_color;
+        if(n.type===10 && typeof n.content==='string') n.content=welcomeDisplay(n.content);
+        if(n.type===2 && [1,2,3].includes(n.style))n.style=2;
+        if(n.label) n.label=brandDisplay(n.label);
 
         if(n.components) n.components=n.components.map(style);
         if(n.accessory) n.accessory=style(n.accessory);
@@ -5387,13 +5395,6 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
       };
       try {
         report=await message.reply({content:'Refreshing existing messages in place. No messages or saved records will be deleted.',allowedMentions:NONE});
-        try {
-          const role=await message.guild.roles.fetch(BLACKLIST_ROLE_ID);
-          if(role && role.name !== BLACKLIST_ROLE_NAME) {
-            if(!role.editable) throw Error('Move bot role above the softban role and grant Manage Roles');
-            await role.setName(BLACKLIST_ROLE_NAME,'Rename existing moderation role; preserve permissions and members');
-          }
-        } catch(e){fail('softban role rename',e);}
         const channels=await message.guild.channels.fetch();
         const all=new Map([...channels].filter(([,c])=>c));
         try {const active=await message.guild.channels.fetchActiveThreads();for(const [id,c] of active.threads)all.set(id,c);}catch(e){fail('active threads',e);}
@@ -5446,7 +5447,11 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
                 }
                 if(JSON.stringify(old)!==JSON.stringify(components))body.components=components;
                 if(!(Number(post.flags||0)&32768) && (post.embeds||[]).length) {
-                  const es=post.embeds.map(e=>{const n={...e};delete n.color;
+                  const es=post.embeds.map(e=>{const n={...e};delete n.color;delete n.thumbnail;
+                    if(n.title)n.title=welcomeDisplay(n.title);
+                    if(n.description)n.description=brandDisplay(n.description);
+                    if(n.fields)n.fields=n.fields.map(f=>({...f,name:brandDisplay(f.name),value:brandDisplay(f.value)}));
+                    if(n.image && isThemeBrandImage(n.image.url))delete n.image;
                     if(/black[ -]?list|unblacklist|softban/i.test(n.title||'')) {n.title=softbanDisplay(n.title);if(n.description)n.description=softbanDisplay(n.description);if(n.fields)n.fields=n.fields.map(f=>({...f,name:softbanDisplay(f.name)}));}
                     return n;});
                   if(JSON.stringify(es)!==JSON.stringify(post.embeds))body.embeds=es;
@@ -5495,7 +5500,27 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
                   for(const e of [...embeds]){const name=panelBannerKey(e.title);if(!name)continue;const known=u=>String(u||'').match(/(?:chuppys-banner-|\/chuppys-banners\/)(rules|roles|tickets|boosts|services|nitro|decors)\.png(?:\?|$)/i)?.[1]; if(known(e.image?.url)===name)continue; const prior=embeds.find(x=>!x.title&&!x.description&&!x.fields?.length&&known(x.image?.url));if(prior&&known(prior.image.url)===name)continue;const url=attachBanner(name);if(!url)continue;if(!e.image||known(e.image.url))e.image={url};else if(prior)prior.image={url};else if(embeds.length<10)embeds.unshift({image:{url}});else continue;body.embeds=embeds;}
                 }
 
-                if(removedHere && (post.attachments||[]).some(a=>bannerName(a.url)==='roles')) body.attachments=(post.attachments||[]).filter(a=>bannerName(a.url)!=='roles').map(a=>({id:a.id}));
+                // Only migrate recognized display panels; leave operational legacy records readable.
+                if(!(Number(post.flags||0)&nativeThemeFlag) && !jay && (post.embeds||[]).length===1 && !(post.attachments||[]).length && !old.length) {
+                  const original=post.embeds[0];
+                  if(panelBannerKey(original.title) && !/CHUPPYS_|Private Ticket Storage|Question User ID:/i.test(original.footer?.text||'') && !original.url && !original.image && !original.author) {
+                    const e={...(body.embeds||post.embeds)[0]};
+                    const name=panelBannerKey(e.title);const url=attachBanner(name);
+                    const parts=[];if(url)parts.push(bannerMedia(url));
+                    if(e.title)parts.push({type:10,content:'**'+e.title+'**'},{type:14,divider:true,spacing:1});
+                    const content=[e.description,...(e.fields||[]).map(f=>'**'+f.name+'**\n'+f.value)].filter(Boolean).join('\n\n');
+                    if(content)parts.push({type:10,content});
+                    if(e.timestamp && Number.isFinite(Date.parse(e.timestamp)))parts.push({type:10,content:'<t:'+Math.floor(Date.parse(e.timestamp)/1000)+':f>'});
+                    if(original.footer?.text && !/^(?:\.gg\/chuppys|chuppy[’']?s market)$/i.test(original.footer.text))parts.push({type:10,content:original.footer.text});
+                    const container={type:17,components:parts};marketContainer(container);
+                    if(parts.filter(x=>x.type===10).reduce((n,x)=>n+x.content.length,0)+(post.content||'').length<=4000 && parts.length<38) {
+                      fs.mkdirSync(nativeThemeDir,{recursive:true});
+                      let id;for(;;){id=require('node:crypto').randomInt(100000000,2147483647);try{fs.writeFileSync(path.join(nativeThemeDir,id+'.json'),JSON.stringify({embeds:[original],content:post.content||'',rows:[]}),{flag:'wx',mode:0o600});break;}catch(e){if(e.code!=='EEXIST')throw e;}}
+                      container.id=id;body.components=[...(post.content?[{type:10,content:post.content}]:[]),container];body.embeds=[];body.content=null;body.flags=Number(post.flags||0)|nativeThemeFlag;
+                    }
+                  }
+                }
+                // Retain all original attachments, including proof and historical artwork.
                 if(bannerFiles.length)body.attachments=[...(body.attachments || (post.attachments||[]).map(a=>({id:a.id}))),...bannerFiles.map((f,id)=>({id,filename:f.name}))];
                 if(!body.components&&!body.embeds){unchanged++;continue;}
                 // Keep original mention resolution for existing accounts, without replaying sends.
