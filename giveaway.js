@@ -30,8 +30,15 @@ function payload(g,existing=null){
  const text = value => ({type:10,content:value});
  const components=[text(`**${clean(g.prize)}**\n\n${status}`),{type:14,divider:true,spacing:1},text(`**${active?'Ends':'Ended'}:** <t:${time}:R> (<t:${time}:F>)\n**Entries:** ${g.entries.length+extra.length}\n**Hosted by:** <@${g.host}>${g.role?`\n**Required role:** <@&${g.role}>`:''}${g.allowExtra?`\n**Extra entry:** <@&${LOYAL_ROYAL}>`:''}\n\n**Winners**\n${active?g.count:winners}`)];
  if(active) components.push(row.toJSON());
+ components.push({type:14,divider:true,spacing:1},text('-# chuppy’s market'));
  const result={flags:32768,components:[{type:17,components}],allowedMentions:none};
- if(existing){const prior=existing.components?.[0];const mention=prior?.type===10?prior.content:existing.content;if(/^<@&\d+>$/.test(mention||''))result.components.unshift(text(mention));result.content=null;result.embeds=[];result.attachments=[...existing.attachments.values()].filter(a=>! /^(?:chuppys(?:-ticket|-vouch)?-footer|chuppys-vouch-brand|portfolio-footer)(?:[-_ ]\d+)?\.png$/i.test(a.name||'')).map(a=>({id:a.id}));}
+ const bannerPath=path.join(__dirname,'chuppys-banners','giveaway.png');
+ const priorBanner=existing && [...existing.attachments.values()].find(a=>a.name==='chuppys-banner-giveaway.png');
+ const base=String(process.env.CHUPPYS_BANNER_BASE_URL||'').trim().replace(/\/+$/,'');
+ const url=priorBanner?.url || (fs.existsSync(bannerPath)?'attachment://chuppys-banner-giveaway.png': /^https:\/\//i.test(base)?base+'/giveaway.png':null);
+ if(url)components.unshift({type:12,items:[{media:{url}}]});
+ if(url?.startsWith('attachment://'))result.files=[{attachment:bannerPath,name:'chuppys-banner-giveaway.png'}];
+ if(existing){const prior=existing.components?.[0];const mention=prior?.type===10?prior.content:existing.content;if(/^<@&\d+>$/.test(mention||''))result.components.unshift(text(mention));result.content=null;result.embeds=[];result.attachments=[...existing.attachments.values()].map(a=>({id:a.id}));}
 
  return result;
 }
