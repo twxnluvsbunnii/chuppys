@@ -3113,23 +3113,42 @@
     // ============================================================
 
     function makeVerificationEmbed() {
-      return whiteEmbed(
-        "Verify to Access .gg/chuppys",
-        "Welcome! Complete these steps to gain access.\n\n" +
-        `**1.** Select your roles in <#${ROLES_CHANNEL_ID}>.\n` +
-        "**2.** Create a verification ticket.\n" +
-        "**3.** Answer the questions and wait for staff approval.\n\n" +
-        "-# Verification is manual. Do not open duplicate tickets or share private account information."
-      );
+      return new EmbedBuilder().setTitle("Verify to Access .gg/chuppys")
+        .setDescription("━━━━━━━━━━━━━━━━━━━\n\n" +
+          `Complete your age, pronouns and time zone roles in <#${ROLES_CHANNEL_ID}> before verifying.\n\n` +
+          "Press verify below to gain access to the server.");
     }
 
     function makeVerificationButton() {
-      return new ActionRowBuilder().addComponents(
-        new ButtonBuilder()
-          .setCustomId(VERIFY_TICKET_BUTTON_ID)
-          .setLabel("Create Verification Ticket")
-          .setStyle(ButtonStyle.Secondary)
-      );
+      return new ActionRowBuilder().addComponents(new ButtonBuilder()
+        .setCustomId(VERIFY_BUTTON_ID).setLabel("verify").setStyle(ButtonStyle.Secondary));
+    }
+
+    async function handleSelfVerification(interaction) {
+      if (!interaction.inGuild() || interaction.guildId !== GUILD_ID || interaction.channelId !== VERIFY_CHANNEL_ID) {
+        return interaction.reply(ephemeral(`Please verify in <#${VERIFY_CHANNEL_ID}>.`));
+      }
+      await interaction.deferReply({ flags: EPHEMERAL });
+      const key = `self:${interaction.guildId}:${interaction.user.id}`;
+      if (!lock(locks.verifyApprove, key)) return interaction.editReply("Verification is already in progress.");
+      try {
+        const guild = interaction.guild;
+        const member = await guild.members.fetch({user: interaction.user.id, force: true});
+        if (member.user.bot || member.pending || await isBlacklisted(member)) return interaction.editReply("You cannot verify at this time. Please contact staff.");
+        const non = await findNonChuppyRole(guild);
+        const verified = await guild.roles.fetch(CHUPPYS_ROLE_ID);
+        if (member.roles.cache.has(CHUPPYS_ROLE_ID) && !member.roles.cache.has(non.id)) return interaction.editReply("You are already verified.");
+        const missing = [["age", AGE_ROLE_IDS], ["pronouns", PRONOUN_ROLE_IDS], ["time zone", TIMEZONE_ROLE_IDS]].filter(([, ids]) => !ids.some(id => member.roles.cache.has(id))).map(([name]) => name);
+        if (missing.length) return interaction.editReply({content: `Please complete your ${missing.join(", ")} roles in <#${ROLES_CHANNEL_ID}> before verifying.`, allowedMentions: NONE});
+        const bot = await guild.members.fetchMe();
+        if (!verified?.editable || !non.editable || !member.manageable || !bot.permissions.has(PermissionFlagsBits.ManageRoles)) throw new Error("Verification role hierarchy or permissions invalid");
+        await member.roles.add(verified.id, "Completed self verification");
+        if (member.roles.cache.has(non.id)) await member.roles.remove(non.id, "Completed self verification");
+        return interaction.editReply("You are now verified. Welcome to Chuppy's!");
+      } catch (error) {
+        console.error("[VERIFY] Self verification:", error);
+        return interaction.editReply("Verification could not be completed. Please try again or contact staff.").catch(() => {});
+      } finally { locks.verifyApprove.delete(key); }
     }
 
     async function sendOrUpdateVerificationMessage() {
@@ -6997,34 +7016,8 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
             return await handleBillResponse(interaction);
           }
 
-          // Old automatic verification button.
-
-          if (
-            interaction.isButton() &&
-            interaction.customId === VERIFY_BUTTON_ID
-          ) {
-            return interaction.reply(
-              ephemeral(
-                "Automatic verification is disabled.\n\n" +
-                `Visit <#${VERIFY_CHANNEL_ID}> ` +
-                "and create a verification ticket."
-              )
-            );
-          }
-
-          // Old verification button.
-
-          if (
-            interaction.isButton() &&
-            interaction.customId === VERIFY_SECURE_TICKET_BUTTON_ID
-          ) {
-            return interaction.reply(
-              ephemeral(
-                "This verification panel has been updated.\n\n" +
-                `Visit <#${VERIFY_CHANNEL_ID}> ` +
-                "and use the current verification ticket button."
-              )
-            );
+          if (interaction.isButton() && [VERIFY_BUTTON_ID, VERIFY_SECURE_TICKET_BUTTON_ID].includes(interaction.customId)) {
+            return await handleSelfVerification(interaction);
           }
 
           // Self role selection.
@@ -7696,7 +7689,8 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
           // Verification welcome command.
           if (cmd === ",verify") {
             console.log(`[VERIFY] Command received in ${message.channel.id}`);
-            return await handleWelcomeCommand(message);
+            if (!isVerificationStaff(message.member) && !canManageServer(message.member)) return;
+            return await sendOrUpdateVerificationMessage();
           }
 
           if (await handleBoom(message, raw)) return;
@@ -8588,7 +8582,7 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
       async member => {
         try {
           // Assign the unverified role immediately, not the welcome ping role.
-          if (!GUILD_ID || member.guild.id === GUILD_ID) {
+          if (!member.user.bot && (!GUILD_ID || member.guild.id === GUILD_ID)) {
             try {
               const role = await findNonChuppyRole(member.guild);
               await member.roles.add(role.id, "Automatic Non Chuppy role on join");
