@@ -3226,64 +3226,41 @@ function bannerMedia(url) { return {type:12,items:[{media:{url}}]}; }
       } finally { locks.verifyApprove.delete(key); }
     }
 
-    async function sendOrUpdateVerificationMessage() {
-      try {
-        const channel =
-          await client.channels.fetch(
-            VERIFY_CHANNEL_ID
-          );
-
-        if (!channel?.messages) {
-          throw new Error(
-            "Verification channel unavailable."
-          );
-        }
-
-        await upsertBotMessage(
-          channel,
-
-          message =>
-            message.embeds.some(
-              embed =>
-                embed.title ===
-                "Verify to Access .gg/chuppys"
-            ) ||
-            message.components.some(
-              row =>
-                row.components.some(
-                  component =>
-                    [
-                      VERIFY_BUTTON_ID,
-                      VERIFY_TICKET_BUTTON_ID,
-                      VERIFY_SECURE_TICKET_BUTTON_ID
-                    ].includes(component.customId)
-                )
-            ),
-
-          {
-            content: "",
-            embeds: [
-              makeVerificationEmbed()
-            ],
-            components: [
-              makeVerificationButton()
-            ],
-            allowedMentions: NONE
-          },
-
-          10
-        );
-
-        console.log(
-          "[VERIFY] Verification panel updated."
-        );
-
-      } catch (error) {
-        console.error(
-          "[VERIFY] Panel:",
-          error
-        );
+    function isVerificationPanel(post) {
+      const ids = [VERIFY_BUTTON_ID, VERIFY_TICKET_BUTTON_ID, VERIFY_SECURE_TICKET_BUTTON_ID];
+      const has = c => ids.includes(c.custom_id || c.customId) || (c.components || []).some(has) || (c.accessory && has(c.accessory));
+      return (post.components || []).some(has) || (post.embeds || []).some(e => /^(?:verify to access|verification panel)$/i.test(String(e.title || '').trim()) || /^verify to access\b/i.test(e.title || ''));
+    }
+    async function refreshVerificationPanel(channelId, post) {
+      const embed = makeVerificationEmbed().toJSON();
+      const parts = [], files = [];
+      let url = chuppysBanner('verify');
+      const attachments = (post?.attachments || []).map(a => ({id:a.id}));
+      if (url?.startsWith('attachment://')) {
+        const existing = (post?.attachments || []).find(a => a.filename === 'chuppys-banner-verify.png');
+        if (existing) url = existing.url;
+        else {files.push({name:'chuppys-banner-verify.png',data:fs.readFileSync(path.join(__dirname,'chuppys-banners','verify.png'))});attachments.push({id:0,filename:'chuppys-banner-verify.png'});}
       }
+      if(url) parts.push(bannerMedia(url));
+      parts.push({type:10,content:'**'+embed.title+'**'},{type:14,divider:true,spacing:1},{type:10,content:cleanThemeText(embed.description)},makeVerificationButton().toJSON());
+      const container={type:17,components:parts};marketContainer(container);
+      const body={flags:Number(post?.flags || 0)|nativeThemeFlag,components:[container],allowed_mentions:{parse:[]}};
+      if(post){body.attachments=attachments;body.embeds=[];body.content=null;return client.rest.patch(Routes.channelMessage(channelId,post.id),{body,files});}
+      if(files.length)body.attachments=attachments;
+      return client.rest.post(Routes.channelMessages(channelId),{body,files});
+    }
+    async function sendOrUpdateVerificationMessage() {
+      return queuePanelUpdate(VERIFY_CHANNEL_ID,async()=>{
+        let before, found=0;
+        for(;;){
+          const page=await client.rest.get(Routes.channelMessages(VERIFY_CHANNEL_ID),{query:new URLSearchParams({limit:'100',...(before?{before}:{})})});
+          for(const post of page){if(post.author?.id===client.user.id && !post.webhook_id && isVerificationPanel(post)){await refreshVerificationPanel(VERIFY_CHANNEL_ID,post);found++;}}
+          if(page.length<100)break;
+          const next=page.at(-1)?.id;if(!next||next===before)throw Error('Verification history pagination stalled');before=next;
+        }
+        if(!found)await refreshVerificationPanel(VERIFY_CHANNEL_ID,null);
+        console.log('[VERIFY] Verification panel updated.');
+      }).catch(error=>console.error('[VERIFY] Panel:',error));
     }
 
     // ============================================================
@@ -5412,7 +5389,10 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
         if(n.type===17) delete n.accent_color;
         if(n.type===10 && typeof n.content==='string') n.content=welcomeDisplay(n.content);
         if(n.type===2 && [1,2,3].includes(n.style))n.style=2;
-        if(n.label) n.label=brandDisplay(n.label);
+        if(n.label) n.label=cleanThemeText(n.label)||'Select';
+        if(n.type===2 && n.emoji && !n.label)n.label='Select';
+        delete n.emoji;
+        if(n.options)n.options=n.options.map(o=>{const x={...o};delete x.emoji;return x;});
 
         if(n.components) n.components=n.components.map(style);
         if(n.accessory) n.accessory=style(n.accessory);
@@ -5449,6 +5429,9 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
                 scanned++;
                 if(Date.now()-lastProgress>15000){lastProgress=Date.now();await client.rest.patch(Routes.channelMessage(message.channelId,report.id),{body:{content:`Refreshing: ${scanned} scanned, ${updated} updated, ${failed} errors. Current channel: ${ch.name}`,allowed_mentions:{parse:[]}}}).catch(()=>{});}
                 try {
+                if(ch.id===VERIFY_CHANNEL_ID && isVerificationPanel(post)){await refreshVerificationPanel(ch.id,post);updated++;continue;}
+                const giveawayControl=c=>String(c.custom_id||'').startsWith('chuppys_giveaway:') || (c.components||[]).some(giveawayControl);
+                if(typeof giveawayRuntime.refreshStyling==='function' && ((post.components||[]).some(giveawayControl) || /This giveaway has ended|This giveaway was cancelled/i.test(JSON.stringify(post.components||[])))){skipped++;continue;}
                 let removedHere=0;
                 const bannerName = u => {
                   let filename=String(u||'').split(/[?#]/)[0].split('/').pop();
@@ -5516,7 +5499,7 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
                   if (/^chuppy[’']s payments$/i.test(title||'') && c.components.some(x=>x.type===1)) {
                     for(const x of c.components) if(x.type===10) {const next=compactPaymentText(x.content);if(next!==x.content){x.content=next;body.components=components;}}
                   }
-                  const name=panelBannerKey(title); if(!name)continue;
+                  const name=panelBannerKey(title); if(!name||jay)continue;
                   const known = bannerName;
                   if(name==='tyboost') {
                     const url=attachBanner(name);if(!url)continue;
@@ -5540,7 +5523,7 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
                 }
 
                 // Only migrate recognized display panels; leave operational legacy records readable.
-                if(!(Number(post.flags||0)&nativeThemeFlag) && !jay && (post.embeds||[]).length===1 && (!(post.attachments||[]).length || panelBannerKey(post.embeds[0]?.title)==='tyboost') && !old.length) {
+                if(!(Number(post.flags||0)&nativeThemeFlag) && !jay && (post.embeds||[]).length===1 && (!(post.attachments||[]).length || panelBannerKey(post.embeds[0]?.title)==='tyboost') && old.every(r=>r.type===1)) {
                   const original=post.embeds[0];
                   if((panelBannerKey(original.title) || /^how to vouch$/i.test(original.title||'')) && !/CHUPPYS_|Private Ticket Storage|Question User ID:/i.test(original.footer?.text||'') && !original.url && (!original.image || (panelBannerKey(original.title)==='tyboost' && (isThemeBrandImage(original.image.url)||bannerName(original.image.url)))) && !original.author) {
                     const e={...(body.embeds||post.embeds)[0]};
@@ -5551,10 +5534,11 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
                     if(content)parts.push({type:10,content});
                     if(e.timestamp && Number.isFinite(Date.parse(e.timestamp)))parts.push({type:10,content:'<t:'+Math.floor(Date.parse(e.timestamp)/1000)+':f>'});
                     if(original.footer?.text && !/^(?:\.gg\/chuppys|chuppy[’']?s market)$/i.test(original.footer.text))parts.push({type:10,content:original.footer.text});
+                    parts.push(...components);
                     const container={type:17,components:parts};marketContainer(container);
-                    if(parts.filter(x=>x.type===10).reduce((n,x)=>n+x.content.length,0)+(post.content||'').length<=4000 && parts.length<38) {
+                    if(parts.filter(x=>x.type===10).reduce((n,x)=>n+x.content.length,0)+(post.content||'').length<=4000 && 1+parts.length+components.reduce((n,r)=>n+(r.components?.length||0),0)+(post.content?1:0)<=40) {
                       fs.mkdirSync(nativeThemeDir,{recursive:true});
-                      let id;for(;;){id=require('node:crypto').randomInt(100000000,2147483647);try{fs.writeFileSync(path.join(nativeThemeDir,id+'.json'),JSON.stringify({embeds:[original],content:post.content||'',rows:[]}),{flag:'wx',mode:0o600});break;}catch(e){if(e.code!=='EEXIST')throw e;}}
+                      let id;for(;;){id=require('node:crypto').randomInt(100000000,2147483647);try{fs.writeFileSync(path.join(nativeThemeDir,id+'.json'),JSON.stringify({embeds:[original],content:post.content||'',rows:old}),{flag:'wx',mode:0o600});break;}catch(e){if(e.code!=='EEXIST')throw e;}}
                       container.id=id;body.components=[...(post.content?[{type:10,content:post.content}]:[]),container];body.embeds=[];body.content=null;body.flags=Number(post.flags||0)|nativeThemeFlag;
                     }
                   }
