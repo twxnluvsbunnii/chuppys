@@ -894,7 +894,7 @@
 // Banner URLs: upload the supplied PNGs to a public HTTPS folder and set CHUPPYS_BANNER_BASE_URL.
 function chuppysBanner(name) {
   const base = String(process.env.CHUPPYS_BANNER_BASE_URL || '').trim().replace(/\/+$/, '');
-  return /^https:\/\//i.test(base) ? `${base}/${name}.png` : null;
+  return name && fs.existsSync(path.join(__dirname,'chuppys-banners',name+'.png')) ? `attachment://chuppys-banner-${name}.png` : /^https:\/\//i.test(base) && name ? `${base}/${name}.png` : null;
 }
 function bannerMedia(url) { return {type:12,items:[{media:{url}}]}; }
     function panelBannerKey(title) {
@@ -903,7 +903,8 @@ function bannerMedia(url) { return {type:12,items:[{media:{url}}]}; }
       if (['services','jays digital shop','market'].includes(t)) return 'services';
       if (['boost','boosts','booster perks'].includes(t) || t.startsWith('thank you for boosting')) return 'boosts';
       if (['nitro','decors'].includes(t)) return t;
-      if (t === 'verify to access .gg/chuppys' || t === "chuppy's payments") return 'roles';
+      if (t === 'select your roles' || t === 'welcome to chuppy\'s' || t === 'new loyal chuppy' || t === 'how to become a loyal chuppy') return 'roles';
+      if (t === 'verify to access .gg/chuppys' || t === "chuppy's payments" || t === 'welcome to .gg/chuppys') return 'roles';
       if (['market tickets','chuppy tickets','jays tickets','support tickets'].includes(t)) return 'tickets';
       return null;
     }
@@ -1015,6 +1016,21 @@ function bannerMedia(url) { return {type:12,items:[{media:{url}}]}; }
           }
           if (body.embeds?.length && !body.components?.some(c=>c.type===17)) {
             nativeThemeConvert(body, this);
+          }
+          const bannerNames = [...new Set([...JSON.stringify(body.components || []).matchAll(/attachment:\/\/chuppys-banner-([a-z]+)\.png/g)].map(m=>m[1]))];
+          if (bannerNames.length) {
+            const files = [...(this.options.files || [])];
+            const attachments = [...(body.attachments || [])];
+            const old = this.target?.attachments || this.target?.message?.attachments;
+            if (body.attachments == null && old) for (const a of old.values()) if (!a.name.startsWith('chuppys-banner-')) attachments.push({id:a.id});
+            for (const name of bannerNames) {
+              const filename = `chuppys-banner-${name}.png`;
+              const file = path.join(__dirname,'chuppys-banners',name+'.png');
+              if (!fs.existsSync(file)) continue;
+              attachments.push({id:files.length,filename});
+              files.push({attachment:file,name:filename});
+            }
+            this.options = {...this.options,files}; body.attachments=attachments;
           }
           // V2 edits must never carry legacy embeds, even if a caller supplies both.
           if ((Number(body.flags || 0) & nativeThemeFlag) && body.embeds?.length) {
@@ -5326,13 +5342,36 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
                 const old=post.components||[];const components=old.map(style);
                 if(JSON.stringify(old)!==JSON.stringify(components))body.components=components;
                 if(!(Number(post.flags||0)&32768) && (post.embeds||[]).some(e=>e.color!==undefined))body.embeds=post.embeds.map(e=>{const n={...e};delete n.color;return n;});
+                const bannerFiles=[];
+                const attachBanner=(name)=>{
+                  const url=chuppysBanner(name); if(!url)return null;
+                  if(url.startsWith('attachment://')) {
+                    const filename=`chuppys-banner-${name}.png`;
+                    const existing=(post.attachments||[]).find(a=>a.filename===filename);
+                    if(existing)return existing.url;
+                    if(!bannerFiles.some(f=>f.name===filename))bannerFiles.push({name:filename,data:fs.readFileSync(path.join(__dirname,'chuppys-banners',name+'.png'))});
+                  }
+                  return url;
+                };
+                for(const c of components) {
+                  if(c.type!==17 || !c.components)continue;
+                  const title=c.components.find(x=>x.type===10)?.content?.match(/^\*\*(.*?)\*\*$/)?.[1];
+                  const name=panelBannerKey(title); if(!name)continue;
+                  if(c.components.some(x=>x.type===12 && x.items?.some(i=>/chuppys-banner-|\/(rules|roles|tickets|boosts|services|nitro|decors)\.png(?:\?|$)/i.test(i.media?.url||''))))continue;
+                  const url=attachBanner(name);if(url){c.components.unshift(bannerMedia(url));body.components=components;}
+                }
+                if(!(Number(post.flags||0)&32768)) {
+                  const embeds=(body.embeds||post.embeds||[]).map(e=>({...e}));
+                  for(const e of embeds){const name=panelBannerKey(e.title);if(!name||e.image)continue;const url=attachBanner(name);if(url){e.image={url};body.embeds=embeds;}}
+                }
+                if(bannerFiles.length)body.attachments=[...(post.attachments||[]).map(a=>({id:a.id})),...bannerFiles.map((f,id)=>({id,filename:f.name}))];
                 if(!body.components&&!body.embeds){unchanged++;continue;}
                 // Keep original mention resolution for existing accounts, without replaying sends.
                 const ids=[...new Set((post.mentions||[]).map(u=>u.id).filter(Boolean))];
                 if(ids.length>100){skipped++;continue;}
                 if(ids.length)body.allowed_mentions.users=ids;
                 if((post.mention_roles||[]).length<=100)body.allowed_mentions.roles=post.mention_roles||[];
-                try{await client.rest.patch(Routes.channelMessage(ch.id,post.id),{body});updated++;}catch(e){fail(ch.name+'/'+post.id,e);}
+                try{await client.rest.patch(Routes.channelMessage(ch.id,post.id),{body,files:bannerFiles});updated++;}catch(e){fail(ch.name+'/'+post.id,e);}
               }
               const next=page.at(-1)?.id;if(!next||next===before)throw Error('History pagination stalled');before=next;if(page.length<100)break;
             }
