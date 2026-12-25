@@ -911,6 +911,21 @@ function bannerMedia(url) { return {type:12,items:[{media:{url}}]}; }
       if (['market tickets','chuppy tickets','jays tickets','support tickets'].includes(t)) return 'tickets';
       return null;
     }
+    function softbanDisplay(value) {
+      return typeof value === 'string' ? value.replace(/\bunblacklisted\b/gi, 'unsoftbanned').replace(/\bunblacklist\b/gi, 'unsoftban').replace(/\bblacklisted\b/gi, 'softbanned').replace(/\bblack[ -]?list(?:ing)?\b/gi, 'softban') : value;
+    }
+    const MARKET_FOOTER = "-# chuppy’s market";
+    function jayBrand(value) { return /\bjay(?:['’]?s)?[\s•_-]+(?:shop|digital|tickets|boosts|nitro|decors|services|payments)/i.test(String(value||'')); }
+    function marketContainer(c, jay=false) {
+      if(c.type!==17 || !Array.isArray(c.components))return c;
+      const parts=c.components;
+      if(jay || parts.some(x=>x.type===10 && jayBrand(x.content)))return c;
+      if(!parts.some(x=>x.type===10))return c;
+      if(parts.some(x=>x.type===10 && x.content===MARKET_FOOTER))return c;
+      if(parts.length>=38 || parts.filter(x=>x.type===10).reduce((n,x)=>n+String(x.content||"").length,0)+MARKET_FOOTER.length>4000)return c;
+      parts.push({type:10,content:MARKET_FOOTER});
+      return c;
+    }
     function nativeThemeConvert(body, payload) {
       const embeds = body.embeds;
       const mustUseV2 = !!(Number(body.flags || 0) & nativeThemeFlag) || !!payload.target?.flags?.has?.(nativeThemeFlag) || !!payload.target?.message?.flags?.has?.(nativeThemeFlag);
@@ -956,6 +971,7 @@ function bannerMedia(url) { return {type:12,items:[{media:{url}}]}; }
       while(parts.at(-1)?.type===14)parts.pop();
       if(!parts.length)add('Details');
       if(rows.length)parts.push(sep());
+      if(!parts.some(x=>x.type===10 && jayBrand(x.content))) parts.push(text(MARKET_FOOTER));
       const count = 1+parts.length+rows.reduce((n,r)=>n+1+(r.components?.length||0),0)+(body.content?1:0);
       if(count>40 || parts.filter(x=>x.type===10).reduce((n,x)=>n+x.content.length,0)+(body.content?.length||0)>4000) {if(mustUseV2)throw Error('Existing native message exceeds safe conversion limits');console.warn('[THEME] Oversized legacy payload retained');return;}
       fs.mkdirSync(nativeThemeDir,{recursive:true});
@@ -1020,6 +1036,10 @@ function bannerMedia(url) { return {type:12,items:[{media:{url}}]}; }
           }
           if (body.embeds?.length && !body.components?.some(c=>c.type===17)) {
             nativeThemeConvert(body, this);
+          }
+          if (!isArchivePayload(this.options) && Array.isArray(body.components)) {
+            const jay = jayBrand(this.target?.name || this.target?.channel?.name || this.target?.message?.channel?.name);
+            if (!jay) for (const c of body.components) marketContainer(c);
           }
           const bannerNames = [...new Set([...JSON.stringify(body.components || []).matchAll(/attachment:\/\/chuppys-banner-([a-z]+)\.png/g)].map(m=>m[1]))];
           if (bannerNames.length) {
@@ -5360,13 +5380,20 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
       const style = c => {
         const n={...c};
         if(n.type===17) delete n.accent_color;
-        if(n.type===2 && [1,2,3,4].includes(n.style)) n.style=2;
+
         if(n.components) n.components=n.components.map(style);
         if(n.accessory) n.accessory=style(n.accessory);
         return n;
       };
       try {
         report=await message.reply({content:'Refreshing existing messages in place. No messages or saved records will be deleted.',allowedMentions:NONE});
+        try {
+          const role=await message.guild.roles.fetch(BLACKLIST_ROLE_ID);
+          if(role && role.name !== BLACKLIST_ROLE_NAME) {
+            if(!role.editable) throw Error('Move bot role above the softban role and grant Manage Roles');
+            await role.setName(BLACKLIST_ROLE_NAME,'Rename existing moderation role; preserve permissions and members');
+          }
+        } catch(e){fail('softban role rename',e);}
         const channels=await message.guild.channels.fetch();
         const all=new Map([...channels].filter(([,c])=>c));
         try {const active=await message.guild.channels.fetchActiveThreads();for(const [id,c] of active.threads)all.set(id,c);}catch(e){fail('active threads',e);}
@@ -5380,7 +5407,7 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
             }catch(e){fail(ch.name+' '+type+' archives',e);}
           }
         }
-        for(const ch of all.values()) {
+        for(const ch of [...all.values()].sort((a,b)=>Number(VOUCH_SOURCE_CHANNEL_IDS.includes(b.id))-Number(VOUCH_SOURCE_CHANNEL_IDS.includes(a.id)))) {
           if(!ch.messages?.fetch)continue;
           if(!ch.permissionsFor(message.guild.members.me || await message.guild.members.fetchMe())?.has([PermissionFlagsBits.ViewChannel,PermissionFlagsBits.ReadMessageHistory])){skipped++;continue;}
           let before;
@@ -5399,14 +5426,35 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
                   try{filename=decodeURIComponent(filename);}catch{}
                   const direct=filename.match(/^chuppys-banner-(rules|roles|tickets|boosts|services|nitro|decors)\.png$/i);
                   if(direct)return direct[1].toLowerCase();
-                  if(/\/chuppys-banners\//i.test(String(u||'')))return filename.match(/^(rules|roles|tickets|boosts|services|nitro|decors)\.png$/i)?.[1]?.toLowerCase();
+                  if(/\/chuppys-banners\//i.test(String(u||'')) || (post.attachments||[]).some(a=>a.filename===filename && /^(?:roles|rules|tickets|boosts|services|nitro|decors)\.png$/i.test(filename)))return filename.match(/^(rules|roles|tickets|boosts|services|nitro|decors)\.png$/i)?.[1]?.toLowerCase();
                   return null;
                 };
                 const isRoleMedia = item => bannerName(item?.media?.url)==='roles' || bannerName(item?.media?.proxy_url)==='roles';
                 const body={allowed_mentions:{parse:[],replied_user:false}};
                 const old=post.components||[];const components=old.map(style);
+                const jay = jayBrand(ch.name) || old.some(c=>c.components?.some(x=>x.type===10 && jayBrand(x.content)));
+                for(const c of components) {
+                  if(c.type!==17)continue;
+                  const heading=c.components?.find(x=>x.type===10)?.content||'';
+                  if(/black[ -]?list|unblacklist|softban/i.test(heading)) {
+                    for(const x of c.components||[]) {
+                      if(x.type===10) x.content=softbanDisplay(x.content);
+                      if(x.type===1) for(const b of x.components||[]) if(b.label)b.label=softbanDisplay(b.label);
+                    }
+                  }
+                  if(!jay)marketContainer(c);
+                }
                 if(JSON.stringify(old)!==JSON.stringify(components))body.components=components;
-                if(!(Number(post.flags||0)&32768) && (post.embeds||[]).some(e=>e.color!==undefined))body.embeds=post.embeds.map(e=>{const n={...e};delete n.color;return n;});
+                if(!(Number(post.flags||0)&32768) && (post.embeds||[]).length) {
+                  const es=post.embeds.map(e=>{const n={...e};delete n.color;
+                    if(/black[ -]?list|unblacklist|softban/i.test(n.title||'')) {n.title=softbanDisplay(n.title);if(n.description)n.description=softbanDisplay(n.description);if(n.fields)n.fields=n.fields.map(f=>({...f,name:softbanDisplay(f.name)}));}
+                    return n;});
+                  if(JSON.stringify(es)!==JSON.stringify(post.embeds))body.embeds=es;
+                }
+                if(!(Number(post.flags||0)&32768) && !jay && (post.embeds||[]).length && !(post.embeds||[]).some(e=>jayBrand(e.title)||jayBrand(e.footer?.text)||/CHUPPYS_|Private Ticket Storage/i.test(e.footer?.text||''))) {
+                  const es=(body.embeds||post.embeds).map(e=>({...e}));
+                  const last=es.at(-1); if((!last.footer || /^(?:\.gg\/chuppys|chuppy[’']?s market)$/i.test(last.footer.text||'')) && (last.title||last.description||last.fields?.length)){last.footer={text:"chuppy’s market"};body.embeds=es;}
+                }
                 const bannerFiles=[];
                 const attachBanner=(name)=>{
                   const url=chuppysBanner(name); if(!url)return null;
@@ -5420,7 +5468,7 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
                 };
                 for(const c of components) {
                   if(c.type!==17 || !c.components)continue;
-                  const title=c.components.find(x=>x.type===10)?.content?.match(/^\*\*(.*?)\*\*$/)?.[1];
+                  const title=c.components.find(x=>x.type===10)?.content?.match(/^\s*\*\*([^\n]+?)\*\*/)?.[1];
                   if(isActualVouchTitle(title) || c.components.some(x=>x.type===10 && isActualVouchTitle(String(x.content||'').replace(/^\*\*|\*\*$/g,'')))) {
                     c.components=c.components.flatMap(x=>{
                       if(x.type!==12 || !Array.isArray(x.items))return [x];
@@ -5446,8 +5494,9 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
                   }
                   for(const e of [...embeds]){const name=panelBannerKey(e.title);if(!name)continue;const known=u=>String(u||'').match(/(?:chuppys-banner-|\/chuppys-banners\/)(rules|roles|tickets|boosts|services|nitro|decors)\.png(?:\?|$)/i)?.[1]; if(known(e.image?.url)===name)continue; const prior=embeds.find(x=>!x.title&&!x.description&&!x.fields?.length&&known(x.image?.url));if(prior&&known(prior.image.url)===name)continue;const url=attachBanner(name);if(!url)continue;if(!e.image||known(e.image.url))e.image={url};else if(prior)prior.image={url};else if(embeds.length<10)embeds.unshift({image:{url}});else continue;body.embeds=embeds;}
                 }
-                if(removedHere && !JSON.stringify(body.components||post.components||[]).includes('chuppys-banner-roles.png') && !JSON.stringify(body.embeds||post.embeds||[]).includes('chuppys-banner-roles.png'))body.attachments=(post.attachments||[]).filter(a=>a.filename!=='chuppys-banner-roles.png').map(a=>({id:a.id}));
-                if(bannerFiles.length)body.attachments=[...(post.attachments||[]).map(a=>({id:a.id})),...bannerFiles.map((f,id)=>({id,filename:f.name}))];
+
+                if(removedHere && (post.attachments||[]).some(a=>bannerName(a.url)==='roles')) body.attachments=(post.attachments||[]).filter(a=>bannerName(a.url)!=='roles').map(a=>({id:a.id}));
+                if(bannerFiles.length)body.attachments=[...(body.attachments || (post.attachments||[]).map(a=>({id:a.id}))),...bannerFiles.map((f,id)=>({id,filename:f.name}))];
                 if(!body.components&&!body.embeds){unchanged++;continue;}
                 // Keep original mention resolution for existing accounts, without replaying sends.
                 const ids=[...new Set((post.mentions||[]).map(u=>u.id).filter(Boolean))];
@@ -5462,7 +5511,7 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
           }catch(e){fail(ch.name,e);}
         }
       }catch(e){fail('refresh',e);}
-      finally{locks.role.delete(key);const content=`Refresh complete. Bot messages scanned: ${scanned}. Updated: ${updated}. Vouch banners removed: ${removedBanners}. Unchanged: ${unchanged}. Skipped: ${skipped}. Errors: ${failed}.\nExisting text, media, controls and saved state retained. Legacy embeds kept intact except color.\n${errors.join('\n')}`.slice(0,1900);if(report)await client.rest.patch(Routes.channelMessage(message.channelId,report.id),{body:{content,allowed_mentions:{parse:[]}}}).catch(console.error);else await message.reply({content,allowedMentions:NONE}).catch(console.error);}
+      finally{locks.role.delete(key);const content=`Refresh complete. Bot messages scanned: ${scanned}. Updated: ${updated}. Vouch banners removed: ${removedBanners}. Unchanged: ${unchanged}. Skipped: ${skipped}. Errors: ${failed}.\nExisting text, media, controls and saved state retained. Legacy embeds retain existing information and metadata footers.\n${errors.join('\n')}`.slice(0,1900);if(report)await client.rest.patch(Routes.channelMessage(message.channelId,report.id),{body:{content,allowed_mentions:{parse:[]}}}).catch(console.error);else await message.reply({content,allowedMentions:NONE}).catch(console.error);}
     }
 
     async function handleVouchTutorialCommand(message) {
