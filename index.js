@@ -306,7 +306,7 @@
     // BLACKLIST
     // ============================================================
 
-    const BLACKLIST_ROLE_NAME = "Blacklisted";
+    const BLACKLIST_ROLE_NAME = "Softbanned";
 
     const BLACKLIST_ROLE_ID = "1574205064841662594";
 
@@ -317,7 +317,7 @@
       "chuppys_unblacklist_request";
 
     const UNBLACKLIST_PANEL_TITLE =
-      "Request to Be Unblacklisted";
+      "Request to Be Unsoftbanned";
 
 
     // ============================================================
@@ -770,7 +770,7 @@
       role: new Set(),
       roleSelect: new Set(),
       payment: new Set(),
-      blacklist: new Set(),
+      softban: new Set(),
       appeal: new Set(),
       vouchRoute: new Set(),
       vouchTutorial: new Set(),
@@ -873,7 +873,7 @@
     }
     function cleanThemeComponents(rows) {
       return grayButtonComponents(rows).map(c => {
-        if (c.type === 17) delete c.accent_color;
+        if (c.type === 17) { delete c.accent_color; if(c.components?.some(x=>x.type===10 && /^(?:\*\*)?(?:chuppy[’']?s?\s+)?bids?[:\s*]/i.test(x.content||'')) && !c.components.some(x=>x.type===12)) {const url=chuppysBanner('roles');if(url)c.components.unshift(bannerMedia(url));} }
         if (c.components) c.components = cleanThemeComponents(c.components);
         if (c.accessory) c.accessory = cleanThemeComponents([c.accessory])[0];
         if (c.type === 2 && c.emoji && !c.label) c.label = 'Select';
@@ -899,6 +899,7 @@ function chuppysBanner(name) {
 function bannerMedia(url) { return {type:12,items:[{media:{url}}]}; }
     function panelBannerKey(title) {
       const t = String(title || '').toLowerCase().trim();
+      if (/\bbids?\b/.test(t) || t === 'client role') return 'roles';
       if (t === '.gg/chuppys rules' || t === 'seller rules') return 'rules';
       if (['services','jays digital shop','market'].includes(t)) return 'services';
       if (['boost','boosts','booster perks'].includes(t) || t.startsWith('thank you for boosting')) return 'roles';
@@ -928,8 +929,9 @@ function bannerMedia(url) { return {type:12,items:[{media:{url}}]}; }
       };
       for (const e of embeds) {
         if(parts.length)parts.push(sep());
-        const banner = chuppysBanner(panelBannerKey(e.title) || "");
-        if (panelBannerKey(e.title) && banner) parts.push(bannerMedia(banner));
+        const bannerKey = panelBannerKey(e.title) || (/Please click the button below for the client role/i.test(e.description || "") ? "roles" : null);
+        const banner = chuppysBanner(bannerKey || "");
+        if (bannerKey && banner) parts.push(bannerMedia(banner));
         if(e.author?.name)add(e.author.name);
         if(e.title){add('**'+e.title+'**');parts.push(sep());}
         const shopPanel = ['nitro','decors','boost','services'].includes(e.title) && e.footer?.text === 'CHUPPYS_SHOP_PANEL';
@@ -2095,7 +2097,7 @@ function bannerMedia(url) { return {type:12,items:[{media:{url}}]}; }
 
     // Use only the configured role for new blacklists; recognize legacy duplicates on members.
     function isBlacklistRole(role) {
-      return role.id === BLACKLIST_ROLE_ID || role.name.trim().toLowerCase() === BLACKLIST_ROLE_NAME.toLowerCase();
+      return role.id === BLACKLIST_ROLE_ID || [BLACKLIST_ROLE_NAME.toLowerCase(), "blacklisted", "softban"].includes(role.name.trim().toLowerCase());
     }
 
     async function findBlacklistRole(guild) {
@@ -2105,7 +2107,7 @@ function bannerMedia(url) { return {type:12,items:[{media:{url}}]}; }
     async function ensureBlacklistRole(guild) {
       const role = await findBlacklistRole(guild);
       if (!role || role.managed || role.id === guild.id) {
-        throw new Error("Configured Blacklisted role is missing or invalid. No role was created.");
+        throw new Error("Configured Softbanned role is missing or invalid. No role was created.");
       }
       return role;
     }
@@ -2151,17 +2153,17 @@ function bannerMedia(url) { return {type:12,items:[{media:{url}}]}; }
 
     function makeBlacklistEmbed(target, moderator, reason) {
       return whiteEmbed(
-        "Member Blacklisted",
+        "Member Softbanned",
 
         `**Member:** <@${target.id}>\n` +
         `**User ID:** \`${target.id}\`\n\n` +
 
-        "**Reason for Blacklist**\n" +
+        "**Reason for Softban**\n" +
         `${safeText(reason, 1000)}\n\n` +
 
-        `**Blacklisted By:** <@${moderator.id}>\n\n` +
+        `**Softbanned By:** <@${moderator.id}>\n\n` +
 
-        "The member has received the Blacklisted role."
+        "The member has received the Softbanned role."
       )
         .setThumbnail(
           target.user.displayAvatarURL()
@@ -2171,9 +2173,9 @@ function bannerMedia(url) { return {type:12,items:[{media:{url}}]}; }
 
     function makeBlacklistDMEmbed(guild, reason) {
       return whiteEmbed(
-        "You Have Been Blacklisted",
+        "You Have Been Softbanned",
 
-        `You have been blacklisted from **${safeText(guild.name)}**.\n\n` +
+        `You have been softbanned from **${safeText(guild.name)}**.\n\n` +
 
         "**Reason**\n" +
         `${safeText(reason, 1000)}\n\n` +
@@ -2181,7 +2183,7 @@ function bannerMedia(url) { return {type:12,items:[{media:{url}}]}; }
         "Your normal server access has been restricted.\n\n" +
 
         "**Want to Appeal?**\n" +
-        "Use the server's unblacklist appeal panel " +
+        "Use the server's unsoftban appeal panel " +
         "to request a review.\n\n" +
 
         "An appeal does not guarantee removal."
@@ -2193,16 +2195,16 @@ function bannerMedia(url) { return {type:12,items:[{media:{url}}]}; }
       return whiteEmbed(
         UNBLACKLIST_PANEL_TITLE,
 
-        "Have you been blacklisted from **.gg/chuppys**?\n\n" +
+        "Have you been softbanned from **.gg/chuppys**?\n\n" +
 
-        "If you believe your blacklist should be reconsidered, " +
+        "If you believe your softban should be reconsidered, " +
         "you can request an appeal.\n\n" +
 
         "**How to Appeal**\n\n" +
 
-        "1. Click **Request Unblacklist Ticket**.\n\n" +
-        "2. Explain why you were blacklisted.\n\n" +
-        "3. Explain why the blacklist should be removed.\n\n" +
+        "1. Click **Request Unsoftban Ticket**.\n\n" +
+        "2. Explain why you were softbanned.\n\n" +
+        "3. Explain why the softban should be removed.\n\n" +
         "4. Provide relevant screenshots or proof.\n\n" +
         "5. Wait for staff to review your appeal.\n\n" +
 
@@ -2217,7 +2219,7 @@ function bannerMedia(url) { return {type:12,items:[{media:{url}}]}; }
         new ActionRowBuilder().addComponents(
           new ButtonBuilder()
             .setCustomId(UNBLACKLIST_BUTTON_ID)
-            .setLabel("Request Unblacklist Ticket")
+            .setLabel("Request Unsoftban Ticket")
             .setStyle(ButtonStyle.Secondary)
         )
       ];
@@ -2289,7 +2291,7 @@ function bannerMedia(url) { return {type:12,items:[{media:{url}}]}; }
     ) {
       if (!canBlacklist(message.member)) {
         return message.reply(
-          "Only Owner, Admin and Mod can blacklist members."
+          "Only Owner, Admin and Mod can softban members."
         );
       }
 
@@ -2298,7 +2300,7 @@ function bannerMedia(url) { return {type:12,items:[{media:{url}}]}; }
 
       if (!clean) {
         return message.reply(
-          "A blacklist reason is required."
+          "A softban reason is required."
         );
       }
 
@@ -2311,9 +2313,9 @@ function bannerMedia(url) { return {type:12,items:[{media:{url}}]}; }
       const key =
         `${message.guild.id}:${targetId}`;
 
-      if (!lock(locks.blacklist, key)) {
+      if (!lock(locks.softban, key)) {
         return message.reply(
-          "A blacklist action is already processing."
+          "A softban action is already processing."
         );
       }
 
@@ -2338,13 +2340,13 @@ function bannerMedia(url) { return {type:12,items:[{media:{url}}]}; }
 
         if (target.user.bot) {
           return message.reply(
-            "You cannot blacklist bots."
+            "You cannot softban bots."
           );
         }
 
         if (!canModerateTarget(actor, target)) {
           return message.reply(
-            "You cannot blacklist yourself, the owner, " +
+            "You cannot softban yourself, the owner, " +
             "or someone with an equal or higher role."
           );
         }
@@ -2369,16 +2371,16 @@ function bannerMedia(url) { return {type:12,items:[{media:{url}}]}; }
           );
         }
 
-        const blacklisted = await ensureBlacklistRole(guild).catch(error => { console.error("[BLACKLIST ROLE]", error); return null; });
-        if (!blacklisted) return message.reply("Configured Blacklisted role 1574205064841662594 is unavailable. No role was created.");
+        const softbanned = await ensureBlacklistRole(guild).catch(error => { console.error("[BLACKLIST ROLE]", error); return null; });
+        if (!softbanned) return message.reply("Configured Softbanned role 1574205064841662594 is unavailable. No role was created.");
 
         if (
-          blacklisted.managed ||
-          blacklisted.position >=
+          softbanned.managed ||
+          softbanned.position >=
             bot.roles.highest.position
         ) {
           return message.reply(
-            "Move the Blacklisted role below the bot role."
+            "Move the Softbanned role below the bot role."
           );
         }
 
@@ -2386,7 +2388,7 @@ function bannerMedia(url) { return {type:12,items:[{media:{url}}]}; }
           target.roles.cache.some(isBlacklistRole)
         ) {
           return message.reply(
-            "That member is already blacklisted."
+            "That member is already softbanned."
           );
         }
 
@@ -2394,7 +2396,7 @@ function bannerMedia(url) { return {type:12,items:[{media:{url}}]}; }
           target.roles.cache.filter(
             role =>
               role.id !== guild.id &&
-              role.id !== blacklisted.id &&
+              role.id !== softbanned.id &&
               (
                 role.managed ||
                 role.position >=
@@ -2415,14 +2417,14 @@ function bannerMedia(url) { return {type:12,items:[{media:{url}}]}; }
         const temp = `${backup}.${process.pid}.tmp`;
         fs.writeFileSync(temp, JSON.stringify({
           guildId: guild.id, userId: target.id,
-          roles: target.roles.cache.filter(role => role.id !== guild.id && role.id !== blacklisted.id && !role.managed).map(role => role.id),
+          roles: target.roles.cache.filter(role => role.id !== guild.id && role.id !== softbanned.id && !role.managed).map(role => role.id),
           savedAt: new Date().toISOString(), moderatorId: actor.id
         }, null, 2), { mode: 0o600 });
         fs.renameSync(temp, backup);
 
         await target.roles.set(
-          [blacklisted.id],
-          `Blacklisted by ${actor.user.tag}: ${clean.slice(0, 400)}`
+          [softbanned.id],
+          `Softbanned by ${actor.user.tag}: ${clean.slice(0, 400)}`
         );
 
         let logged = false;
@@ -2474,11 +2476,11 @@ function bannerMedia(url) { return {type:12,items:[{media:{url}}]}; }
         await message.reply({
           embeds: [
             whiteEmbed(
-              "Blacklist Applied",
+              "Softban Applied",
 
               `**Member:** <@${target.id}>\n\n` +
               `**Reason:** ${safeText(clean, 1000)}\n\n` +
-              "**Roles:** Replaced with Blacklisted role.\n" +
+              "**Roles:** Replaced with Softbanned role.\n" +
               `**Log:** ${logged ? "Sent" : "Failed"}\n` +
               `**DM:** ${dmed ? "Sent" : "Failed"}`
             ).setTimestamp()
@@ -2488,11 +2490,11 @@ function bannerMedia(url) { return {type:12,items:[{media:{url}}]}; }
         });
 
       } finally {
-        locks.blacklist.delete(key);
+        locks.softban.delete(key);
       }
     }
 
-    // Persistent blacklist role backups. Set BLACKLIST_DATA_DIR to the mounted disk on Render.
+    // Persistent softban role backups. Set BLACKLIST_DATA_DIR to the mounted disk on Render.
     function blacklistBackupPath(guildId, userId) {
       return path.join(process.env.BLACKLIST_DATA_DIR || process.env.DATA_DIR || __dirname,
         "blacklist-role-backups", guildId, `${userId}.json`);
@@ -2502,21 +2504,21 @@ function bannerMedia(url) { return {type:12,items:[{media:{url}}]}; }
       const reply = content => message.reply({ content, allowedMentions: NONE });
       const guild = message.guild;
       const key = `${guild.id}:${targetId}`;
-      if (!canBlacklist(message.member)) return reply("Only Owner, Admin and Mod can unblacklist members.");
-      if (!lock(locks.blacklist, key)) return reply("A blacklist action is already processing.");
+      if (!canBlacklist(message.member)) return reply("Only Owner, Admin and Mod can unsoftban members.");
+      if (!lock(locks.softban, key)) return reply("A softban action is already processing.");
       try {
         const actor = await guild.members.fetch({ user: message.author.id, force: true });
         const target = await guild.members.fetch({ user: targetId, force: true }).catch(() => null);
         if (!target || target.user.bot || !canBlacklist(actor) || !canModerateTarget(actor, target)) {
-          return reply("Cannot unblacklist this member. Check staff permissions and role hierarchy.");
+          return reply("Cannot unsoftban this member. Check staff permissions and role hierarchy.");
         }
         const blacklistRoles = target.roles.cache.filter(isBlacklistRole);
-        if (!blacklistRoles.size) return reply("That member is not blacklisted.");
+        if (!blacklistRoles.size) return reply("That member is not softbanned.");
         const bot = await guild.members.fetchMe();
         const verified = await guild.roles.fetch(CHUPPYS_ROLE_ID).catch(() => null);
         if (!verified || verified.managed || !verified.editable) return reply("The verified Chuppy role is missing or above the bot role.");
         if (!bot.permissions.has(PermissionFlagsBits.ManageRoles) || !target.manageable || blacklistRoles.some(role => !role.editable)) {
-          return reply("The bot needs Manage Roles and must be above the member and all Blacklisted roles.");
+          return reply("The bot needs Manage Roles and must be above the member and all Softbanned roles.");
         }
         if (actor.id !== guild.ownerId && actor.roles.highest.comparePositionTo(verified) <= 0) return reply("Your role must be above the verified Chuppy role.");
         // Do not restore historical staff or other saved roles; grant verified Chuppy access only.
@@ -2525,17 +2527,17 @@ function bannerMedia(url) { return {type:12,items:[{media:{url}}]}; }
         const removed = new Set([...blacklistRoles.keys(), ...nonChuppyRoles.keys()]);
         const finalRoles = [...target.roles.cache.keys()].filter(id => id !== guild.id && !removed.has(id));
         if (!finalRoles.includes(verified.id)) finalRoles.push(verified.id);
-        await target.roles.set(finalRoles, `Unblacklisted by ${actor.user.tag}`);
+        await target.roles.set(finalRoles, `Unsoftbanned by ${actor.user.tag}`);
         const confirmed = await guild.members.fetch({ user: targetId, force: true });
         if (confirmed.roles.cache.some(isBlacklistRole) || !confirmed.roles.cache.has(verified.id) || [...nonChuppyRoles.keys()].some(id => confirmed.roles.cache.has(id))) return reply("Role change could not be confirmed. Check permissions or other moderation bots.");
-        const description = `**Member:** <@${target.id}>\n**User ID:** \`${target.id}\`\n\n**Unblacklisted By:** <@${actor.id}>\n\nThe member has had their Blacklisted role removed and their Verified Chuppy role restored.`;
-        const embed = whiteEmbed("Member Unblacklisted", description).setThumbnail(target.user.displayAvatarURL()).setTimestamp();
+        const description = `**Member:** <@${target.id}>\n**User ID:** \`${target.id}\`\n\n**Unsoftbanned By:** <@${actor.id}>\n\nThe member has had their Softbanned role removed and their Verified Chuppy role restored.`;
+        const embed = whiteEmbed("Member Unsoftbanned", description).setThumbnail(target.user.displayAvatarURL()).setTimestamp();
         let logged = true;
         try { const channel = await guild.channels.fetch(BLACKLIST_LOG_CHANNEL_ID); await channel.send({ embeds: [embed], allowedMentions: NONE }); }
         catch (error) { logged = false; console.error("[UNBLACKLIST LOG]", error); }
-        await privateNotice(target.user, `You have been unblacklisted from ${guild.name} and given the verified Chuppy role.`);
-        return message.reply({ embeds: [EmbedBuilder.from(embed).setTitle("Blacklist Removed").setDescription(description + `\n\n**Log:** ${logged ? "Sent" : "Failed"}`)], allowedMentions: NONE });
-      } finally { locks.blacklist.delete(key); }
+        await privateNotice(target.user, `You have been unsoftbanned from ${guild.name} and given the verified Chuppy role.`);
+        return message.reply({ embeds: [EmbedBuilder.from(embed).setTitle("Softban Removed").setDescription(description + `\n\n**Log:** ${logged ? "Sent" : "Failed"}`)], allowedMentions: NONE });
+      } finally { locks.softban.delete(key); }
     }
 
     // Refresh the existing main server rules without reposting or rewriting the rules.
@@ -2980,7 +2982,7 @@ function bannerMedia(url) { return {type:12,items:[{media:{url}}]}; }
 
         if (await isBlacklisted(member)) {
           return interaction.editReply(
-            "You are blacklisted and cannot claim self roles."
+            "You are softbanned and cannot claim self roles."
           );
         }
 
@@ -3519,7 +3521,7 @@ function bannerMedia(url) { return {type:12,items:[{media:{url}}]}; }
         if (await isBlacklisted(member)) {
           await privateNotice(
             message.author,
-            "This member is blacklisted and cannot be verified."
+            "This member is softbanned and cannot be verified."
           );
 
           return;
@@ -3638,6 +3640,54 @@ function bannerMedia(url) { return {type:12,items:[{media:{url}}]}; }
     // SLASH COMMAND REGISTRATION
     // ============================================================
 
+    // Persistent silent sticky messages, one per channel.
+    const stickyFile = path.join(process.env.DATA_DIR || process.env.BLACKLIST_DATA_DIR || __dirname, 'sticky-messages.json');
+    let stickyState = {};
+    try { stickyState = JSON.parse(fs.readFileSync(stickyFile, 'utf8')); } catch(e) { if(e.code !== 'ENOENT') throw e; }
+    const stickyCommands = ['sticky','edit','unsticky','stickylist'].map(name => {
+      const c = new SlashCommandBuilder().setName(name).setDescription(name === 'stickylist' ? 'List sticky messages' : name === 'unsticky' ? 'Remove a sticky message' : 'Set or edit a silent sticky message');
+      if (['sticky','edit'].includes(name)) c.addStringOption(o=>o.setName('message').setDescription('Message text; use \\n for line breaks').setRequired(true).setMaxLength(2000));
+      if(name !== 'stickylist') c.addChannelOption(o=>o.setName('channel').setDescription('Defaults to current channel').addChannelTypes(ChannelType.GuildText,ChannelType.GuildAnnouncement));
+      return c;
+    });
+    function saveSticky() { fs.mkdirSync(path.dirname(stickyFile),{recursive:true}); fs.writeFileSync(stickyFile+'.tmp',JSON.stringify(stickyState)); fs.renameSync(stickyFile+'.tmp',stickyFile); }
+    const stickyQueues = new Map(), stickyTimers = new Map(), stickyOwn = new Set();
+    function stickyQueue(id, fn) { const p=(stickyQueues.get(id)||Promise.resolve()).catch(()=>{}).then(fn); stickyQueues.set(id,p); p.finally(()=>{if(stickyQueues.get(id)===p)stickyQueues.delete(id);}).catch(()=>{}); return p; }
+    async function deleteStickyMessage(channel,id) { if(!id)return; const m=await channel.messages.fetch(id).catch(e=>{if(Number(e.code)===10008)return null;throw e;}); if(m?.author.id===client.user.id)await m.delete(); }
+    async function refreshSticky(channel) {
+      const state=stickyState[channel.id]; if(!state)return;
+      if(state.messageId)await deleteStickyMessage(channel,state.messageId);
+      // Ignore the gateway event for our own plain, silent sticky messages.
+      const m=await channel.send({content:state.content,flags:4096,allowedMentions:{parse:[],repliedUser:false}});
+      stickyOwn.add(m.id); if(stickyOwn.size>1000)stickyOwn.delete(stickyOwn.values().next().value);
+      state.messageId=m.id;saveSticky();
+    }
+    client.on(Events.MessageCreate,m=>{
+      if(m.guildId!==GUILD_ID || !stickyState[m.channelId] || stickyOwn.has(m.id))return;
+      if(m.author.id===client.user.id && m.flags?.has(4096) && !m.embeds.length && !m.components.length && m.content===cleanThemeText(stickyState[m.channelId].content))return;
+      clearTimeout(stickyTimers.get(m.channelId));
+      stickyTimers.set(m.channelId,setTimeout(()=>{stickyTimers.delete(m.channelId);stickyQueue(m.channelId,()=>refreshSticky(m.channel)).catch(e=>console.warn('[STICKY]',e.message));},1200));
+    });
+    client.on(Events.InteractionCreate,async i=>{
+      if(!i.isChatInputCommand() || i.guildId!==GUILD_ID || !stickyCommands.some(c=>c.name===i.commandName))return;
+      if(!isVerificationStaff(i.member) && !i.memberPermissions?.has(PermissionFlagsBits.ManageGuild))return i.reply({content:'Staff only.',flags:64});
+      await i.deferReply({flags:64});
+      try {
+        if(i.commandName==='stickylist')return i.editReply({content:Object.keys(stickyState).map(id=>`<#${id}>`).join('\n').slice(0,1900)||'No active sticky messages.',allowedMentions:NONE});
+        const c=i.options.getChannel('channel')||i.channel;
+        if(!c?.messages||!c.send||c.guildId!==GUILD_ID||!i.memberPermissions?.has(PermissionFlagsBits.ManageMessages) && !isVerificationStaff(i.member))throw Error('Choose a server text channel.');
+        await stickyQueue(c.id,async()=>{
+          if(i.commandName==='unsticky'){await deleteStickyMessage(c,stickyState[c.id]?.messageId);delete stickyState[c.id];saveSticky();return;}
+          if(i.commandName==='edit'&&!stickyState[c.id])throw Error('No sticky exists. Use /sticky first.');
+          const content=i.options.getString('message',true).replace(/\\n/g,'\n');
+          if(!cleanThemeText(content))throw Error('Message cannot be empty.');
+          stickyState[c.id]={content,messageId:stickyState[c.id]?.messageId||null};saveSticky();await refreshSticky(c);
+        });
+        await i.editReply({content:i.commandName==='unsticky'?'Sticky removed.':'Silent sticky saved.',allowedMentions:NONE});
+      }catch(e){await i.editReply({content:'Sticky error: '+String(e.message).slice(0,300),allowedMentions:NONE});}
+    });
+    client.once(Events.ClientReady,()=>{for(const id of Object.keys(stickyState))stickyQueue(id,async()=>{const c=await client.channels.fetch(id);if(c?.guildId===GUILD_ID&&c.send)await refreshSticky(c);}).catch(e=>console.warn('[STICKY RESTORE]',e.message));});
+
     async function registerQuestionCommand() {
       if (!TOKEN || !GUILD_ID || !client.user) {
         return;
@@ -3662,6 +3712,7 @@ function bannerMedia(url) { return {type:12,items:[{media:{url}}]}; }
           SELLER_COMMAND,
           REQUEST_COMMAND,
           HELP_COMMAND,
+          ...stickyCommands,
           CHUPPY_COMMAND,
           BILL_COMMAND,
           ...ticketModule.commands,
@@ -5023,7 +5074,7 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
     const REFRESH_ANNOUNCEMENT_CHANNELS = new Set([WELCOME_CHANNEL_ID, GOODBYE_CHANNEL_ID, BOOST_ANNOUNCEMENT_CHANNEL_ID]);
     const REFRESH_FIXED_CHANNELS = new Set([...REFRESH_ANNOUNCEMENT_CHANNELS, RULES_CHANNEL_ID, VERIFY_CHANNEL_ID, ROLES_CHANNEL_ID, RANKED_ROLES_CHANNEL_ID, BOOSTER_PERKS_CHANNEL_ID, NITRO_CHANNEL_ID, DECOR_CHANNEL_ID, BOOSTIES_CHANNEL_ID, SELLERS_CHANNEL_ID, STAFF_CHANNEL_ID, ROBUX_CASHOUT_CHANNEL_ID, REFRESH_TICKET_PANEL_ID, ...Object.values(VOUCH_TUTORIAL_CHANNELS)]);
     const REFRESH_SKIP_CHANNELS = new Set([LOYAL_TUTORIAL_CHANNEL_ID, BLACKLIST_LOG_CHANNEL_ID, QUESTION_CHANNEL_ID, REQUEST_CHANNEL_ID, "1570913954333728808", "1571112668037644388", ...VOUCH_SOURCE_CHANNEL_IDS]);
-    const REFRESH_TITLES = new Set(["seller rules", ".gg/chuppys ranked roles", ".gg/chuppys promoter information", ".gg/chuppys partnership", ".gg/chuppys moderator responsibilities", "cashing out robux", "robux cash out", "robux cashout", "request to be unblacklisted", "payment methods", "dman payment methods", "vynx payment methods"]);
+    const REFRESH_TITLES = new Set(["seller rules", ".gg/chuppys ranked roles", ".gg/chuppys promoter information", ".gg/chuppys partnership", ".gg/chuppys moderator responsibilities", "cashing out robux", "robux cash out", "robux cashout", "request to be unsoftbanned", "request to be unblacklisted", "payment methods", "dman payment methods", "vynx payment methods"]);
     function refreshComponentIds(message) {
       return (message.components || []).flatMap(row => (row.components || []).map(c => c.customId || c.custom_id));
     }
@@ -5408,7 +5459,7 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
       rall: "all"
     });
 
-    function makeVouchReminder(type) { return makeQuickVouchEmbed(); }
+    function makeVouchReminder(type) { return whiteEmbed("Reminder to vouch", `You have a 2-day grace period to vouch for all sellers you have purchased from. If you fail to submit your vouches within 48 hours, a softban will be applied. Please review <#${VOUCH_TUTORIAL_CHANNEL_ID}> and make sure you have the client role.`); }
 
     // Staff-triggered ticket reminder; explicit recipient avoids guessing ticket ownership.
     const ticketReminderCooldowns = new Map();
@@ -5474,7 +5525,7 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
     }
     function isPurchaseReminderChannel(channel) {
       return channel?.type === ChannelType.GuildText &&
-        /^(?:purchase|purchasing|cashout|cash-out|support|giveaway|partnership|verification|unblacklist)-\d+(?:-vouched)?$/i.test(channel.name || "") &&
+        /^(?:purchase|purchasing|cashout|cash-out|support|giveaway|partnership|verification|unblacklist|unsoftban)-\d+(?:-vouched)?$/i.test(channel.name || "") &&
         (!GUILD_ID || channel.guild?.id === GUILD_ID);
     }
     async function reminderTicketState(channel) {
@@ -5634,7 +5685,7 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
         ["Vouch Tutorial Commands", [",vouch", ...Object.keys(VOUCH_TUTORIAL_COMMANDS)]],
         ["Panel & Vouch Maintenance", [",refreshall", ",fixemojis", ",refreshquestions", ",refreshwelcome", "/refreshvouches", ",clearvouchhearts", ",loyaltut"]],
         ["Vouch Reminder Commands", [",r @user r", ",r @user rmarket", ",r @user rinv", ",r @user rgive", ",r @user rconv", ",r @user rmm", ",r @user rall"]],
-        ["Moderation & verification", [",r @user b reason", ",r @user ub", ",r @user c", ",appealpanel", ",unblacklistpanel", ",vclose", ",vcancel"]],
+        ["Moderation & verification", [",r @user softban reason", ",r @user unsoftban", ",r @user c", ",appealpanel", ",softbanpanel", ",vclose", ",vcancel"]],
         ["Self Role Commands", [...Object.keys(ROLE_COMMANDS), ",refreshroles", ",fixroles", "!ranked"]],
         ["Booster perks", [...BOOSTER_PERKS_COMMANDS, ",testboost"]],
         ["Ticket Reminders", [",ticketremind @user [message]", ",remind @user [message]"]],
@@ -5661,7 +5712,7 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
         ",fixemojis": "Same as refreshall", ",refreshwelcome": "Fix welcome layout, remove duplicate footers and refresh channel links", ",refreshquestions": "Restyle existing questions without changing reply or ticket buttons", ",loyaltut": "Post or refresh Loyal Chuppy server tag tutorial",
         ",rules": "Refresh the original server rules embed in place",
         "/seller": "Add a seller or update their limit on the seller list", ",r @user seller": "Assign seller role and announce; add test to preview",
-        ",sellerrules": "Post seller rules and strike policy", ",r @user ub": "Remove blacklist and grant verified Chuppy role",
+        ",sellerrules": "Post seller rules and strike policy", ",r @user unsoftban": "Remove softban and grant verified Chuppy role",
         "/giveaway start": "Start a giveaway", "/giveaway end": "End a giveaway early", "/giveaway reroll": "Replace one selected winner or reroll all", "/giveaway cancel": "Cancel a giveaway", "/giveaway list": "View active giveaways",
         "!ranked": "Post ranked roles", "!robuxcashout": "Post Robux cash-out information",
         "/help": "Command menu", "/question": "Ask a question", "/request": "Request stock",
@@ -5676,8 +5727,8 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
         "!vouchtut": "Update the combined tutorial", ",vouch": "Send quick vouch instructions",
         ",r @user r": "Market", ",r @user rmarket": "Market", ",r @user rinv": "Invite",
         ",r @user rgive": "Giveaway", ",r @user rconv": "Converter", ",r @user rmm": "Middleman", ",r @user rall": "All categories",
-        ",r @user b reason": "Blacklist member", ",r @user c": "Give Chuppy and remove Non Chuppy role",
-        ",appealpanel": "Appeal panel", ",unblacklistpanel": "Unblacklist request panel",
+        ",r @user softban reason": "Softban member", ",r @user c": "Give Chuppy and remove Non Chuppy role",
+        ",appealpanel": "Appeal panel", ",softbanpanel": "Unsoftban request panel",
         ",vclose": "Close verification ticket", ",vcancel": "Cancel verification ticket",
         ",refreshroles": "Refresh role panels", ",fixroles": "Repair role panels", "!ranked": "Ranked roles",
         ",winner @user": "Assign winner role",
@@ -6143,7 +6194,7 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
         const user = interaction.options.getUser("user", true);
         if (user.id === REMOVED_SELLER_ID) return interaction.editReply("This seller has been removed.");
         const target = await guild.members.fetch({user:user.id,force:true}).catch(() => null);
-        if (!target || user.bot || await isBlacklisted(target)) return interaction.editReply("Choose a current member who is not blacklisted or a bot.");
+        if (!target || user.bot || await isBlacklisted(target)) return interaction.editReply("Choose a current member who is not softbanned or a bot.");
         const limit = normalizeSellerLimit(interaction.options.getString("limit", true));
         const rows = loadSellerRows(guild.id);
         const existing = rows.find(row => row[0] === user.id);
@@ -6185,7 +6236,7 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
         if (!canManageSellers(actor)) return reply("You no longer have permission to manage sellers.");
         const target = await guild.members.fetch({user:targetId,force:true}).catch(() => null);
         if (!target || target.user.bot) return reply("Choose a current server member, not a bot.");
-        if (await isBlacklisted(target)) return reply("That member is blacklisted. Unblacklist them first.");
+        if (await isBlacklisted(target)) return reply("That member is softbanned. Unsoftban them first.");
         // Preview is safe for owners, admins, existing sellers and the caller.
         if (preview) return await message.channel.send(makeSellerWelcomePayload(target, true));
         const role = await guild.roles.fetch(SELLER_ROLE_ID).catch(() => null);
@@ -6193,7 +6244,7 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
         const alreadySeller = target.roles.cache.has(role.id);
         if (alreadySeller && !sellerAnnouncementPending.has(key)) return reply("That member already has the seller role. To test the welcome embed, use `,r @user seller test`.");
         const bot = await guild.members.fetchMe();
-        // Granting a role is not blacklist moderation. Check the role itself and
+        // Granting a role is not softban moderation. Check the role itself and
         // keep Discord's member hierarchy guard for real role changes only.
         if (!alreadySeller) {
           if (!bot.permissions.has(PermissionFlagsBits.ManageRoles)) return reply("I need the Manage Roles permission.");
@@ -6942,6 +6993,7 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
       Events.InteractionCreate,
 
       async interaction => {
+        if(interaction.isChatInputCommand() && stickyCommands.some(c=>c.name===interaction.commandName))return;
 
         // Jay's Digital Shop service-ticket button.
         if (interaction.isButton() && interaction.customId === "jays_digital_service_ticket") {
@@ -7213,7 +7265,7 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
 
               if (await isBlacklisted(member)) {
                 return interaction.editReply(
-                  "You cannot claim the client role while blacklisted."
+                  "You cannot claim the client role while softbanned."
                 );
               }
 
@@ -7865,7 +7917,7 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
           if (
             [
               ",appealpanel",
-              ",unblacklistpanel"
+              ",softbanpanel", ",unblacklistpanel"
             ].includes(cmd)
           ) {
             await handleUnblacklistPanelCommand(message);
@@ -8007,7 +8059,7 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
           if (/^,r(?:\s|$)/i.test(raw)) {
             const match =
               raw.match(
-                /^,r\s+<@!?(\d{17,20})>\s+(ub|b|r|rmarket|rinv|rgive|rconv|rmm|rall|seller)(?:\s+([\s\S]*))?$/i
+                /^,r\s+<@!?(\d{17,20})>\s+(unsoftban|softban|ub|b|r|rmarket|rinv|rgive|rconv|rmm|rall|seller)(?:\s+([\s\S]*))?$/i
               );
 
             if (!match) {
@@ -8015,8 +8067,8 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
                 "**Chuppys Staff Commands**\n\n" +
                 "`,r @user seller` — Assign seller role and announce\n" +
                 "`,r @user seller test` — Preview without role changes or pings\n" +
-                "`,r @user b reason` — Blacklist\n" +
-                "`,r @user ub` — Unblacklist and grant verified Chuppy role\n" +
+                "`,r @user softban reason` — Softban\n" +
+                "`,r @user unsoftban` — Unsoftban and grant verified Chuppy role\n" +
 
                 "`,r @user r` — Market\n" +
                 "`,r @user rmarket` — Market\n" +
@@ -8043,9 +8095,9 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
               if (mode && mode !== "test") return reply("Usage: `,r @user seller` or `,r @user seller test`");
               return await handleSellerRoleCommand(message, targetId, mode === "test");
             }
-            if (action === "ub") return await handleUnblacklistCommand(message, targetId);
+            if (["ub", "unsoftban"].includes(action)) return await handleUnblacklistCommand(message, targetId);
 
-            if (action === "b") {
+            if (["b", "softban"].includes(action)) {
               return await handleBlacklistCommand(
                 message,
                 targetId,
