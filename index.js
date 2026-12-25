@@ -905,7 +905,7 @@ function bannerMedia(url) { return {type:12,items:[{media:{url}}]}; }
       return typeof value === 'string' ? value.replace(/Please select a payment method below & show a screenshot after\.\s*(?:\*\*(?:cash app|paypal|venmo|chime|apple pay|zelle)\*\*\s*)*/gi, 'Please select a payment method below & show a screenshot after.') : value;
     }
     function panelBannerKey(title) {
-      const t = String(title || '').toLowerCase().trim().replace(/’/g, "'");
+      const t = cleanThemeText(String(title || '')).toLowerCase().trim().replace(/’/g, "'");
       if (t === "chuppy's payments") return 'roles';
       if (t === "welcome to chuppy's market") return 'roles';
       if (/\bbids?\b/.test(t) || t === 'client role') return 'roles';
@@ -1432,6 +1432,8 @@ function bannerMedia(url) { return {type:12,items:[{media:{url}}]}; }
               if (!Array.isArray(page)) throw Error('Invalid history response');
               if (!page.length) break;
               for (const post of page) {
+                const giveawayControls=c=>String(c.custom_id||'').startsWith('chuppys_giveaway:')||(c.components||[]).some(giveawayControls)||(c.accessory&&giveawayControls(c.accessory));
+                if((post.components||[]).some(giveawayControls)||JSON.stringify(post.components||[]).includes('This giveaway has ended')||JSON.stringify(post.components||[]).includes('This giveaway was cancelled')){skipped++;continue;}
                 scanned++;
                 if (post.author?.id!==client.user.id) continue;
                 const plainTitle=x=>cleanThemeText(String(x||'')).replace(/\*/g,'').trim();
@@ -5418,6 +5420,9 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
       };
       try {
         report=await message.reply({content:'Refreshing existing messages in place. No messages or saved records will be deleted.',allowedMentions:NONE});
+        if(typeof giveawayRuntime.refreshStyling==='function') {
+          try {const g=await giveawayRuntime.refreshStyling(message.guild.id);updated+=g.updated;skipped+=g.skipped;failed+=g.failed;}catch(e){fail('giveaway styling',e);}
+        }
         const channels=await message.guild.channels.fetch();
         const all=new Map([...channels].filter(([,c])=>c));
         try {const active=await message.guild.channels.fetchActiveThreads();for(const [id,c] of active.threads)all.set(id,c);}catch(e){fail('active threads',e);}
@@ -5513,6 +5518,13 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
                   }
                   const name=panelBannerKey(title); if(!name)continue;
                   const known = bannerName;
+                  if(name==='tyboost') {
+                    const url=attachBanner(name);if(!url)continue;
+                    const media=c.components.filter(x=>x.type===12).flatMap(x=>x.items||[]);
+                    if(media.filter(i=>known(i.media?.url)==='tyboost').length===1 && !media.some(i=>known(i.media?.url)!=='tyboost' && (known(i.media?.url)||isThemeBrandImage(i.media?.url))))continue;
+                    c.components=c.components.flatMap(x=>{if(x.type!==12)return [x];const items=(x.items||[]).filter(i=>!known(i.media?.url)&&!isThemeBrandImage(i.media?.url));return items.length?[{...x,items}]:[];});
+                    c.components.unshift(bannerMedia(url));body.components=components;continue;
+                  }
                   const existing = c.components.find(x=>x.type===12 && x.items?.length===1 && known(x.items[0].media?.url));
                   if(existing && known(existing.items[0].media.url)===name)continue;
                   const url=attachBanner(name);if(url){if(existing)c.components.splice(c.components.indexOf(existing),1);c.components.unshift(bannerMedia(url));body.components=components;}
@@ -5528,9 +5540,9 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
                 }
 
                 // Only migrate recognized display panels; leave operational legacy records readable.
-                if(!(Number(post.flags||0)&nativeThemeFlag) && !jay && (post.embeds||[]).length===1 && !(post.attachments||[]).length && !old.length) {
+                if(!(Number(post.flags||0)&nativeThemeFlag) && !jay && (post.embeds||[]).length===1 && (!(post.attachments||[]).length || panelBannerKey(post.embeds[0]?.title)==='tyboost') && !old.length) {
                   const original=post.embeds[0];
-                  if((panelBannerKey(original.title) || /^how to vouch$/i.test(original.title||'')) && !/CHUPPYS_|Private Ticket Storage|Question User ID:/i.test(original.footer?.text||'') && !original.url && !original.image && !original.author) {
+                  if((panelBannerKey(original.title) || /^how to vouch$/i.test(original.title||'')) && !/CHUPPYS_|Private Ticket Storage|Question User ID:/i.test(original.footer?.text||'') && !original.url && (!original.image || (panelBannerKey(original.title)==='tyboost' && (isThemeBrandImage(original.image.url)||bannerName(original.image.url)))) && !original.author) {
                     const e={...(body.embeds||post.embeds)[0]};
                     const name=panelBannerKey(e.title);const url=attachBanner(name);
                     const parts=[];if(url)parts.push(bannerMedia(url));
