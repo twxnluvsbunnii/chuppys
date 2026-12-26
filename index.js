@@ -7180,7 +7180,7 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
       Events.InteractionCreate,
 
       async interaction => {
-        if(interaction.isChatInputCommand() && stickyCommands.some(c=>c.name===interaction.commandName))return;
+        if(interaction.isChatInputCommand() && (stickyCommands.some(c=>c.name===interaction.commandName)||["vouch","refreshvouches"].includes(interaction.commandName)))return;
 
         // Jay's Digital Shop service-ticket button.
         if (interaction.isButton() && interaction.customId === "jays_digital_service_ticket") {
@@ -7914,6 +7914,19 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
               await message.channel.send(fs.existsSync(file)?{files:[{attachment:file,name:'dividerclear.png'}],allowedMentions:NONE}:{content:url,allowedMentions:NONE});
             }
             await deleteCommandMessage(message);return;
+          }
+          if (cmd === ",fixvouchdividers") {
+            if (!canBlacklist(message.member)) return;
+            let removed=0,failed=0;
+            for(const id of [PERSONAL_VOUCH_CHANNEL_ID,VOUCH_CHANNEL_ID]){
+              const ch=await client.channels.fetch(id);let before, newer=null;
+              while(true){const page=await ch.messages.fetch({limit:100,cache:false,...(before?{before}:{})});if(!page.size)break;
+                const ordered=[...page.values()].sort((a,b)=>b.id.length-a.id.length||b.id.localeCompare(a.id));
+                for(const m of ordered){const divider=m.author.id===client.user.id&&isVouchDivider(m);if(divider&&newer){try{await newer.delete();removed++;}catch(e){failed++;console.warn('[VOUCH DIVIDER CLEANUP]',e.message);}}newer=divider?m:null;}
+                before=ordered.at(-1).id;if(page.size<100)break;
+              }
+            }
+            return message.reply({content:`Duplicate divider cleanup: ${removed} removed, ${failed} failed. Vouches untouched.`,allowedMentions:NONE});
           }
           if (cmd === ",refreshbids") return await repairBidMentions(message);
           if ([",refreshall", ",refresheverything", ",fixall", ",fixemojis"].includes(cmd)) return await handleRefreshAll(message);
@@ -8717,14 +8730,18 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
     const vouchDividerPosted = new Set();
     const vouchDividerQueues = new Map();
     async function postSeparateVouchDivider(message) {
-      if (vouchDividerPosted.has(message.id)) return;
-      rememberEvent(vouchDividerPosted, message.id, 3600000);
+      if (!rememberEvent(vouchDividerPosted, message.id, 3600000)) return;
       const channel = message.channel;
       const previous = vouchDividerQueues.get(channel.id) || Promise.resolve();
       const task = previous.catch(()=>{}).then(async()=>{
+        const recent=await channel.messages.fetch({after:message.id,limit:100,cache:false});
+        const next=[...recent.values()].sort((a,b)=>a.id.length-b.id.length||a.id.localeCompare(b.id))[0];
+        if(next && next.author.id===client.user.id && isVouchDivider(next))return;
+        const live=await client.rest.get(Routes.channelMessage(channel.id,message.id));
+        if(!JSON.stringify(live.components||[]).includes('NEW VOUCH') && !looksLikeVouch(message))return;
         const url = chuppysBanner('dividerclear');
         if (!url) throw Error('Missing dividerclear.png');
-        await channel.send({flags:32768,components:[{type:17,components:[bannerMedia(url)]}],allowedMentions:NONE,nonce:message.id,enforceNonce:true});
+        await channel.send({flags:32768,components:[{type:17,components:[bannerMedia(url)]}],allowedMentions:NONE,nonce:"vd"+message.id,enforceNonce:true});
       });
       vouchDividerQueues.set(channel.id,task);
       try { await task; } catch(error) {vouchDividerPosted.delete(message.id);console.warn('[VOUCH DIVIDER]',message.id,error.message);}
@@ -8752,7 +8769,7 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
 
           const publicVouch = [PERSONAL_VOUCH_CHANNEL_ID,VOUCH_CHANNEL_ID].includes(message.channel.id);
           // Preserve forwarded vouches already in either public channel; never repost them.
-          const moved = AUTO_ROUTE_VOUCHES && !(publicVouch && isForward(message)) ? await routeVouch(message) : false;
+          const moved = AUTO_ROUTE_VOUCHES && !publicVouch ? await routeVouch(message) : false;
           if (!moved && publicVouch && looksLikeVouch(message)) await postSeparateVouchDivider(message);
 
         } catch (error) {
@@ -8774,6 +8791,7 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
       Events.MessageDelete,
 
       message => {
+        if(VOUCH_SOURCE_CHANNEL_IDS.includes(message.channelId)) console.warn("[VOUCH CHANNEL DELETE]",message.channelId,message.id);
         if (
           message.channel &&
           VOUCH_SOURCE_CHANNEL_IDS.includes(
