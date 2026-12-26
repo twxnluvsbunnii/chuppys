@@ -301,6 +301,45 @@ async function refreshGuildVouches(guild,chosenId,resume){
  }finally{refreshing=false;console.log("[VOUCH REFRESH] Finished",{updated,skipped,failed,review});}
 }
 
+
+const assistFs=require('node:fs'),assistPath=require('node:path');
+const assistDir=assistPath.join(process.env.SPENDING_DATA_DIR||process.env.DATA_DIR||__dirname,'assisted-vouches');
+const assistLocks=new Set();
+const assistFile=id=>assistPath.join(assistDir,id+'.json');
+function saveAssist(a){assistFs.mkdirSync(assistDir,{recursive:true});const f=assistFile(a.id);assistFs.writeFileSync(f+'.tmp',JSON.stringify(a),{mode:0o600});assistFs.renameSync(f+'.tmp',f);}
+const assistCommand=new SlashCommandBuilder().setName('assistvouch').setDescription('Prepare a vouch for a client')
+ .addUserOption(o=>o.setName('client').setDescription('Client who will submit the vouch').setRequired(true))
+ .addStringOption(o=>o.setName('seller').setDescription('Seller or host').setRequired(true).addChoices(...sellerChoices(SPECIAL_HOSTS)))
+ .addStringOption(o=>o.setName('type').setDescription('Vouch type').setRequired(true).addChoices(...[['Purchase','purchase'],['Cash Out','cashout'],['Giveaway','giveaway'],['Invite Challenge','invite'],['Converter','converter'],['Middleman','middleman']].map(([name,value])=>({name,value}))))
+ .addStringOption(o=>o.setName('details').setDescription('Items or transaction details').setRequired(true).setMinLength(1).setMaxLength(500))
+ .addStringOption(o=>o.setName('fee').setDescription('Converter fee, if applicable').setMaxLength(100));
+const completeCommand=new SlashCommandBuilder().setName('completevouch').setDescription('Complete a prepared vouch with your own rating and proof')
+ .addStringOption(o=>o.setName('request').setDescription('Request ID shown in your ticket').setRequired(true))
+ .addIntegerOption(o=>o.setName('rating').setDescription('Your own rating').setRequired(true).setMinValue(1).setMaxValue(5))
+ .addAttachmentOption(o=>o.setName('proof').setDescription('Your proof screenshot').setRequired(true));
+async function prepareAssist(i){
+ if(!i.inGuild()||!isSpecialHost(i.user.id))return replyPrivate(i,'Only minitwxn and twxn can prepare vouches.');
+ await i.deferReply({flags:EPHEMERAL});
+ try{const o=i.options,client=o.getUser('client',true),sellerId=o.getString('seller',true),type=o.getString('type',true),details=o.getString('details',true).trim();
+ if(client.bot||isSpecialHost(client.id)||!details||!isSpecialHost(sellerId))throw Error('Select a valid client and seller.');
+ if(Object.values(CHANNELS).includes(i.channelId))throw Error('Use this in the client ticket.');
+ const member=await i.guild.members.fetch(client.id);if(!i.channel.permissionsFor(member)?.has(PermissionsBitField.Flags.ViewChannel))throw Error('The client cannot view this channel.');
+ const data={sellerId,vouchType:['purchase','cashout'].includes(type)?'market':type};
+ if(data.vouchType==='market'){data.transaction=type;data.items=details;}else if(type==='converter'){data.conversion=details;data.fee=o.getString('fee')?.trim();if(!data.fee)throw Error('Converter fee is required.');}else if(type==='middleman')data.trade=details;else data.items=details;
+ getVouchChannelId(sellerId,data.vouchType);
+ const a={id:i.id,guildId:i.guildId,channelId:i.channelId,clientId:client.id,preparedBy:i.user.id,data,status:'pending',createdAt:Date.now()};saveAssist(a);
+ await i.channel.send({flags:32768,components:[{type:10,content:`<@${client.id}>`},{type:17,components:[{type:10,content:'**complete your vouch**'},{type:14,divider:true,spacing:1},{type:10,content:`**seller:** <@${sellerId}>\n**client:** <@${client.id}>\n**vouch type:** ${getVouchTypeName(data.vouchType,data.transaction)}\n**details:** ${safeText(details)}${data.fee?'\n**fee:** '+safeText(data.fee,100):''}\n\nPlease review these details. If correct, use /completevouch with your own rating and proof. If incorrect, ask staff to correct it.\n**Request ID:** \`${a.id}\``},{type:14,divider:true,spacing:1},{type:10,content:'-# chuppy’s market'}]}],allowedMentions:{parse:[],users:[client.id,sellerId]}});
+ return replyPrivate(i,'Prepared vouch sent. Only the selected client can complete it.');
+ }catch(e){return replyPrivate(i,safeText(e.message,500));}}
+async function completeAssist(i){
+ const id=i.options.getString('request',true).trim();if(!/^\d{17,20}$/.test(id)||!i.inGuild())return replyPrivate(i,'Invalid request ID.');
+ if(assistLocks.has(id))return replyPrivate(i,'This request is already processing.');assistLocks.add(id);
+ try{let a;try{a=JSON.parse(assistFs.readFileSync(assistFile(id),'utf8'));}catch{return replyPrivate(i,'Request not found.');}
+ if(a.clientId!==i.user.id||a.guildId!==i.guildId||a.channelId!==i.channelId)return replyPrivate(i,'Only the selected client can complete this request in their ticket.');
+ if(a.status!=='pending')return replyPrivate(i,'This request is already submitted or needs staff review. Do not retry.');
+ return await submitVouch(i,a);
+ }finally{assistLocks.delete(id);}}
+
 async function registerVouch(client){
  try{
   const guildId=process.env.DISCORD_GUILD_ID||process.env.GUILD_ID;
@@ -424,7 +463,7 @@ async function getDestinationChannel(interaction,sellerId,type){
  return channel;
 }
 
-async function submitVouch(interaction){
+async function submitVouch(interaction, assisted=null){
  try{
   if(!interaction.inGuild())return replyPrivate(interaction,"You can only submit vouches inside the server.");
   console.log("[VOUCH] Submission started",interaction.id,interaction.user.id);
@@ -432,20 +471,26 @@ async function submitVouch(interaction){
   const member=await interaction.guild.members.fetch({user:interaction.user.id,force:true});
   if(!member)throw new Error("I couldn't verify your server membership.");
   if(!member.roles.cache.has(CLIENT_ROLE_ID))return replyPrivate(interaction,{embeds:[makeClientRequiredEmbed()]});
+   let data;
+   if(assisted){data={...assisted.data,userId:interaction.user.id,buyerName:interaction.user.username,rating:interaction.options.getInteger("rating",true),proof:interaction.options.getAttachment("proof",true)};}else{
    const o=interaction.options, type=o.getString("type",true);
    const vouchType=["purchase","cashout"].includes(type)?"market":type;
    const sellerId=o.getString("seller",true);
-   const data={sellerId,userId:interaction.user.id,buyerName:interaction.user.username,vouchType,rating:o.getInteger("rating",true),proof:o.getAttachment("proof",true)};
+   data={sellerId,userId:interaction.user.id,buyerName:interaction.user.username,vouchType,rating:o.getInteger("rating",true),proof:o.getAttachment("proof",true)};
    const details=o.getString("details",true).trim();
     if(!details)throw new Error("Please enter your vouch details.");
    if(vouchType==="market"){data.transaction=type;data.items=details;}
     if(vouchType==="giveaway"||vouchType==="invite")data.items=details;
    if(vouchType==="converter"){data.conversion=details;data.fee=o.getString("fee")?.trim();}
    if(vouchType==="middleman"){data.trade=details;data.feedback=o.getString("feedback")?.trim()||null;}
+  }
+  const {sellerId,vouchType}=data;
   const seller=validateVouch(data),channel=await getDestinationChannel(interaction,sellerId,vouchType);
+  if(assisted){assisted.status="sending";saveAssist(assisted);}
 
   const e=makeVouchEmbed(data).toJSON();
-  const message=await channel.send({flags:32768,nonce:interaction.id,enforceNonce:true,components:[{type:10,content:`<@${sellerId}>`},{type:17,components:[{type:10,content:'**NEW VOUCH**'},{type:14,divider:true,spacing:1},{type:9,components:[{type:10,content:e.description}],accessory:{type:11,media:{url:'https://cdn.discordapp.com/emojis/1586180412114341918.png'}}},{type:12,items:[{media:{url:data.proof.url}}]},{type:10,content:`<t:${Math.floor(Date.now()/1000)}:F>`},{type:14,divider:true,spacing:1},{type:10,content:'-# chuppy’s market'}]}],allowedMentions:{parse:[],users:[sellerId,data.userId]}});
+  const message=await channel.send({flags:32768,nonce:assisted?.id||interaction.id,enforceNonce:true,components:[{type:10,content:`<@${sellerId}>`},{type:17,components:[{type:10,content:'**NEW VOUCH**'},{type:14,divider:true,spacing:1},{type:9,components:[{type:10,content:e.description}],accessory:{type:11,media:{url:'https://cdn.discordapp.com/emojis/1586180412114341918.png'}}},{type:12,items:[{media:{url:data.proof.url}}]},{type:10,content:`<t:${Math.floor(Date.now()/1000)}:F>`},{type:14,divider:true,spacing:1},{type:10,content:'-# chuppy’s market'}]}],allowedMentions:{parse:[],users:[sellerId,data.userId]}});
+  if(assisted){assisted.status="submitted";assisted.messageId=message.id;saveAssist(assisted);}
   // Confirm the actual persisted Discord message before reporting success.
   const route=`/channels/${channel.id}/messages/${message.id}`;
   const live=await interaction.client.rest.get(route);
@@ -481,7 +526,7 @@ function setupVouch(client){
  if(client.__chuppysVouchLoaded)return;
  client.__chuppysVouchLoaded=true;
  if(client.isReady())void registerVouch(client);else client.once(Events.ClientReady,()=>registerVouch(client));
- client.on(Events.InteractionCreate,async interaction=>{if(!interaction.isChatInputCommand())return; if(interaction.commandName==="refreshvouches")await refreshVouches(interaction); else if(interaction.commandName==="vouch")await submitVouch(interaction);});
+ client.on(Events.InteractionCreate,async interaction=>{if(!interaction.isChatInputCommand())return; if(interaction.commandName==="assistvouch")await prepareAssist(interaction);else if(interaction.commandName==="completevouch")await completeAssist(interaction);else if(interaction.commandName==="refreshvouches")await refreshVouches(interaction); else if(interaction.commandName==="vouch")await submitVouch(interaction);});
  console.log("[VOUCH] Chuppys Vouch System loaded. Market, Giveaway, Invite, Converter and Middleman enabled. Counters handled by index.js.");
 }
 
