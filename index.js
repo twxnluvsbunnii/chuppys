@@ -862,9 +862,26 @@
       const name = typeof file === 'string' ? file : file?.name || (typeof file?.attachment === 'string' ? file.attachment : '');
       return isChuppysFooterName(path.basename(name || '')) || isThemeBrandImage(file?.url);
     }
+    const CHUPPY_CAT_URL = 'https://cdn.discordapp.com/emojis/1586180412114341918.png';
+    const PAY_EMOJIS = Object.freeze({paypal:'1586179853143646360',cashapp:'1586179776123510825',chime:'1586179659522121859',zelle:'1586179727604056156',venmo:'1586179554026987640',applepay:'1586179921682636851'});
+    function applyPayEmoji(c) {
+      if(c.type!==2 || !/^chuppys_(?:privatepay|requestpay):/.test(c.custom_id||''))return;
+      const name=String(c.label||'').replace(/^Reveal\s+/i,'').toLowerCase().replace(/[^a-z]/g,'');
+      if(PAY_EMOJIS[name])c.emoji={id:PAY_EMOJIS[name],name};
+    }
+    function catThumbnail(c) {
+      if(c.type!==17 || !Array.isArray(c.components))return;
+      const parts=c.components;
+      if(parts.some(x=>x.type===9 && x.accessory?.type===11 && x.accessory.media?.url?.includes('/emojis/1586180412114341918.')))return;
+      const count=x=>1+(x.components||[]).reduce((n,y)=>n+count(y),0)+(x.accessory?count(x.accessory):0);
+      if(count(c)>36)return;
+      const i=parts.findIndex((x,j)=>j>parts.findIndex(y=>y.type===10) && x.type===10 && x.content!==MARKET_FOOTER);
+      if(i<0)return;
+      parts.splice(i,1,{type:9,components:[parts[i]],accessory:{type:11,media:{url:CHUPPY_CAT_URL}}});
+    }
     function cleanThemeEmbed(original) {
       const e = {...original};
-      delete e.color; delete e.thumbnail;
+      delete e.color; if(e.title||e.description||e.fields?.length||e.author||e.footer)e.thumbnail={url:CHUPPY_CAT_URL}; else delete e.thumbnail;
       // Internal routing and archive markers must remain readable by the bot.
       if (e.footer && !/CHUPPYS_|Question User ID:|VOUCH_ORIGIN|Private Ticket Storage/i.test(e.footer.text || '')) delete e.footer;
       if (e.author) { e.author = {...e.author}; delete e.author.icon_url; e.author.name = cleanThemeText(e.author.name) || 'Chuppys'; }
@@ -879,7 +896,7 @@
         if (c.components) c.components = cleanThemeComponents(c.components);
         if (c.accessory) c.accessory = cleanThemeComponents([c.accessory])[0];
         if (c.type === 2 && c.emoji && !c.label) c.label = 'Select';
-        delete c.emoji;
+        delete c.emoji; applyPayEmoji(c);
         if (c.type === 10 && typeof c.content === "string" && !c.content.startsWith("**BID: ")) c.content = (cleanThemeText(c.content) || "Details").replace(/^(\s*)- (?=18(?:\s|$))/gm, "$1\\- ");
         if (typeof c.label === 'string') c.label = cleanThemeText(c.label) || 'Select';
         if (typeof c.placeholder === 'string') c.placeholder = cleanThemeText(c.placeholder) || 'Select an option';
@@ -1064,7 +1081,7 @@ function bannerMedia(url) { return {type:12,items:[{media:{url}}]}; }
           }
           if (!isArchivePayload(this.options) && Array.isArray(body.components)) {
             const jay = jayBrand(this.target?.name || this.target?.channel?.name || this.target?.message?.channel?.name);
-            if (!jay) for (const c of body.components) marketContainer(c);
+            for (const c of body.components) { if (!jay) marketContainer(c); catThumbnail(c); }
           }
           const bannerNames = [...new Set([...JSON.stringify(body.components || []).matchAll(/attachment:\/\/chuppys-banner-([a-z]+)\.png/g)].map(m=>m[1]))];
           if (bannerNames.length) {
@@ -3243,7 +3260,7 @@ function bannerMedia(url) { return {type:12,items:[{media:{url}}]}; }
       }
       if(url) parts.push(bannerMedia(url));
       parts.push({type:10,content:'**'+embed.title+'**'},{type:14,divider:true,spacing:1},{type:10,content:cleanThemeText(embed.description)},makeVerificationButton().toJSON());
-      const container={type:17,components:parts};marketContainer(container);
+      const container={type:17,components:parts};marketContainer(container);catThumbnail(container);
       const body={flags:Number(post?.flags || 0)|nativeThemeFlag,components:[container],allowed_mentions:{parse:[]}};
       if(post){body.attachments=attachments;body.embeds=[];body.content=null;return client.rest.patch(Routes.channelMessage(channelId,post.id),{body,files});}
       if(files.length)body.attachments=attachments;
@@ -5391,7 +5408,7 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
         if(n.type===2 && [1,2,3].includes(n.style))n.style=2;
         if(n.label) n.label=cleanThemeText(n.label)||'Select';
         if(n.type===2 && n.emoji && !n.label)n.label='Select';
-        delete n.emoji;
+        delete n.emoji; applyPayEmoji(n);
         if(n.options)n.options=n.options.map(o=>{const x={...o};delete x.emoji;return x;});
 
         if(n.components) n.components=n.components.map(style);
@@ -5458,7 +5475,7 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
                 }
                 if(JSON.stringify(old)!==JSON.stringify(components))body.components=components;
                 if(!(Number(post.flags||0)&32768) && (post.embeds||[]).length) {
-                  const es=post.embeds.map(e=>{const n={...e};delete n.color;delete n.thumbnail;
+                  const es=post.embeds.map(e=>{const n={...e};delete n.color;n.thumbnail={url:CHUPPY_CAT_URL};
                     if(n.title)n.title=welcomeDisplay(n.title);
                     if(n.description)n.description=brandDisplay(n.description);
                     if(/^chuppy[’']s payments$/i.test(n.title||'') && old.some(r=>r.type===1))n.description=compactPaymentText(n.description);
@@ -5497,7 +5514,7 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
                     continue;
                   }
                   if (/^chuppy[’']s payments$/i.test(title||'') && c.components.some(x=>x.type===1)) {
-                    for(const x of c.components) if(x.type===10) {const next=compactPaymentText(x.content);if(next!==x.content){x.content=next;body.components=components;}}
+                    for(const x of c.components.flatMap(x=>x.type===9?x.components||[]:[x])) if(x.type===10) {const next=compactPaymentText(x.content);if(next!==x.content){x.content=next;body.components=components;}}
                   }
                   const name=panelBannerKey(title); if(!name||jay)continue;
                   const known = bannerName;
@@ -5543,6 +5560,10 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
                     }
                   }
                 }
+                const finalComponents=body.components||components;
+                const beforeCat=JSON.stringify(finalComponents);
+                for(const c of finalComponents)catThumbnail(c);
+                if(JSON.stringify(finalComponents)!==beforeCat)body.components=finalComponents;
                 // Retain all original attachments, including proof and historical artwork.
                 if(bannerFiles.length)body.attachments=[...(body.attachments || (post.attachments||[]).map(a=>({id:a.id}))),...bannerFiles.map((f,id)=>({id,filename:f.name}))];
                 if(!body.components&&!body.embeds){unchanged++;continue;}
