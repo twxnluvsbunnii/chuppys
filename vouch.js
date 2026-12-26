@@ -141,13 +141,79 @@ async function refreshVouchReaction(message){let removed=0;for(const r of messag
 function isVouchTitle(title){
  return /^(?:new vouch|(?:market|purchase|cash[ -]?out|giveaway|invite(?: challenge)?|converter|middle\s*man) vouch)$/i.test(String(title||'').replace(/<a?:[A-Za-z0-9_]+:\d+>/g,'').trim());
 }
+const recoveryRows = new Map(`1585301222473338973 1530733554869473320 1398772218359451668
+1585341174527295499 1494112860341670020 1398772218359451668
+1585410097142567126 1225580455600853136 1530733554869473320
+1585441767509987461 1168321343205421148 979242820093227089
+1585448760417329183 1532529127977123841 1490962480963260466
+1585470301947297813 1381473377696350238 1398772218359451668
+1585470425125884117 1381473377696350238 1398772218359451668
+1585534815455805491 1404297532087205932 1490962480963260466
+1585634743934779433 1460971360565330014 1490962480963260466
+1585660765044609206 727673410737668107 1398772218359451668
+1585669498495565865 894359435063996516 1457452077918847199
+1585677676667080705 1543727068339249212 1490962480963260466
+1585679891766976513 1513304122508578998 1490962480963260466
+1585733075822968923 1508619700156760265 780184708059234335
+1585767691459887376 593853174222422055 1490962480963260466
+1585770076597133456 1370818021484134400 1490962480963260466
+1585776922531602564 1528156802884305018 1490962480963260466
+1585779388195147849 1528156802884305018 1490962480963260466
+1585792400247488684 937027469528137768 1490962480963260466
+1585794105382805516 937027469528137768 1490962480963260466
+1585799963563135140 1551094275595313252 1490962480963260466
+1585825830624297021 1304898371764621372 1490962480963260466
+1585839091918831757 1347668359696744590 780184708059234335
+1585839785841528897 1575216326941606020 780184708059234335
+1585839907174228054 467877176545378304 979242820093227089
+1585858246449565797 1375538403864608828 1490962480963260466
+1585859092369637377 1065453091006189670 1530733554869473320
+1585904156286263317 842154018809708574 1473335012769267807
+1585904384456261668 842154018809708574 1473335012769267807
+1585913629369180235 1575216326941606020 780184708059234335
+1585916441255874755 1575216326941606020 780184708059234335
+1585919275472912485 1575216326941606020 780184708059234335
+1585930074564206624 754123906301952071 780184708059234335
+1586025950506913823 1559268968391246037 1490962480963260466
+1586077382056349818 1363314719452041398 1398772218359451668
+1586086703620165674 1254804005880594486 780184708059234335
+1586094485375553547 1018319891922681937 1490962480963260466
+1586128080823656590 1403573117498032220 1490962480963260466
+1586159334436638772 1312229433599459451 1530733554869473320
+1586171045663088693 1124114869382299768 1490962480963260466
+1586177479607980094 1575216326941606020 1490962480963260466
+1586183775187108021 1575216326941606020 1490962480963260466
+1586183950764740680 1075486452948934758 1530733554869473320
+1586185363674894398 503701656152834070 1457452077918847199
+1586188906213285899 1160173108561461288 1490962480963260466
+1586192084203737203 989306308979208212 1530733554869473320
+1586333197652721755 1429823655814238248 780184708059234335
+1586421666760888421 1003699224099168277 1530733554869473320
+1586421847132471458 1003699224099168277 1398772218359451668
+1586424693165002934 1003699224099168277 1530733554869473320`.split('\n').map(line=>{const [id,client,seller]=line.split(' ');return [id,{client,seller}];}));
+function recoverVouchText(text,record){
+ if(typeof text!=='string'||!record)return text;
+ return text.replace(/^(\s*(?:\*\*)?(seller|host|converter|middle\s*man|client|buyer|customer|vouched by|submitted by)(?:\*\*)?\s*:(?:\*\*)?\s*)(?:<@!?\d{17,20}>|@?unknown[- ]user)(?=\s*$)/gim,(_,prefix,label)=>prefix+'<@'+(/^(client|buyer|customer|vouched by|submitted by)$/i.test(label)?record.client:record.seller)+'>');
+}
+function recoverVouchComponents(parts,record){
+ for(const x of parts){if(x.type===10)x.content=recoverVouchText(x.content,record);if(x.components)recoverVouchComponents(x.components,record);}
+ if(record)for(const x of parts)if(x.type===10&&/^(?:<@!?\d{17,20}>|@?unknown[- ]user)$/i.test(x.content.trim()))x.content='<@'+record.seller+'>';
+}
+
 async function refreshOneVouch(message){
  if(message.author?.id!==message.client.user.id)return {changed:false,issues:[]};
  const raw=(message.nativeThemeRawComponents||message.components||[]).map(c=>c.toJSON?.()||c);
  const cat='https://cdn.discordapp.com/emojis/1586180412114341918.png';
  const divider=url=>/^(?:chuppys-banner-)?(?:dividerclear|dividerskinnyclear|dividerskinny|divider)\.png$/i.test(imageName(url));
  const footer='-# chuppy’s market';
- const noMentions={parse:[],replied_user:false};
+ // Restore mention resolution from the original raw text, even when Discord's mention cache is empty.
+ const record=recoveryRows.get(message.id);
+ if(record)recoverVouchComponents(raw,record);
+ const mentionSource=JSON.stringify([raw,message.content,message.embeds.map(e=>e.toJSON()),record?`<@${record.client}> <@${record.seller}>`:'']);
+ const users=[...new Set([...mentionSource.matchAll(/<@!?(\d{17,20})>/g)].map(m=>m[1]))];
+ const roles=[...new Set([...mentionSource.matchAll(/<@&(\d{17,20})>/g)].map(m=>m[1]))];
+ if(users.length>100||roles.length>100)return {changed:false,issues:['Mention limit exceeded; left intact']};
+ const noMentions={parse:[],users,roles,replied_user:false};
  const route=`/channels/${message.channelId}/messages/${message.id}`;
  if(message.flags?.has(32768)){
   const containers=raw.filter(c=>c.type===17 && (c.components||[]).some(x=>x.type===10 && isVouchTitle(String(x.content||'').replace(/^[*#\s]+|[*\s]+$/g,''))));
@@ -165,7 +231,7 @@ async function refreshOneVouch(message){
    if(i>=0)parts.splice(i,1,{type:9,components:[parts[i]],accessory:{type:11,media:{url:cat}}});
   }
   if(parts.at(-1)?.type===10&&parts.at(-1).content===footer&&parts.at(-2)?.type!==14)parts.splice(parts.length-1,0,{type:14,divider:true,spacing:1});
-  if(JSON.stringify(raw)===before)return {changed:false,issues:[]};
+  if(JSON.stringify(raw)===before&&!users.length&&!roles.length)return {changed:false,issues:[]};
   await message.client.rest.patch(route,{body:{components:raw,allowed_mentions:noMentions}});
   return {changed:true,issues:[]};
  }
@@ -175,9 +241,10 @@ async function refreshOneVouch(message){
  const before=JSON.stringify(embeds);
  const e=embeds[message.embeds.indexOf(original)];
  delete e.color;e.thumbnail={url:cat};
+ if(record){e.description=recoverVouchText(e.description,record);for(const f of e.fields||[]){const label=f.name.replace(/\*/g,'').replace(/:$/,'').trim();if(/^(seller|host|converter|middle\s*man|client|buyer|customer|vouched by|submitted by)$/i.test(label)&&/^(?:<@!?\d{17,20}>|@?unknown[- ]user)$/i.test(f.value.trim()))f.value='<@'+(/^(client|buyer|customer|vouched by|submitted by)$/i.test(label)?record.client:record.seller)+'>';}}
  const filtered=embeds.filter(x=>x===e||x.title||x.description||x.fields?.length||!divider(x.image?.url));
- if(JSON.stringify(filtered)===before)return {changed:false,issues:[]};
- await message.client.rest.patch(route,{body:{embeds:filtered,allowed_mentions:noMentions}});
+ if(JSON.stringify(filtered)===before&&!users.length&&!roles.length)return {changed:false,issues:[]};
+ await message.client.rest.patch(route,{body:{embeds:filtered,...(record&&/^(?:<@!?\d{17,20}>|@?unknown[- ]user)$/i.test((message.content||'').trim())?{content:`<@${record.seller}>`}:{}),allowed_mentions:noMentions}});
  return {changed:true,issues:[]};
 }
 async function refreshVouches(i){
