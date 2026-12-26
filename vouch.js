@@ -83,7 +83,7 @@ const vouchCommand=new SlashCommandBuilder().setName("vouch").setDescription("Su
 
 // Staff-only migration. Edits existing bot posts instead of reposting them.
 const refreshCommand=new SlashCommandBuilder().setName('refreshvouches')
- .setDescription('Refresh vouch colors, seller mentions, remove old emojis and banners')
+ .setDescription('Refresh vouch appearance only in both vouch channels')
  .setDefaultMemberPermissions(PermissionsBitField.Flags.ManageGuild)
  .addChannelOption(o=>o.setName('channel').setDescription('Optional: refresh just one vouch channel'))
  .addStringOption(o=>o.setName('before').setDescription('Optional: resume before a message ID (requires channel)'));
@@ -141,67 +141,44 @@ async function refreshVouchReaction(message){let removed=0;for(const r of messag
 function isVouchTitle(title){
  return /^(?:new vouch|(?:market|purchase|cash[ -]?out|giveaway|invite(?: challenge)?|converter|middle\s*man) vouch)$/i.test(String(title||'').replace(/<a?:[A-Za-z0-9_]+:\d+>/g,'').trim());
 }
-async function refreshOneVouch(message,footerPath){
+async function refreshOneVouch(message){
  if(message.author?.id!==message.client.user.id)return {changed:false,issues:[]};
+ const raw=(message.nativeThemeRawComponents||message.components||[]).map(c=>c.toJSON?.()||c);
+ const cat='https://cdn.discordapp.com/emojis/1586180412114341918.png';
+ const divider=url=>/^(?:chuppys-banner-)?(?:dividerclear|dividerskinnyclear|dividerskinny|divider)\.png$/i.test(imageName(url));
+ const footer='-# chuppy’s market';
+ const noMentions={parse:[],replied_user:false};
+ const route=`/channels/${message.channelId}/messages/${message.id}`;
+ if(message.flags?.has(32768)){
+  const containers=raw.filter(c=>c.type===17 && (c.components||[]).some(x=>x.type===10 && isVouchTitle(String(x.content||'').replace(/^[*#\s]+|[*\s]+$/g,''))));
+  if(containers.length!==1)return {changed:false,issues:[]};
+  const before=JSON.stringify(raw), c=containers[0];
+  delete c.accent_color;
+  c.components=c.components.flatMap(x=>{
+   if(x.type!==12)return [x];
+   const items=(x.items||[]).filter(i=>!divider(i.media?.url));
+   return items.length?[{...x,items}]:[];
+  });
+  const parts=c.components;
+  if(!parts.some(x=>x.type===9&&x.accessory?.type===11)){
+   const i=parts.findIndex((x,j)=>j>0&&x.type===10&&/\*\*(?:seller|host|converter|middleman|client):/i.test(x.content||''));
+   if(i>=0)parts.splice(i,1,{type:9,components:[parts[i]],accessory:{type:11,media:{url:cat}}});
+  }
+  if(parts.at(-1)?.type===10&&parts.at(-1).content===footer&&parts.at(-2)?.type!==14)parts.splice(parts.length-1,0,{type:14,divider:true,spacing:1});
+  if(JSON.stringify(raw)===before)return {changed:false,issues:[]};
+  await message.client.rest.patch(route,{body:{components:raw,allowed_mentions:noMentions}});
+  return {changed:true,issues:[]};
+ }
  const original=message.embeds.find(e=>isVouchTitle(e.title));
  if(!original)return {changed:false,issues:[]};
- const issues=[];
- const sellerId=findVouchRecipient(original);
- const mention=sellerId?`<@${sellerId}>`:null;
- const content=message.content||'';
- // Preserve existing text. Never replace an ambiguous or conflicting mention.
- let newContent=cleanVouchEmojiText(content);
- if(!mention)issues.push('Seller could not be identified safely');
- else if(!new RegExp(`<@!?${sellerId}>`).test(content)){
-  if(/<@!?\d{17,20}>/.test(content))issues.push('Existing mention conflicts with labelled seller; left unchanged');
-  else if((mention+(newContent?'\n'+newContent:'')).length<=2000)newContent=mention+(newContent?'\n'+newContent:'');
-  else issues.push('Message text too long to add mention');
- }
- const name=imageName(original.image?.url);
- const keep=[...message.attachments.values()];
- const combined=keep.find(a=>a.name==='vouch-branded.webp'&&name===a.name);
- const oldDivider=message.embeds.filter(e=>e!==original&&!e.title&&!e.description&&!e.fields?.length&&legacyFooterNames.has(imageName(e.image?.url)));
- const remove=new Set(),files=[];
- let replaceImage=null;
- if(combined||name==='vouch-branded.webp'){
-  // Keep original proof bytes; do not crop during a theme refresh.
-  issues.push('Combined legacy proof retained to avoid losing evidence');
- }else if(legacyFooterNames.has(name)){
-  const candidates=keep.filter(a=>!legacyFooterNames.has(a.name)&&(/^image\//i.test(a.contentType||'')||/\.(png|jpe?g|gif|webp)$/i.test(a.name||'')));
-  if(candidates.length===1)replaceImage='attachment://'+candidates[0].name;
-  else issues.push('Footer image retained: original proof could not be identified');
- }
- const remaining=message.embeds.filter(e=>!oldDivider.includes(e));
- // Only discard known branding files if no remaining embed still needs them.
- for(const a of keep){
-  if(!legacyFooterNames.has(a.name))continue;
-  const inUse=remaining.some(e=>[e===original&&replaceImage?replaceImage:e.image?.url,e.thumbnail?.url,e.footer?.iconURL,e.author?.iconURL].some(url=>imageName(url)===a.name));
-  if(!inUse)remove.add(a.id);
- }
- let changed=!message.flags?.has(32768)||newContent!==content||oldDivider.length>0||remove.size>0||!!replaceImage||original.color!=null||!!original.thumbnail;
- const embeds=remaining.map(e=>{
-  const json=e.toJSON();
-  if(e===original){
-   delete json.color;
-    delete json.thumbnail;
-    for(const part of [json.author,json.footer])if(part?.icon_url&&/\/emojis\//i.test(part.icon_url)){delete part.icon_url;changed=true;}
-    for(const key of ["title","description"]){const cleaned=cleanVouchEmojiText(json[key])?.replace(/^(\s*(?:\*\*)?)(?:buyer|customer|vouched by|submitted by)(?=(?:\*\*)?\s*:)/gim,"$1client");if(cleaned!==json[key]){json[key]=cleaned;changed=true;}}
-    for(const f of json.fields||[])for(const key of ["name","value"]){const cleaned=cleanVouchEmojiText(f[key])?.replace(/^(?:buyer|customer|vouched by|submitted by)(\s*:?)$/i,"client$1");if(cleaned!==f[key]){f[key]=cleaned;changed=true;}}
-   if(replaceImage)json.image={url:replaceImage};
-   // Remove the plain brand footer, but keep routing/deduplication markers.
-   if(json.footer&&String(json.footer.text||'').trim()===BRAND){delete json.footer;changed=true;}
-  }
-  return new EmbedBuilder(json);
- });
- if(changed){
-  const payload={embeds,allowedMentions:{parse:[],repliedUser:false}};
-  payload.content=newContent;
-  if(remove.size||files.length){payload.attachments=keep.filter(a=>!remove.has(a.id)).map(a=>({id:a.id}));payload.files=files;}
-  await message.edit(payload);
- }
- let reaction={added:0,removed:0};
- try{reaction=await refreshVouchReaction(message);}catch(e){issues.push('Bunny reaction: '+e.message);}
- return {changed,issues,...reaction};
+ const embeds=message.embeds.map(e=>e.toJSON());
+ const before=JSON.stringify(embeds);
+ const e=embeds[message.embeds.indexOf(original)];
+ delete e.color;e.thumbnail={url:cat};
+ const filtered=embeds.filter(x=>x===e||x.title||x.description||x.fields?.length||!divider(x.image?.url));
+ if(JSON.stringify(filtered)===before)return {changed:false,issues:[]};
+ await message.client.rest.patch(route,{body:{embeds:filtered,allowed_mentions:noMentions}});
+ return {changed:true,issues:[]};
 }
 async function refreshVouches(i){
  if(!i.inGuild()||!i.memberPermissions?.has(PermissionsBitField.Flags.ManageGuild))return replyPrivate(i,'Only staff with Manage Server can refresh vouches.');
@@ -220,7 +197,7 @@ async function refreshGuildVouches(guild,chosenId,resume){
  refreshing=true;
  let updated=0,skipped=0,failed=0,review=0,added=0,removed=0;const errors=[];
  const deadline=Date.now()+9*60*1000;
- const result=(extra='')=>({updated,failed,text:`Vouches: ${updated} updated, ${skipped} unchanged, ${review} need review, ${failed} failed. Old bot reactions removed: ${removed}.${extra}${errors.length?'\n'+errors.join('\n'):''}`});
+ const result=(extra='')=>({updated,failed,text:`Vouches: ${updated} updated, ${skipped} unchanged, ${review} need review, ${failed} failed.${extra}${errors.length?'\n'+errors.join('\n'):''}`});
  try{
   for(const id of chosenId?[chosenId]:[...new Set(Object.values(CHANNELS))]){
    let before=resume||undefined;
