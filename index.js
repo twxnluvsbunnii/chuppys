@@ -5717,17 +5717,8 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
         }
         if (!boundary || !anchor || Date.now()-anchor.createdTimestamp < buyerReminderWait || Date.now()-anchor.createdTimestamp > reminderRecoveryWindow) return;
         const link=`https://discord.com/channels/${channel.guild.id}/${channel.id}`;
-        let ids=[];
-        if (side==='client') ids=[buyer.id];
-        else {
-          const assigned = ticket.claimedBy ? [ticket.claimedBy] : ticket.panel==='duo' ? PERSONAL_SELLER_IDS : ticket.sellerId ? [ticket.sellerId] : [];
-          for (const id of assigned) {const member=await channel.guild.members.fetch(id).catch(()=>null);if(reminderStaff(member,ticket,channel))ids.push(id);}
-          if (!ids.length) {
-            const members=await channel.guild.members.fetch();
-            ids=[...members.values()].filter(m=>reminderStaff(m,ticket,channel)).map(m=>m.id).slice(0,30);
-          }
-        }
-        if (!ids.length) return;
+        const ids = side === 'client' ? [buyer.id] : [];
+        const roleIds = side === 'staff' ? ['1569700739289186396', '1550322075208646766'] : [];
         // Recheck after member lookups to avoid sending against a new response or closed ticket.
         const current=await ticketModule.getVouchTicket(channel);
         if (!current || current.status!=='open' || current.deleted || current.claimedBy!==ticket.claimedBy || current.sellerId!==ticket.sellerId) return;
@@ -5736,7 +5727,7 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
         const title=side==='client'?'Ticket Reminder':'Staff Response Reminder';
         const note=side==='client'?'Please respond to your open ticket when you have a chance so our staff can assist you.':'A client has been waiting for a response for at least 30 minutes. Please assist them when available.';
         const embed=whiteEmbed(title,`${note}\n\n[Return to your ticket](${link})`).setTimestamp();
-        await channel.send({content:ids.map(id=>`<@${id}>`).join(' '),embeds:[embed],allowedMentions:{parse:[],users:ids}});
+        await channel.send({content:side==='staff'?roleIds.map(id=>`<@&${id}>`).join(' '):ids.map(id=>`<@${id}>`).join(' '),embeds:[embed],allowedMentions:{parse:[],users:ids,roles:roleIds}});
         if(side==='client') await buyer.send({embeds:[embed],allowedMentions:NONE}).catch(e=>console.warn('[AUTO TICKET REMINDER] DM failed:',e.code||e.message));
       } catch(e) { console.warn('[AUTO TICKET REMINDER]',channel.id,e.message); }
       finally { reminderBusy.delete(channel.id); }
