@@ -977,8 +977,11 @@ function bannerMedia(url) { return {type:12,items:[{media:{url}}]}; }
       const copy = parts.flatMap(x=>x.type===10?[x.content]:x.type===9?(x.components||[]).filter(y=>y.type===10).map(y=>y.content):[]).filter(t=>t && t!==MARKET_FOOTER);
       const heading = String(copy[0]||'').replace(/^[*#\s]+|[*\s]+$/g,'');
       const isVouch = /\bvouch(?:es)?\b/i.test(heading) && !/tutorial|how to|reminder|instructions/i.test(heading);
-      // Vouches receive a separate divider on creation; retain existing historical artwork.
-      if(isVouch)return;
+      if(isVouch){
+        const art=/(?:^|[/:])(?:chuppys-banner-)?(?:divider|dividerskinny|dividerclear|dividerskinnyclear)\.png(?:[?#]|$)/i;
+        for(let i=parts.length-1;i>=0;i--){const x=parts[i];if(x.type!==12)continue;const items=(x.items||[]).filter(y=>!art.test(y.media?.url||''));if(!items.length)parts.splice(i,1);else x.items=items;}
+        return;
+      }
       const compact = !isVouch && (/^2\. Check your profile$/i.test(heading.split("\n")[0]) || /^(?:up for grabs|staff response reminder|ticket reminder|verification ticket|.*confirmation|.*confirmed|.*completed|.*reminder|.*claimed|.*closed|.*reopened)$/i.test(heading) || (!panelBannerKey(heading) && copy.join(' ').length<=350 && !parts.some(x=>x.type===1 && (x.components||[]).some(y=>y.type===3))));
       if(compact){
         const art=/(?:^|[/:])(?:chuppys-banner-)?(?:divider|dividerskinny|dividerclear|dividerskinnyclear)\.png(?:[?#]|$)/i;
@@ -3948,9 +3951,13 @@ function bannerMedia(url) { return {type:12,items:[{media:{url}}]}; }
     function getEmbeds(message) {
       const data = getVouchData(message);
 
-      return [
-        ...(data.embeds || [])
-      ];
+      const embeds = [...(data.embeds || [])];
+      if(embeds.length) return embeds;
+      const texts=[];
+      function visit(c){const j=c.toJSON?.() || c.data || c; if(j.type===10)texts.push(j.content||''); for(const child of c.components || j.components || [])visit(child);}
+      for(const c of data.nativeThemeRawComponents || data.components || [])visit(c);
+      const title=texts.map(t=>t.replace(/^[*#\s]+|[*\s]+$/g,'')).find(isActualVouchTitle);
+      return title ? [{title,description:texts.join('\n')}] : [];
     }
 
     function getAttachments(message) {
@@ -4181,8 +4188,14 @@ function bannerMedia(url) { return {type:12,items:[{media:{url}}]}; }
         : null;
     }
 
+    function isVouchDivider(message) {
+      const data=getVouchData(message);
+      const components=data.nativeThemeRawComponents || data.components || [];
+      const raw=JSON.stringify(components.map(c=>c.toJSON?.() || c));
+      return !String(data.content||'').trim() && !(data.embeds||[]).some(e=>e.title||e.description||e.fields?.length) && !/"type":10\b/.test(raw) && /(?:dividerclear|dividerskinnyclear|dividerskinny|divider)\.png/i.test(raw+JSON.stringify(getAttachments(message).map(a=>a.name)));
+    }
     function looksLikeVouch(message) {
-      if (message.system) {
+      if (message.system || isVouchDivider(message)) {
         return false;
       }
 
@@ -4220,7 +4233,7 @@ function bannerMedia(url) { return {type:12,items:[{media:{url}}]}; }
         )
       ].join("\n");
 
-      return /\bvouch\b/i.test(text);
+      return !/^\s*[,/]/.test(text) && /\bvouch\b/i.test(text);
     }
 
     function vouchDestination(type, message) {
@@ -4392,7 +4405,7 @@ function bannerMedia(url) { return {type:12,items:[{media:{url}}]}; }
         return false;
       }
 
-      if (getMoveOrigin(message)) {
+      if (getMoveOrigin(message) || (isForward(message) && (getVouchData(message).components || []).length)) {
         return false;
       }
 
@@ -4639,7 +4652,7 @@ function bannerMedia(url) { return {type:12,items:[{media:{url}}]}; }
         }
 
         for (const message of messages.values()) {
-          if (message.system) {
+          if (message.system || isVouchDivider(message)) {
             continue;
           }
 
@@ -4653,7 +4666,7 @@ function bannerMedia(url) { return {type:12,items:[{media:{url}}]}; }
 
           if (!record && marketChannel) {
             if (
-              message.author?.bot ||
+              message.author?.bot || /^\s*[,/]/.test(message.content||'') ||
               !(
                 message.content?.trim() ||
                 message.embeds?.length ||
@@ -8679,15 +8692,15 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
           }
 
           const moved = AUTO_ROUTE_VOUCHES ? await routeVouch(message) : false;
-          if (!moved && message.author?.id === client.user.id &&
-              (getEmbeds(message).some(e => isActualVouchTitle(e.title)) || (message.components || []).some(c => (c.components || []).some(x => isActualVouchTitle(String(x.content || x.data?.content || "").replace(/^[*#\s]+|[*\s]+$/g, ""))))) &&
+          if (!moved && !isVouchDivider(message) && looksLikeVouch(message) &&
+              (isForward(message) || getEmbeds(message).some(e=>isActualVouchTitle(e.title)) || getMoveOrigin(message)) &&
               !vouchDividerPosted.has(message.id)) {
             rememberEvent(vouchDividerPosted, message.id, 3600000);
             const url = chuppysBanner('divider');
             if (url) {
               await message.channel.send({flags:32768,components:[{type:17,components:[bannerMedia(url)]}],allowedMentions:NONE})
-                .catch(error => console.warn('[VOUCH DIVIDER]', message.id, error.message));
-            } else console.warn('[VOUCH DIVIDER] Missing dividerclear.png');
+                .catch(error => {vouchDividerPosted.delete(message.id);console.warn('[VOUCH DIVIDER]', message.id, error.message);});
+            } else {vouchDividerPosted.delete(message.id);console.warn('[VOUCH DIVIDER] Missing dividerclear.png');}
           }
 
         } catch (error) {
