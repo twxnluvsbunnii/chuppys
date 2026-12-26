@@ -975,7 +975,8 @@ function bannerMedia(url) { return {type:12,items:[{media:{url}}]}; }
       if(!parts.some(x=>x.type===10 || x.type===9) || parts.some(x=>x.type===10 && jayBrand(x.content)))return;
       const copy = parts.flatMap(x=>x.type===10?[x.content]:x.type===9?(x.components||[]).filter(y=>y.type===10).map(y=>y.content):[]).filter(t=>t && t!==MARKET_FOOTER);
       const heading = String(copy[0]||'').replace(/^[*#\s]+|[*\s]+$/g,'');
-      const compact = /^(?:up for grabs|staff response reminder|ticket reminder|verification ticket|.*confirmation|.*confirmed|.*completed|.*reminder|.*claimed|.*closed|.*reopened)$/i.test(heading) || (!panelBannerKey(heading) && copy.join(' ').length<=350 && !parts.some(x=>x.type===1 && (x.components||[]).some(y=>y.type===3)));
+      const isVouch = /\bvouch(?:es)?\b/i.test(heading) && !/tutorial|how to|reminder|instructions/i.test(heading);
+      const compact = !isVouch && (/^(?:up for grabs|staff response reminder|ticket reminder|verification ticket|.*confirmation|.*confirmed|.*completed|.*reminder|.*claimed|.*closed|.*reopened)$/i.test(heading) || (!panelBannerKey(heading) && copy.join(' ').length<=350 && !parts.some(x=>x.type===1 && (x.components||[]).some(y=>y.type===3))));
       if(compact){
         const art=/(?:^|[/:])(?:chuppys-banner-)?(?:divider|dividerskinny|dividerclear|dividerskinnyclear)\.png(?:[?#]|$)/i;
         for(let i=parts.length-1;i>=0;i--){const x=parts[i];if(x.type!==12)continue;const items=(x.items||[]).filter(y=>!art.test(y.media?.url||''));if(!items.length)parts.splice(i,1);else if(items.length!==x.items.length)x.items=items;}
