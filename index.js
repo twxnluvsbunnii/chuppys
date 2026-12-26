@@ -400,7 +400,8 @@
       robux: "1568283533879939123",
       mm2: "1568240484206514248",
       scammer: "1569731217799127210",
-      limiteds: "1569731506706849872"
+      limiteds: "1569731506706849872",
+      bid: "1586191669961822308"
     });
 
     const PING_ROLE_IDS =
@@ -481,7 +482,8 @@
           ["robux ping", PING_ROLES.robux],
           ["mm2 ping", PING_ROLES.mm2],
           ["scammer ping", PING_ROLES.scammer],
-          ["limiteds ping", PING_ROLES.limiteds]
+          ["limiteds ping", PING_ROLES.limiteds],
+          ["bid ping", PING_ROLES.bid]
         ],
 
         success:
@@ -900,7 +902,7 @@
         if (c.type === 10 && typeof c.content === "string" && !c.content.startsWith("**BID: ")) c.content = (cleanThemeText(c.content) || "Details").replace(/^(\s*)- (?=18(?:\s|$))/gm, "$1\\- ");
         if (typeof c.label === 'string') c.label = cleanThemeText(c.label) || 'Select';
         if (typeof c.placeholder === 'string') c.placeholder = cleanThemeText(c.placeholder) || 'Select an option';
-        if (c.options) c.options = c.options.map(o => { const n={...o,label:cleanThemeText(o.label)||'Option'};delete n.emoji;if(n.description)n.description=cleanThemeText(n.description)||undefined;return n; });
+        if (c.options) c.options = c.options.map(o => { const n={...o,label:cleanThemeText(o.label)||'Option'};delete n.emoji;if(Object.values(ROLE_MENU_IDS).includes(c.custom_id))n.emoji={id:"1586180412114341918",name:"chuppycat"};if(n.description)n.description=cleanThemeText(n.description)||undefined;return n; });
         return c;
       });
     }
@@ -912,6 +914,7 @@
     }
 // Banner URLs: upload the supplied PNGs to a public HTTPS folder and set CHUPPYS_BANNER_BASE_URL.
 function chuppysBanner(name) {
+  if(["divider", "dividerskinny", "dividerskinnyclear"].includes(name)) name = "dividerclear";
   const base = String(process.env.CHUPPYS_BANNER_BASE_URL || '').trim().replace(/\/+$/, '');
   return name && fs.existsSync(path.join(__dirname,'chuppys-banners',name+'.png')) ? `attachment://chuppys-banner-${name}.png` : /^https:\/\//i.test(base) && name ? `${base}/${name}.png` : null;
 }
@@ -970,7 +973,7 @@ function bannerMedia(url) { return {type:12,items:[{media:{url}}]}; }
       if(c.type!==17 || !Array.isArray(c.components))return;
       const parts=c.components;
       if(!parts.some(x=>x.type===10 || x.type===9) || parts.some(x=>x.type===10 && jayBrand(x.content)))return;
-      if(parts.some(x=>x.type===12 && (x.items||[]).some(i=>/\/(?:chuppys-banner-)?(?:roles|rules|tickets|boosts|services|nitro|decors|cashout|giveaway|flashsale|tyboost|verify|pay|divider|dividerskinny)\.png(?:[?#]|$)/i.test(i.media?.url||''))))return;
+      if(parts.some(x=>x.type===12 && (x.items||[]).some(i=>/\/(?:chuppys-banner-)?(?:roles|rules|tickets|boosts|services|nitro|decors|cashout|giveaway|flashsale|tyboost|verify|pay|divider|dividerskinny|dividerclear|dividerskinnyclear)\.png(?:[?#]|$)/i.test(i.media?.url||''))))return;
       if(parts.length>=30)return;
       const url=resolve('divider');if(!url)return;
       const idx=parts.findIndex(x=>x.type===10 && x.content===MARKET_FOOTER);
@@ -994,7 +997,7 @@ function bannerMedia(url) { return {type:12,items:[{media:{url}}]}; }
         if(value)parts.push(text(value));
       };
       for (const e of embeds) {
-        if(parts.length){const skinny=chuppysBanner("dividerskinny");parts.push(skinny?bannerMedia(skinny):sep());}
+        if(parts.length){const divider=chuppysBanner("dividerclear");parts.push(divider?bannerMedia(divider):sep());}
         if (/^chuppy[’']s payments$/i.test(e.title||'') && rows.length) e.description=compactPaymentText(e.description);
         const bannerKey = panelBannerKey(e.title) || (/Please click the button below for the client role/i.test(e.description || "") ? "roles" : null);
         const banner = chuppysBanner(bannerKey || "");
@@ -2723,13 +2726,13 @@ function bannerMedia(url) { return {type:12,items:[{media:{url}}]}; }
       }
 
       const descriptions = {
-        pings: ["Server announcements and updates.", "Service announcements and availability.", "New giveaways and prizes.", "Baddies stock and restocks.", "Cash-out availability and updates.", "Limited-time flash sales.", "New server partnerships.", "Adopt Me stock and updates.", "Robux stock and updates.", "MM2 stock and updates.", "Scammer alerts and safety notices.", "Limited items and restocks."],
+        pings: ["Server announcements and updates.", "Service announcements and availability.", "New giveaways and prizes.", "Baddies stock and restocks.", "Cash-out availability and updates.", "Limited-time flash sales.", "New server partnerships.", "Adopt Me stock and updates.", "Robux stock and updates.", "MM2 stock and updates.", "Scammer alerts and safety notices.", "Limited items and restocks.", "New bids and auctions."],
         age: ["Under 18 years old.", "18 to 20 years old.", "21 years old or older."],
         pronouns: ["She / her pronouns.", "He / him pronouns.", "They / them pronouns."],
         zone: ["Eastern time.", "Central time.", "Mountain time.", "Pacific time."]
       };
       const placeholders = {pings:"Get your pings here",pronouns:"Get your pronouns here",age:"Get your ages here",zone:"Get your time zones here"};
-      const options = config.options.map(([label,value],i) => ({label:cleanThemeText(label),value,description:descriptions[type][i]}));
+      const options = config.options.map(([label,value],i) => ({label:cleanThemeText(label),value,description:descriptions[type][i],emoji:{id:"1586180412114341918",name:"chuppycat"}}));
 
       const menu =
         new StringSelectMenuBuilder()
@@ -5164,7 +5167,7 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
         for (const component of data.components || []) {
           // Emoji-only buttons must retain their emoji so they remain valid.
           if (component.label || component.type !== 2) delete component.emoji;
-          for (const option of component.options || []) delete option.emoji;
+          for (const option of component.options || []) { delete option.emoji; if(Object.values(ROLE_MENU_IDS).includes(component.custom_id)) option.emoji={id:"1586180412114341918",name:"chuppycat"}; }
         }
         return data;
       }));
@@ -5419,7 +5422,7 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
         if(n.label) n.label=cleanThemeText(n.label)||'Select';
         if(n.type===2 && n.emoji && !n.label)n.label='Select';
         delete n.emoji; applyPayEmoji(n);
-        if(n.options)n.options=n.options.map(o=>{const x={...o};delete x.emoji;return x;});
+        if(n.options)n.options=n.options.map(o=>{const x={...o};delete x.emoji;if(Object.values(ROLE_MENU_IDS).includes(n.custom_id))x.emoji={id:"1586180412114341918",name:"chuppycat"};return x;});
 
         if(n.components) n.components=n.components.map(style);
         if(n.accessory) n.accessory=style(n.accessory);
@@ -5501,6 +5504,7 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
                 }
                 const bannerFiles=[];
                 const attachBanner=(name)=>{
+                  if(["divider", "dividerskinny", "dividerskinnyclear"].includes(name)) name = "dividerclear";
                   const url=chuppysBanner(name); if(!url)return null;
                   if(url.startsWith('attachment://')) {
                     const filename=`chuppys-banner-${name}.png`;
@@ -5572,7 +5576,16 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
                 }
                 const finalComponents=body.components||components;
                 const beforeCat=JSON.stringify(finalComponents);
-                for(const c of finalComponents){catThumbnail(c);if(!jay)decorativeDivider(c,attachBanner);}
+                for(const c of finalComponents){
+                  catThumbnail(c);
+                  if(!jay && c.type===17) {
+                    for(const part of c.components||[]) if(part.type===12) for(const item of part.items||[]) {
+                      const oldName=String(item.media?.url||'').match(/(?:^|\/)(?:chuppys-banner-)?(divider|dividerskinny|dividerskinnyclear)\.png(?:[?#]|$)/i)?.[1];
+                      if(oldName){const url=attachBanner(oldName);if(url)item.media={url};}
+                    }
+                    decorativeDivider(c,attachBanner);
+                  }
+                }
                 if(JSON.stringify(finalComponents)!==beforeCat)body.components=finalComponents;
                 // Retain all original attachments, including proof and historical artwork.
                 if(bannerFiles.length)body.attachments=[...(body.attachments || (post.attachments||[]).map(a=>({id:a.id}))),...bannerFiles.map((f,id)=>({id,filename:f.name}))];
@@ -7810,10 +7823,10 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
           if ([",refreshwelcome", ",fixwelcome"].includes(cmd)) return await handleRefreshWelcome(message);
           if (cmd === ",divider") {
             if (!canBlacklist(message.member)) return message.reply("Only Owner, Admin and Mod can post the divider.");
-            const file=path.join(__dirname,'chuppys-banners','divider.png');
+            const file=path.join(__dirname,'chuppys-banners','dividerclear.png');
             const url=chuppysBanner('divider');
-            if(!url)return message.reply('Upload divider.png to chuppys-banners first.');
-            await message.channel.send(fs.existsSync(file)?{files:[{attachment:file,name:'divider.png'}],allowedMentions:NONE}:{content:url,allowedMentions:NONE});
+            if(!url)return message.reply('Upload dividerclear.png to chuppys-banners first.');
+            await message.channel.send(fs.existsSync(file)?{files:[{attachment:file,name:'dividerclear.png'}],allowedMentions:NONE}:{content:url,allowedMentions:NONE});
             await deleteCommandMessage(message);return;
           }
           if ([",refreshall", ",refresheverything", ",fixall", ",fixemojis"].includes(cmd)) return await handleRefreshAll(message);
