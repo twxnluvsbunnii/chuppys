@@ -5178,7 +5178,7 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
     const REFRESH_TICKET_MENU_IDS = new Set(["chuppys_ticket_select", "chuppys_ticket_category", "chuppys_tickets", "ticket_select", "ticket_category", "ticket_open", "ticket_create"]);
     const REFRESH_ANNOUNCEMENT_CHANNELS = new Set([WELCOME_CHANNEL_ID, GOODBYE_CHANNEL_ID, BOOST_ANNOUNCEMENT_CHANNEL_ID]);
     const REFRESH_FIXED_CHANNELS = new Set([...REFRESH_ANNOUNCEMENT_CHANNELS, RULES_CHANNEL_ID, VERIFY_CHANNEL_ID, ROLES_CHANNEL_ID, RANKED_ROLES_CHANNEL_ID, BOOSTER_PERKS_CHANNEL_ID, NITRO_CHANNEL_ID, DECOR_CHANNEL_ID, BOOSTIES_CHANNEL_ID, SELLERS_CHANNEL_ID, STAFF_CHANNEL_ID, ROBUX_CASHOUT_CHANNEL_ID, REFRESH_TICKET_PANEL_ID, ...Object.values(VOUCH_TUTORIAL_CHANNELS)]);
-    const REFRESH_SKIP_CHANNELS = new Set([LOYAL_TUTORIAL_CHANNEL_ID, BLACKLIST_LOG_CHANNEL_ID, QUESTION_CHANNEL_ID, REQUEST_CHANNEL_ID, "1570913954333728808", "1571112668037644388", ...VOUCH_SOURCE_CHANNEL_IDS]);
+    const REFRESH_SKIP_CHANNELS = new Set([LOYAL_TUTORIAL_CHANNEL_ID, BLACKLIST_LOG_CHANNEL_ID, QUESTION_CHANNEL_ID, REQUEST_CHANNEL_ID, "1570913954333728808", "1571112668037644388", ...VOUCH_SOURCE_CHANNEL_IDS, "1585079235847135442"]);
     const REFRESH_TITLES = new Set(["seller rules", ".gg/chuppys ranked roles", ".gg/chuppys promoter information", ".gg/chuppys partnership", ".gg/chuppys moderator responsibilities", "cashing out robux", "robux cash out", "robux cashout", "request to be unsoftbanned", "request to be unblacklisted", "payment methods", "dman payment methods", "vynx payment methods"]);
     function refreshComponentIds(message) {
       return (message.components || []).flatMap(row => (row.components || []).map(c => c.customId || c.custom_id));
@@ -5464,25 +5464,26 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
     async function repairBidMentions(message) {
       if (!message.guild || (GUILD_ID && message.guild.id !== GUILD_ID) || (message.author.id !== message.guild.ownerId && !message.member?.roles.cache.has(OWNER_ROLE_ID))) return;
       const file=path.join(process.env.SPENDING_DATA_DIR || process.env.DATA_DIR || __dirname,`bids-${message.guild.id}.json`);
-      let bids;try{bids=JSON.parse(fs.readFileSync(file,'utf8'));if(!Array.isArray(bids))throw Error('Invalid bid records');}catch(e){return message.reply({content:'Cannot read saved bids; no messages changed. '+e.message,allowedMentions:NONE});}
-      let updated=0,skipped=0,failed=0;
-      for(const a of bids){
-        const winner=a.bids?.at(-1)?.user;
-        if(a.status!=='ended'||!/^\d{17,20}$/.test(String(winner))||!/^\d{17,20}$/.test(String(a.message))){skipped++;continue;}
-        try{
-          const route=Routes.channelMessage('1585079235847135442',a.message);
-          const post=await client.rest.get(route);
-          if(post.author?.id!==client.user.id){skipped++;continue;}
-          let found=0;
-          const walk=c=>{const n={...c};if(n.type===10&&typeof n.content==='string')n.content=n.content.replace(/(Congratulations )(<@!?\d{17,20}>|@unknown-user)(! You had the highest bid for )/g,(_,x,y,z)=>{found++;return x+'<@'+winner+'>'+z;});if(n.components)n.components=n.components.map(walk);return n;};
-          const components=(post.components||[]).map(walk);
-          if(found!==1){skipped++;continue;}
-          const users=[...new Set([...JSON.stringify(components).matchAll(/<@!?(\d{17,20})>/g)].map(m=>m[1]).concat((post.mentions||[]).map(u=>u.id)))];
-          if(users.length>100){skipped++;continue;}
-          await client.rest.patch(route,{body:{components,allowed_mentions:{parse:[],users,roles:post.mention_roles||[],replied_user:false}}});updated++;
-        }catch(e){failed++;console.warn('[BID MENTION REPAIR]',a.message,e.message);}
-      }
-      return message.reply({content:`Bid mentions repaired: ${updated}. Skipped: ${skipped}. Failed: ${failed}. Saved bid records were not modified.`,allowedMentions:NONE});
+      let bids=[];try{bids=JSON.parse(fs.readFileSync(file,'utf8'));if(!Array.isArray(bids))throw Error('Invalid bid records');}catch(e){console.warn('[BID REPAIR RECORDS]',e.message);bids=[];}
+      const confirmed={'med spray':'1075486452948934758','ice katana':'1160173108561461288','cloak':'989306308979208212'};
+      const channel='1585079235847135442', ticket='1583555420730036364';
+      const normalize=t=>String(t).toLowerCase().replace(/<a?:\w+:\d+>/g,'').replace(/[\p{Extended_Pictographic}\uFE0F\u200D]/gu,'').trim();
+      const records=new Map(bids.filter(a=>a.status==='ended'&&a.message).map(a=>[String(a.message),a]));
+      let updated=0,skipped=0,failed=0,before;
+      const candidates=[];
+      try{for(;;){const page=await client.rest.get(Routes.channelMessages(channel),{query:new URLSearchParams({limit:'100',...(before?{before}:{})})});if(!page.length)break;for(const post of page){if(post.author?.id!==client.user.id)continue;const text=[];const collect=c=>{if(c.type===10)text.push(c.content);(c.components||[]).forEach(collect);};(post.components||[]).forEach(collect);const line=text.join('\n').match(/Congratulations (?:<@!?\d{17,20}>|@unknown-user)! You had the highest bid for ([^\n]+)\.\s*\nWinning bid:/);if(line)candidates.push({post,key:normalize(line[1])});}const next=page.at(-1).id;if(next===before)throw Error('Pagination stalled');before=next;if(page.length<100)break;}}catch(e){return message.reply({content:'Bid scan failed; no messages changed. '+e.message,allowedMentions:NONE});}
+      for(const {post,key} of candidates){try{
+        const record=records.get(post.id), saved=record?.bids?.at(-1)?.user;
+        const unique=candidates.filter(x=>x.key===key).length===1;
+        const winner=unique&&confirmed[key]?confirmed[key]:saved;
+        let found=0;
+        const walk=c=>{const n={...c};if(n.type===10&&typeof n.content==='string')n.content=n.content.replace(/(Congratulations )(<@!?\d{17,20}>|@unknown-user)(! You had the highest bid for )/g,(_,x,y,z)=>{found++;return x+(/^\d{17,20}$/.test(String(winner))?'<@'+winner+'>':y)+z;}).replace(/(Please make a )[^\n]+?( and select \*\*Highest Bidder\*\*)/g,'$1<#'+ticket+'>$2');if(n.components)n.components=n.components.map(walk);return n;};
+        const components=(post.components||[]).map(walk);if(found!==1){skipped++;continue;}
+        const users=[...new Set([...JSON.stringify(components).matchAll(/<@!?(\d{17,20})>/g)].map(m=>m[1]).concat((post.mentions||[]).map(u=>u.id)))];
+        if(users.length>100){skipped++;continue;}
+        await client.rest.patch(Routes.channelMessage(channel,post.id),{body:{components,allowed_mentions:{parse:[],users,roles:post.mention_roles||[],replied_user:false}}});updated++;
+      }catch(e){failed++;console.warn('[BID MENTION REPAIR]',post.id,e.message);}}
+      return message.reply({content:`Bid messages refreshed: ${updated}. Skipped: ${skipped}. Failed: ${failed}. Saved bid records were not modified. Duplicate item names require message IDs for manual winner repair.`,allowedMentions:NONE});
     }
     async function handleRefreshAll(message) {
       if (!message.guild || (GUILD_ID && message.guild.id !== GUILD_ID)) return;
@@ -5670,10 +5671,10 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
                 if(bannerFiles.length)body.attachments=[...(body.attachments || (post.attachments||[]).map(a=>({id:a.id}))),...bannerFiles.map((f,id)=>({id,filename:f.name}))];
                 if(!body.components&&!body.embeds){unchanged++;continue;}
                 // Keep original mention resolution for existing accounts, without replaying sends.
-                const ids=[...new Set((post.mentions||[]).map(u=>u.id).filter(Boolean))];
+                const ids=[...new Set((post.mentions||[]).map(u=>u.id).filter(Boolean).concat([...JSON.stringify([body.components||post.components,body.embeds||post.embeds,post.content]).matchAll(/<@!?(\d{17,20})>/g)].map(m=>m[1])))];
                 if(ids.length>100){skipped++;continue;}
                 if(ids.length)body.allowed_mentions.users=ids;
-                if((post.mention_roles||[]).length<=100)body.allowed_mentions.roles=post.mention_roles||[];
+                const roleIds=[...new Set((post.mention_roles||[]).concat([...JSON.stringify([body.components||post.components,body.embeds||post.embeds,post.content]).matchAll(/<@&(\d{17,20})>/g)].map(m=>m[1])))]; if(roleIds.length>100){skipped++;continue;} body.allowed_mentions.roles=roleIds;
                 try{await client.rest.patch(Routes.channelMessage(ch.id,post.id),{body,files:bannerFiles});updated++;removedBanners+=removedHere;}catch(e){fail(ch.name+'/'+post.id,e);}
                 }catch(e){fail(ch.name+'/'+post.id,e);}
               }
@@ -8714,6 +8715,21 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
     // VOUCH REACTIONS / ROUTING / COUNTERS
     // ============================================================
     const vouchDividerPosted = new Set();
+    const vouchDividerQueues = new Map();
+    async function postSeparateVouchDivider(message) {
+      if (vouchDividerPosted.has(message.id)) return;
+      rememberEvent(vouchDividerPosted, message.id, 3600000);
+      const channel = message.channel;
+      const previous = vouchDividerQueues.get(channel.id) || Promise.resolve();
+      const task = previous.catch(()=>{}).then(async()=>{
+        const url = chuppysBanner('dividerclear');
+        if (!url) throw Error('Missing dividerclear.png');
+        await channel.send({flags:32768,components:[{type:17,components:[bannerMedia(url)]}],allowedMentions:NONE,nonce:message.id,enforceNonce:true});
+      });
+      vouchDividerQueues.set(channel.id,task);
+      try { await task; } catch(error) {vouchDividerPosted.delete(message.id);console.warn('[VOUCH DIVIDER]',message.id,error.message);}
+      finally {if(vouchDividerQueues.get(channel.id)===task)vouchDividerQueues.delete(channel.id);}
+    }
 
     client.on(
       Events.MessageCreate,
@@ -8734,17 +8750,10 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
             await reactToVouch(message);
           }
 
-          const moved = AUTO_ROUTE_VOUCHES ? await routeVouch(message) : false;
-          if (!moved && [PERSONAL_VOUCH_CHANNEL_ID,VOUCH_CHANNEL_ID].includes(message.channel.id) && !isVouchDivider(message) && looksLikeVouch(message) &&
-              (isForward(message) || getEmbeds(message).some(e=>isActualVouchTitle(e.title)) || getMoveOrigin(message)) &&
-              !vouchDividerPosted.has(message.id)) {
-            rememberEvent(vouchDividerPosted, message.id, 3600000);
-            const url = chuppysBanner('divider');
-            if (url) {
-              await message.channel.send({flags:32768,components:[{type:17,components:[bannerMedia(url)]}],allowedMentions:NONE})
-                .catch(error => {vouchDividerPosted.delete(message.id);console.warn('[VOUCH DIVIDER]', message.id, error.message);});
-            } else {vouchDividerPosted.delete(message.id);console.warn('[VOUCH DIVIDER] Missing dividerclear.png');}
-          }
+          const publicVouch = [PERSONAL_VOUCH_CHANNEL_ID,VOUCH_CHANNEL_ID].includes(message.channel.id);
+          // Preserve forwarded vouches already in either public channel; never repost them.
+          const moved = AUTO_ROUTE_VOUCHES && !(publicVouch && isForward(message)) ? await routeVouch(message) : false;
+          if (!moved && publicVouch && looksLikeVouch(message)) await postSeparateVouchDivider(message);
 
         } catch (error) {
           console.error(
