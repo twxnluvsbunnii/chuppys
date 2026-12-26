@@ -1160,7 +1160,7 @@ function bannerMedia(url) { return {type:12,items:[{media:{url}}]}; }
               const batch = await ch.messages.fetch({limit:100,cache:false,...(before?{before}:{})});
               if (!batch.size) break;
               for (const post of batch.values()) {
-                for (const r of post.reactions.cache.values()) if (!logsOnly && r.me && /bunny|chuppy/i.test(r.emoji.name || "")) { try { await r.users.remove(client.user.id); reactionsRemoved++; } catch(e) { failed++; } }
+                for (const r of post.reactions.cache.values()) if (!logsOnly && r.me && r.emoji.id !== "1586180412114341918" && /bunny|chuppy/i.test(r.emoji.name || "")) { try { await r.users.remove(client.user.id); reactionsRemoved++; } catch(e) { failed++; } }
                 if (post.author.id !== client.user.id || !post.editable) continue;
                 const roleType = Object.keys(ROLE_MENU_CONFIG).find(type => isRolePanelMessage(post,type));
                 if (roleType) {
@@ -4356,8 +4356,16 @@ function bannerMedia(url) { return {type:12,items:[{media:{url}}]}; }
     // VOUCH REACTION CLEANUP
     // ============================================================
 
-    // Use the Chuppys bunny reaction on vouches.
-    async function reactToVouch(message) { return; }
+    // React only to bot-owned divider messages beneath vouches.
+    async function reactToVouchDivider(message) {
+      if (![PERSONAL_VOUCH_CHANNEL_ID,VOUCH_CHANNEL_ID].includes(message.channelId) || message.author?.id !== client.user.id || !isVouchDivider(message)) return;
+      try {
+        if (message.reactions.cache.some(r => r.emoji.id === '1586180412114341918' && r.me)) return;
+        await message.react('1586180412114341918');
+      } catch (error) {
+        console.warn('[VOUCH CAT REACTION]', message.id, error.code, error.message);
+      }
+    }
 
     // Staff can replace the bot's legacy reactions with the Chuppys bunny.
     const heartCleanupLocks = new Set();
@@ -8736,12 +8744,13 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
       const task = previous.catch(()=>{}).then(async()=>{
         const recent=await channel.messages.fetch({after:message.id,limit:100,cache:false});
         const next=[...recent.values()].sort((a,b)=>a.id.length-b.id.length||a.id.localeCompare(b.id))[0];
-        if(next && next.author.id===client.user.id && isVouchDivider(next))return;
+        if(next && next.author.id===client.user.id && isVouchDivider(next)){ await reactToVouchDivider(next); return; }
         const live=await client.rest.get(Routes.channelMessage(channel.id,message.id));
         if(!JSON.stringify(live.components||[]).includes('NEW VOUCH') && !looksLikeVouch(message))return;
         const url = chuppysBanner('dividerclear');
         if (!url) throw Error('Missing dividerclear.png');
-        await channel.send({flags:32768,components:[{type:17,components:[bannerMedia(url)]}],allowedMentions:NONE,nonce:"vd"+message.id,enforceNonce:true});
+        const dividerMessage=await channel.send({flags:32768,components:[{type:17,components:[bannerMedia(url)]}],allowedMentions:NONE,nonce:"vd"+message.id,enforceNonce:true});
+        await reactToVouchDivider(dividerMessage);
       });
       vouchDividerQueues.set(channel.id,task);
       try { await task; } catch(error) {vouchDividerPosted.delete(message.id);console.warn('[VOUCH DIVIDER]',message.id,error.message);}
@@ -8763,9 +8772,6 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
 
         try {
           if (isVouchDivider(message)) return;
-          if (looksLikeVouch(message)) {
-            await reactToVouch(message);
-          }
 
           const publicVouch = [PERSONAL_VOUCH_CHANNEL_ID,VOUCH_CHANNEL_ID].includes(message.channel.id);
           // Preserve forwarded vouches already in either public channel; never repost them.
