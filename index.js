@@ -973,6 +973,14 @@ function bannerMedia(url) { return {type:12,items:[{media:{url}}]}; }
       if(c.type!==17 || !Array.isArray(c.components))return;
       const parts=c.components;
       if(!parts.some(x=>x.type===10 || x.type===9) || parts.some(x=>x.type===10 && jayBrand(x.content)))return;
+      const copy = parts.flatMap(x=>x.type===10?[x.content]:x.type===9?(x.components||[]).filter(y=>y.type===10).map(y=>y.content):[]).filter(t=>t && t!==MARKET_FOOTER);
+      const heading = String(copy[0]||'').replace(/^[*#\s]+|[*\s]+$/g,'');
+      const compact = /^(?:up for grabs|staff response reminder|ticket reminder|verification ticket|.*confirmation|.*confirmed|.*completed|.*reminder|.*claimed|.*closed|.*reopened)$/i.test(heading) || (!panelBannerKey(heading) && copy.join(' ').length<=350 && !parts.some(x=>x.type===1 && (x.components||[]).some(y=>y.type===3)));
+      if(compact){
+        const art=/(?:^|[/:])(?:chuppys-banner-)?(?:divider|dividerskinny|dividerclear|dividerskinnyclear)\.png(?:[?#]|$)/i;
+        for(let i=parts.length-1;i>=0;i--){const x=parts[i];if(x.type!==12)continue;const items=(x.items||[]).filter(y=>!art.test(y.media?.url||''));if(!items.length)parts.splice(i,1);else if(items.length!==x.items.length)x.items=items;}
+        return;
+      }
       if(parts.some(x=>x.type===12 && (x.items||[]).some(i=>/\/(?:chuppys-banner-)?(?:roles|rules|tickets|boosts|services|nitro|decors|cashout|giveaway|flashsale|tyboost|verify|pay|divider|dividerskinny|dividerclear|dividerskinnyclear)\.png(?:[?#]|$)/i.test(i.media?.url||''))))return;
       if(parts.length>=30)return;
       const url=resolve('divider');if(!url)return;
@@ -5694,7 +5702,7 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
     function reminderStaff(member, ticket, channel) {
       if (!member || member.id === ticket.ownerId || member.user?.bot) return false;
       if (!channel.permissionsFor(member)?.has([PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages])) return false;
-      return isVerificationStaff(member) || isTicketSupport(member) || member.id === ticket.claimedBy || member.id === ticket.sellerId || (ticket.panel === 'duo' && PERSONAL_SELLER_IDS.includes(member.id)) || (['purchase','cashout'].includes(ticket.type) && member.roles.cache.has(SELLER_ROLE_ID));
+      return member.roles.cache.has("1569700739289186396") || isVerificationStaff(member) || isTicketSupport(member) || member.id === ticket.claimedBy || member.id === ticket.sellerId || (ticket.panel === 'duo' && PERSONAL_SELLER_IDS.includes(member.id)) || (['purchase','cashout'].includes(ticket.type) && member.roles.cache.has(SELLER_ROLE_ID));
     }
     function reminderText(m) {
       const parts = [m.content, ...m.embeds.map(e => `${e.title || ''}\n${e.description || ''}`)];
@@ -5731,7 +5739,9 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
         if (!boundary || !anchor || Date.now()-anchor.createdTimestamp < buyerReminderWait || Date.now()-anchor.createdTimestamp > reminderRecoveryWindow) return;
         const link=`https://discord.com/channels/${channel.guild.id}/${channel.id}`;
         const ids = side === 'client' ? [buyer.id] : [];
-        const roleIds = side === 'staff' ? ['1569700739289186396', '1550322075208646766'] : [];
+        // Seller notifications are restricted to explicitly commercial tickets.
+        const marketReminder = /^(?:purchase|purchasing|cashout|cash-out)-\d+(?:-|$)/i.test(channel.name || '') && ['purchase','cashout','cash-out','purchasing'].includes(String(ticket.type || '').toLowerCase());
+        const roleIds = side === 'staff' ? ['1569700739289186396', ...(marketReminder ? [SELLER_ROLE_ID] : [])] : [];
         // Recheck after member lookups to avoid sending against a new response or closed ticket.
         const current=await ticketModule.getVouchTicket(channel);
         if (!current || current.status!=='open' || current.deleted || current.claimedBy!==ticket.claimedBy || current.sellerId!==ticket.sellerId) return;
