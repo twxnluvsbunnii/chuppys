@@ -1445,9 +1445,9 @@ function bannerMedia(url) { return {type:12,items:[{media:{url}}]}; }
       const channel = await guild.channels.fetch(LOYAL_TUTORIAL_CHANNEL_ID);
       const files = LOYAL_TUTORIAL_IMAGES.map(name => ({attachment:path.join(__dirname,name),name}));
       if (files.some(file => !fs.existsSync(file.attachment))) throw Error("Upload loyal-tag-settings.jpeg and loyal-tag-profile.jpeg beside index.js first.");
-      const payload = cleanRolePanel(LOYAL_TUTORIAL_TITLE, `Want the <@&${LOYAL_TAG_ROLE_ID}> role? Rep our server tag!\n\n**1. Equip our tag**\nOpen your Discord profile settings, find **Server Tag**, select **.gg/chuppys**, then save your changes.`, [
+      const payload = cleanRolePanel(LOYAL_TUTORIAL_TITLE, `Want the <@&${LOYAL_TAG_ROLE_ID}> role? Rep our server tag!\n\n**1. Equip our tag**\nOpen your Discord profile settings, find **Server Tag**, select **chuppy’s market**, then save your changes.`, [
         {type:12,items:[{media:{url:`attachment://${LOYAL_TUTORIAL_IMAGES[0]}`}}]},
-        {type:14,divider:true,spacing:1},
+        ...(chuppysBanner("dividerclear") ? [bannerMedia(chuppysBanner("dividerclear"))] : [{type:14,divider:true,spacing:1}]),
         {type:10,content:`**2. Check your profile**\nKeep the server tag equipped to receive and retain <@&${LOYAL_TAG_ROLE_ID}> automatically. Contact staff if the role does not appear.`},
         {type:12,items:[{media:{url:`attachment://${LOYAL_TUTORIAL_IMAGES[1]}`}}]}
       ]);
@@ -1760,9 +1760,11 @@ function bannerMedia(url) { return {type:12,items:[{media:{url}}]}; }
       const oldRow = /^\s*(?:(?:<a?:\w+:\d+>|\*\*(?:rules|choose your roles|get verified):\*\*|(?:rules|choose your roles|get verified):)\s*)*<#(\d+)>\s*$/i;
       const body = String(description).split(/\r?\n/).filter(line => {
         const match = line.match(oldRow);
-        return !match || !ids.has(match[1]);
+        if (match && ids.has(match[1])) return false;
+        const rowIds = [...line.matchAll(/<#(\d+)>/g)].map(m=>m[1]);
+        return !(rowIds.length && rowIds.every(id=>ids.has(id)) && !line.replace(/<#\d+>|<a?:\w+:\d+>/g, "").trim());
       }).join("\n").trim();
-      const channelRows = links.map(([id, key]) => `${bunny.tag(key)} <#${id}>`).join("\n\n");
+      const channelRows = links.map(([id]) => `<#${id}>`).join(" ");
       return [body, channelRows].filter(Boolean).join("\n\n");
     }
     function makeMemberWelcomeEmbed(memberId, guildName) {
@@ -5799,7 +5801,7 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
         ["Giveaways", [",winner @user", "/giveaway start", "/giveaway end", "/giveaway reroll", "/giveaway cancel", "/giveaway list", "/giveaway refresh"]],
         ["Utilities", ["/timer create", "/timer list", "/timer cancel", "/calculator"]],
         ["Vouch Tutorial Commands", [",vouch", ...Object.keys(VOUCH_TUTORIAL_COMMANDS)]],
-        ["Panel & Vouch Maintenance", [",divider", ",refreshall", ",fixemojis", ",refreshquestions", ",refreshwelcome", "/refreshvouches", ",clearvouchhearts", ",loyaltut"]],
+        ["Panel & Vouch Maintenance", [",divider", ",divider1", ",refreshall", ",fixemojis", ",refreshquestions", ",refreshwelcome", "/refreshvouches", ",clearvouchhearts", ",loyaltut"]],
         ["Vouch Reminder Commands", [",r @user r", ",r @user rmarket", ",r @user rinv", ",r @user rgive", ",r @user rconv", ",r @user rmm", ",r @user rall"]],
         ["Moderation & verification", [",r @user softban reason", ",r @user unsoftban", ",r @user c", ",appealpanel", ",softbanpanel", ",vclose", ",vcancel"]],
         ["Self Role Commands", [...Object.keys(ROLE_COMMANDS), ",refreshroles", ",fixroles", "!ranked"]],
@@ -7832,12 +7834,16 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
           if ([",loyaltut", ",loyaltutorial"].includes(cmd)) return await handleLoyalTutorial(message);
           if ([",refreshquestions", ",fixquestions"].includes(cmd)) return await handleRefreshQuestions(message);
           if ([",refreshwelcome", ",fixwelcome"].includes(cmd)) return await handleRefreshWelcome(message);
-          if (cmd === ",divider") {
+          if ([",divider", ",divider1"].includes(cmd)) {
             if (!canBlacklist(message.member)) return message.reply("Only Owner, Admin and Mod can post the divider.");
             const file=path.join(__dirname,'chuppys-banners','dividerclear.png');
             const url=chuppysBanner('divider');
             if(!url)return message.reply('Upload dividerclear.png to chuppys-banners first.');
-            await message.channel.send(fs.existsSync(file)?{files:[{attachment:file,name:'dividerclear.png'}],allowedMentions:NONE}:{content:url,allowedMentions:NONE});
+            if (cmd === ',divider1') {
+              await message.channel.send({flags:32768,components:[{type:17,components:[bannerMedia(url)]}],allowedMentions:NONE});
+            } else {
+              await message.channel.send(fs.existsSync(file)?{files:[{attachment:file,name:'dividerclear.png'}],allowedMentions:NONE}:{content:url,allowedMentions:NONE});
+            }
             await deleteCommandMessage(message);return;
           }
           if ([",refreshall", ",refresheverything", ",fixall", ",fixemojis"].includes(cmd)) return await handleRefreshAll(message);
