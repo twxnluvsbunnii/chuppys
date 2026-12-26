@@ -1111,6 +1111,10 @@ function bannerMedia(url) { return {type:12,items:[{media:{url}}]}; }
             const jay = jayBrand(this.target?.name || this.target?.channel?.name || this.target?.message?.channel?.name);
             for (const c of body.components) { if (!jay) {marketContainer(c); decorativeDivider(c);} catThumbnail(c); }
           }
+          if (Array.isArray(body.components) && body.components.some(c=>c.type===17 && c.components?.some(x=>x.type===10 && /^\*\*BID: /i.test(x.content||'')))) {
+            const users=[...new Set([...JSON.stringify(body.components).matchAll(/<@!?(\d{17,20})>/g)].map(m=>m[1]))];
+            if(users.length<=100)body.allowed_mentions={...body.allowed_mentions,parse:[],users,replied_user:false};
+          }
           const bannerNames = [...new Set([...JSON.stringify(body.components || []).matchAll(/attachment:\/\/chuppys-banner-([a-z]+)\.png/g)].map(m=>m[1]))];
           if (bannerNames.length) {
             const files = [...(this.options.files || [])];
@@ -5457,6 +5461,29 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
     }
 
     // Preservation-first refresh: raw REST avoids the global payload rewriter.
+    async function repairBidMentions(message) {
+      if (!message.guild || (GUILD_ID && message.guild.id !== GUILD_ID) || (message.author.id !== message.guild.ownerId && !message.member?.roles.cache.has(OWNER_ROLE_ID))) return;
+      const file=path.join(process.env.SPENDING_DATA_DIR || process.env.DATA_DIR || __dirname,`bids-${message.guild.id}.json`);
+      let bids;try{bids=JSON.parse(fs.readFileSync(file,'utf8'));if(!Array.isArray(bids))throw Error('Invalid bid records');}catch(e){return message.reply({content:'Cannot read saved bids; no messages changed. '+e.message,allowedMentions:NONE});}
+      let updated=0,skipped=0,failed=0;
+      for(const a of bids){
+        const winner=a.bids?.at(-1)?.user;
+        if(a.status!=='ended'||!/^\d{17,20}$/.test(String(winner))||!/^\d{17,20}$/.test(String(a.message))){skipped++;continue;}
+        try{
+          const route=Routes.channelMessage('1585079235847135442',a.message);
+          const post=await client.rest.get(route);
+          if(post.author?.id!==client.user.id){skipped++;continue;}
+          let found=0;
+          const walk=c=>{const n={...c};if(n.type===10&&typeof n.content==='string')n.content=n.content.replace(/(Congratulations )(<@!?\d{17,20}>|@unknown-user)(! You had the highest bid for )/g,(_,x,y,z)=>{found++;return x+'<@'+winner+'>'+z;});if(n.components)n.components=n.components.map(walk);return n;};
+          const components=(post.components||[]).map(walk);
+          if(found!==1){skipped++;continue;}
+          const users=[...new Set([...JSON.stringify(components).matchAll(/<@!?(\d{17,20})>/g)].map(m=>m[1]).concat((post.mentions||[]).map(u=>u.id)))];
+          if(users.length>100){skipped++;continue;}
+          await client.rest.patch(route,{body:{components,allowed_mentions:{parse:[],users,roles:post.mention_roles||[],replied_user:false}}});updated++;
+        }catch(e){failed++;console.warn('[BID MENTION REPAIR]',a.message,e.message);}
+      }
+      return message.reply({content:`Bid mentions repaired: ${updated}. Skipped: ${skipped}. Failed: ${failed}. Saved bid records were not modified.`,allowedMentions:NONE});
+    }
     async function handleRefreshAll(message) {
       if (!message.guild || (GUILD_ID && message.guild.id !== GUILD_ID)) return;
       if (message.author.id !== message.guild.ownerId && !message.member?.roles.cache.has(OWNER_ROLE_ID)) return message.reply({content:"Only the Owner can refresh everything.",allowedMentions:NONE});
@@ -5507,6 +5534,7 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
               if(!Array.isArray(page))throw Error('Invalid history response');if(!page.length)break;
               for(const post of page){
                 if(post.author?.id!==client.user.id || post.webhook_id || post.id===report.id)continue;
+                if(ch.id==='1585079235847135442'){skipped++;continue;}
                 scanned++;
                 if(Date.now()-lastProgress>15000){lastProgress=Date.now();await client.rest.patch(Routes.channelMessage(message.channelId,report.id),{body:{content:`Refreshing: ${scanned} scanned, ${updated} updated, ${failed} errors. Current channel: ${ch.name}`,allowed_mentions:{parse:[]}}}).catch(()=>{});}
                 try {
@@ -7886,6 +7914,7 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
             }
             await deleteCommandMessage(message);return;
           }
+          if (cmd === ",refreshbids") return await repairBidMentions(message);
           if ([",refreshall", ",refresheverything", ",fixall", ",fixemojis"].includes(cmd)) return await handleRefreshAll(message);
           if (/^,(?:rules|refreshrules)(?:\s|$)/i.test(raw)) return await handleMainRulesRefresh(message, raw);
           if (cmd === ",sellerrules") return await handleSellerRules(message);
