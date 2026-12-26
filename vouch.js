@@ -345,13 +345,14 @@ async function registerVouch(client){
   const guildId=process.env.DISCORD_GUILD_ID||process.env.GUILD_ID;
   if(!guildId){console.error("[VOUCH] DISCORD_GUILD_ID or GUILD_ID is missing.");return;}
   const guild=await client.guilds.fetch(guildId), commands=await guild.commands.fetch();
-  const existing=commands.find(c=>c.name==="vouch");
-  if(existing)await guild.commands.edit(existing.id,vouchCommand.toJSON());
-  else await guild.commands.create(vouchCommand.toJSON());
-  const refresh=commands.find(c=>c.name==="refreshvouches");
-  if(refresh)await guild.commands.edit(refresh.id,refreshCommand.toJSON());
-  else await guild.commands.create(refreshCommand.toJSON());
-  console.log("[VOUCH] Six vouch types and refresh command registered.");
+  for(const definition of [vouchCommand,refreshCommand,assistCommand,completeCommand]){
+   try{
+    const existing=commands.find(c=>c.name===definition.name&&c.type===1);
+    if(existing)await guild.commands.edit(existing.id,definition.toJSON());
+    else await guild.commands.create(definition.toJSON());
+    console.log(`[VOUCH] Registered /${definition.name}`);
+   }catch(error){console.error(`[VOUCH] Failed to register /${definition.name}:`,error);}
+  }
  }catch(error){console.error("[VOUCH] Registration failed:",error);}
 }
 
