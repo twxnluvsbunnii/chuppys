@@ -966,6 +966,16 @@ function bannerMedia(url) { return {type:12,items:[{media:{url}}]}; }
       parts.push({type:10,content:MARKET_FOOTER});
       return c;
     }
+    function decorativeDivider(c, resolve=chuppysBanner) {
+      if(c.type!==17 || !Array.isArray(c.components))return;
+      const parts=c.components;
+      if(!parts.some(x=>x.type===10 || x.type===9) || parts.some(x=>x.type===10 && jayBrand(x.content)))return;
+      if(parts.some(x=>x.type===12 && (x.items||[]).some(i=>/\/(?:chuppys-banner-)?(?:roles|rules|tickets|boosts|services|nitro|decors|cashout|giveaway|flashsale|tyboost|verify|pay|divider|dividerskinny)\.png(?:[?#]|$)/i.test(i.media?.url||''))))return;
+      if(parts.length>=30)return;
+      const url=resolve('divider');if(!url)return;
+      const idx=parts.findIndex(x=>x.type===10 && x.content===MARKET_FOOTER);
+      parts.splice(idx>0 && parts[idx-1].type===14?idx-1:idx>=0?idx:parts.length,0,bannerMedia(url));
+    }
     function nativeThemeConvert(body, payload) {
       const embeds = body.embeds;
       const mustUseV2 = !!(Number(body.flags || 0) & nativeThemeFlag) || !!payload.target?.flags?.has?.(nativeThemeFlag) || !!payload.target?.message?.flags?.has?.(nativeThemeFlag);
@@ -984,7 +994,7 @@ function bannerMedia(url) { return {type:12,items:[{media:{url}}]}; }
         if(value)parts.push(text(value));
       };
       for (const e of embeds) {
-        if(parts.length)parts.push(sep());
+        if(parts.length){const skinny=chuppysBanner("dividerskinny");parts.push(skinny?bannerMedia(skinny):sep());}
         if (/^chuppy[’']s payments$/i.test(e.title||'') && rows.length) e.description=compactPaymentText(e.description);
         const bannerKey = panelBannerKey(e.title) || (/Please click the button below for the client role/i.test(e.description || "") ? "roles" : null);
         const banner = chuppysBanner(bannerKey || "");
@@ -1081,7 +1091,7 @@ function bannerMedia(url) { return {type:12,items:[{media:{url}}]}; }
           }
           if (!isArchivePayload(this.options) && Array.isArray(body.components)) {
             const jay = jayBrand(this.target?.name || this.target?.channel?.name || this.target?.message?.channel?.name);
-            for (const c of body.components) { if (!jay) marketContainer(c); catThumbnail(c); }
+            for (const c of body.components) { if (!jay) {marketContainer(c); decorativeDivider(c);} catThumbnail(c); }
           }
           const bannerNames = [...new Set([...JSON.stringify(body.components || []).matchAll(/attachment:\/\/chuppys-banner-([a-z]+)\.png/g)].map(m=>m[1]))];
           if (bannerNames.length) {
@@ -5562,7 +5572,7 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
                 }
                 const finalComponents=body.components||components;
                 const beforeCat=JSON.stringify(finalComponents);
-                for(const c of finalComponents)catThumbnail(c);
+                for(const c of finalComponents){catThumbnail(c);if(!jay)decorativeDivider(c,attachBanner);}
                 if(JSON.stringify(finalComponents)!==beforeCat)body.components=finalComponents;
                 // Retain all original attachments, including proof and historical artwork.
                 if(bannerFiles.length)body.attachments=[...(body.attachments || (post.attachments||[]).map(a=>({id:a.id}))),...bannerFiles.map((f,id)=>({id,filename:f.name}))];
@@ -5660,143 +5670,86 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
     }
 
 
-    // Automatic ticket reminders: one per unanswered staff conversation.
-    // Recover recent unanswered conversations after a Render restart using ticket history.
+    // Two-way reminders. Discord history is the durable reminder ledger.
     const buyerReminderWait = 30 * 60 * 1000;
-    const buyerReminderRecoveryWindow = 24 * 60 * 60 * 1000;
-    const buyerReminderStates = new Map();
-    const buyerReminderQueues = new Map();
-    function cancelBuyerReminder(id) {
-      const state = buyerReminderStates.get(id);
-      if (state?.timer) clearTimeout(state.timer);
-      buyerReminderStates.delete(id);
-    }
+    const reminderRecoveryWindow = 24 * 60 * 60 * 1000;
+    const reminderBusy = new Set();
+    function cancelBuyerReminder(id) { /* Manual reminders are recorded in channel history. */ }
     function isPurchaseReminderChannel(channel) {
-      return channel?.type === ChannelType.GuildText &&
-        /^(?:purchase|purchasing|cashout|cash-out|support|giveaway|partnership|verification|unblacklist|unsoftban)-\d+(?:-vouched)?$/i.test(channel.name || "") &&
-        (!GUILD_ID || channel.guild?.id === GUILD_ID);
+      return channel?.type === ChannelType.GuildText && (!GUILD_ID || channel.guild?.id === GUILD_ID) && /^(?:purchase|purchasing|cashout|cash-out|service|support|application|question|giveaway|partnership|verification|unblacklist|unsoftban)-\d+(?:-|$)/i.test(channel.name || '');
     }
-    async function reminderTicketState(channel) {
-      if (!isPurchaseReminderChannel(channel)) return null;
-      if (typeof ticketModule.getVouchTicket !== "function") throw Error("Update tickets.js: getVouchTicket is missing.");
-      const state = await ticketModule.getVouchTicket(channel);
-      return state?.status === "open" && !state.deleted && state.channelId === channel.id && /^\d{17,20}$/.test(state.ownerId || "") ? state : null;
-    }
-    function reminderStaff(member, ticket) {
+    function reminderStaff(member, ticket, channel) {
       if (!member || member.id === ticket.ownerId || member.user?.bot) return false;
-      return isVerificationStaff(member) || isTicketSupport(member) ||
-        (["purchase", "cashout"].includes(ticket.type) && member.roles?.cache?.has(SELLER_ROLE_ID));
+      if (!channel.permissionsFor(member)?.has([PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages])) return false;
+      return isVerificationStaff(member) || isTicketSupport(member) || member.id === ticket.claimedBy || member.id === ticket.sellerId || (ticket.panel === 'duo' && PERSONAL_SELLER_IDS.includes(member.id)) || (['purchase','cashout'].includes(ticket.type) && member.roles.cache.has(SELLER_ROLE_ID));
     }
-    function queueBuyerReminder(id, fn) {
-      const task = (buyerReminderQueues.get(id) || Promise.resolve()).catch(() => {}).then(fn)
-        .catch(error => console.warn("[AUTO TICKET REMINDER]", id, error.message));
-      buyerReminderQueues.set(id, task);
-      void task.finally(() => { if (buyerReminderQueues.get(id) === task) buyerReminderQueues.delete(id); });
-      return task;
+    function reminderText(m) {
+      const parts = [m.content, ...m.embeds.map(e => `${e.title || ''}\n${e.description || ''}`)];
+      function walk(c) { if (c.content) parts.push(c.content); if (c.data?.content) parts.push(c.data.content); for (const x of c.components || []) walk(x); if(c.accessory) walk(c.accessory); }
+      for (const c of m.components) walk(c);
+      return parts.join('\n');
     }
-    function armBuyerReminder(channelId, state, delay) {
-      if (state.timer) clearTimeout(state.timer);
-      state.timer = setTimeout(() => void queueBuyerReminder(channelId, () => deliverBuyerReminder(channelId, state)), Math.max(0, delay));
-      state.timer.unref?.();
-    }
-    function beginBuyerReminder(channelId, buyerId, message) {
-      const state = {buyerId, messageId:message.id, startedAt:message.createdTimestamp, sent:false};
-      buyerReminderStates.set(channelId,state);
-      armBuyerReminder(channelId,state,state.startedAt + buyerReminderWait - Date.now());
-    }
-    function reminderHistoryBoundary(message, buyerId) {
-      if (message.author.id === buyerId) return true;
-      if (message.author.id !== client.user.id) return false;
-      return message.embeds.some(e => {
-        const title = String(e.title || "").toLowerCase();
-        return title === "ticket closed" || title === "ticket reopened" ||
-          (title === "ticket reminder" && message.mentions.users.has(buyerId));
-      });
-    }
-    async function deliverBuyerReminder(channelId, state) {
-      if (buyerReminderStates.get(channelId) !== state || state.sent) return;
+    async function checkTicketReminder(channel) {
+      if (reminderBusy.has(channel.id)) return;
+      reminderBusy.add(channel.id);
       try {
-        const channel = await client.channels.fetch(channelId, {force:true});
-        const ticket = await reminderTicketState(channel);
-        if (!ticket || ticket.ownerId !== state.buyerId) return cancelBuyerReminder(channelId);
-        const buyer = await channel.guild.members.fetch(state.buyerId);
-        if (buyer.user.bot || !channel.permissionsFor(buyer)?.has([PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages])) return cancelBuyerReminder(channelId);
-        // A recent owner reply, earlier reminder, or close/reopen cancels this countdown.
-        // Skip rather than guessing when the history window no longer contains the anchor.
+        const ticket = await ticketModule.getVouchTicket(channel);
+        if (!ticket || ticket.deleted || ticket.status !== 'open' || ticket.channelId !== channel.id) return;
+        const buyer = await channel.guild.members.fetch(ticket.ownerId).catch(()=>null);
+        if (!buyer || buyer.user.bot || !channel.permissionsFor(buyer)?.has([PermissionFlagsBits.ViewChannel,PermissionFlagsBits.SendMessages])) return;
         const recent = await channel.messages.fetch({limit:100,cache:false});
-        if (!recent.has(state.messageId) || recent.some(m => BigInt(m.id)>BigInt(state.messageId) && reminderHistoryBoundary(m,state.buyerId))) return cancelBuyerReminder(channelId);
-        if (buyerReminderStates.get(channelId) !== state || state.sent) return;
-        const embed = whiteEmbed("Ticket Reminder", `Please respond to your open ticket when you have a chance so our staff can assist you.\n\n[Return to your ticket](https://discord.com/channels/${channel.guild.id}/${channel.id})\n\nThank you for your patience!`).setTimestamp();
-        await channel.send({content:`<@${buyer.id}>`,embeds:[embed],allowedMentions:{parse:[],users:[buyer.id]}});
-        state.sent = true;
-        console.log("[AUTO TICKET REMINDER] Sent",channelId,buyer.id);
-        await buyer.send({embeds:[embed],allowedMentions:NONE}).catch(error => console.warn("[AUTO TICKET REMINDER] DM failed:",error.code || error.message));
-      } catch(error) {
-        console.warn("[AUTO TICKET REMINDER] Delivery failed:",channelId,error.code || error.message);
-        if (buyerReminderStates.get(channelId)!==state || state.sent) return;
-        if ([10003,10007,10008,50001,50013].includes(Number(error.code))) return cancelBuyerReminder(channelId);
-        if (Date.now()-state.startedAt > buyerReminderRecoveryWindow) return cancelBuyerReminder(channelId);
-        armBuyerReminder(channelId,state,5*60*1000);
-      }
-    }
-    client.on(Events.MessageCreate, message => {
-      if (!message.guild || message.author.bot || !isPurchaseReminderChannel(message.channel)) return;
-      const id=message.channel.id;
-      if (buyerReminderStates.get(id)?.buyerId===message.author.id) cancelBuyerReminder(id);
-      if (/^[,!/]/.test(message.content.trim())) {
-        if (/^,(?:close|delete)(?:\s|$)/i.test(message.content.trim()) && (isVerificationStaff(message.member) || isTicketSupport(message.member) || message.member?.roles?.cache?.has(SELLER_ROLE_ID))) cancelBuyerReminder(id);
-        return;
-      }
-      // Only the actual opener's response cancels a reminder; eligible staff start it.
-      if (!isVerificationStaff(message.member) && !isTicketSupport(message.member) && !message.member?.roles?.cache?.has(SELLER_ROLE_ID)) return;
-      void queueBuyerReminder(id,async()=>{
-        const existing=buyerReminderStates.get(id);
-        if (existing?.buyerId===message.author.id) return cancelBuyerReminder(id);
-        if (existing) return;
-        const ticket=await reminderTicketState(message.channel);
-        if (!ticket || !reminderStaff(message.member,ticket)) return;
-        beginBuyerReminder(id,ticket.ownerId,message);
-      });
-    });
-    client.on(Events.ChannelDelete, channel => cancelBuyerReminder(channel.id));
-    client.on(Events.ChannelUpdate, (oldChannel,newChannel) => {
-      if (!isPurchaseReminderChannel(newChannel)) cancelBuyerReminder(newChannel.id);
-    });
-    // Restore recent pending reminders without repeatedly pinging existing conversations.
-    client.once(Events.ClientReady, () => {
-      void (async()=>{
-        if (!GUILD_ID) return;
-        const guild=await client.guilds.fetch(GUILD_ID);
-        const channels=await guild.channels.fetch();
-        let recovered=0;
-        for (const channel of channels.values()) {
-          if (!isPurchaseReminderChannel(channel)) continue;
-          await queueBuyerReminder(channel.id,async()=>{
-            if (buyerReminderStates.has(channel.id)) return;
-            const ticket=await reminderTicketState(channel);
-            if (!ticket) return;
-            const messages=await channel.messages.fetch({limit:100,cache:false});
-            const ordered=[...messages.values()].sort((a,b)=>BigInt(a.id)<BigInt(b.id)?1:-1);
-            let candidate=null, boundary=messages.size<100, alreadyReminded=false;
-            for (const m of ordered) {
-              if (reminderHistoryBoundary(m,ticket.ownerId)) {
-                boundary=true;
-                // A previous reminder remains the last response in this conversation.
-                alreadyReminded=m.author.id===client.user.id && m.embeds.some(e=>String(e.title||"").toLowerCase()==="ticket reminder");
-                break;
-              }
-              if (Date.now()-m.createdTimestamp>buyerReminderRecoveryWindow) { boundary=true;break; }
-              if (m.author.bot || /^[,!/]/.test(m.content.trim())) continue;
-              const member=m.member || await guild.members.fetch(m.author.id).catch(()=>null);
-              if (reminderStaff(member,ticket)) candidate=m;
-            }
-            if (!candidate || !boundary || alreadyReminded || buyerReminderStates.has(channel.id)) return;
-            beginBuyerReminder(channel.id,ticket.ownerId,candidate);recovered++;
-          });
+        const ordered = [...recent.values()].sort((a,b)=>BigInt(a.id)>BigInt(b.id)?-1:1);
+        let side = null, anchor = null, boundary = recent.size < 100;
+        for (const m of ordered) {
+          if (m.author.bot) {
+            if (m.author.id !== client.user.id) continue;
+            const t = reminderText(m);
+            if (/\b(?:ticket reminder|staff response reminder|ticket closed|ticket reopened)\b/i.test(t)) { boundary=true; break; }
+            if (m.id === ticket.controlMessageId) { if (!side || side==='staff') {side='staff';anchor=m;} boundary=true;break; }
+            continue;
+          }
+          if (/^[,!/]/.test(m.content.trim())) continue;
+          const member = m.member || await channel.guild.members.fetch(m.author.id).catch(()=>null);
+          const next = m.author.id === buyer.id ? 'staff' : reminderStaff(member,ticket,channel) ? 'client' : null;
+          if (!next) continue;
+          if (side && next !== side) {boundary=true;break;}
+          side=next;anchor=m;
         }
-        console.log(`[AUTO TICKET REMINDER] Restored ${recovered} recent pending reminders.`);
-      })().catch(error=>console.warn("[AUTO TICKET REMINDER] Recovery:",error.message));
-    });
+        if (!boundary || !anchor || Date.now()-anchor.createdTimestamp < buyerReminderWait || Date.now()-anchor.createdTimestamp > reminderRecoveryWindow) return;
+        const link=`https://discord.com/channels/${channel.guild.id}/${channel.id}`;
+        let ids=[];
+        if (side==='client') ids=[buyer.id];
+        else {
+          const assigned = ticket.claimedBy ? [ticket.claimedBy] : ticket.panel==='duo' ? PERSONAL_SELLER_IDS : ticket.sellerId ? [ticket.sellerId] : [];
+          for (const id of assigned) {const member=await channel.guild.members.fetch(id).catch(()=>null);if(reminderStaff(member,ticket,channel))ids.push(id);}
+          if (!ids.length) {
+            const members=await channel.guild.members.fetch();
+            ids=[...members.values()].filter(m=>reminderStaff(m,ticket,channel)).map(m=>m.id).slice(0,30);
+          }
+        }
+        if (!ids.length) return;
+        // Recheck after member lookups to avoid sending against a new response or closed ticket.
+        const current=await ticketModule.getVouchTicket(channel);
+        if (!current || current.status!=='open' || current.deleted || current.claimedBy!==ticket.claimedBy || current.sellerId!==ticket.sellerId) return;
+        const latest=await channel.messages.fetch({limit:1,cache:false});
+        if (latest.first()?.id !== ordered[0]?.id) return;
+        const title=side==='client'?'Ticket Reminder':'Staff Response Reminder';
+        const note=side==='client'?'Please respond to your open ticket when you have a chance so our staff can assist you.':'A client has been waiting for a response for at least 30 minutes. Please assist them when available.';
+        const embed=whiteEmbed(title,`${note}\n\n[Return to your ticket](${link})`).setTimestamp();
+        await channel.send({content:ids.map(id=>`<@${id}>`).join(' '),embeds:[embed],allowedMentions:{parse:[],users:ids}});
+        if(side==='client') await buyer.send({embeds:[embed],allowedMentions:NONE}).catch(e=>console.warn('[AUTO TICKET REMINDER] DM failed:',e.code||e.message));
+      } catch(e) { console.warn('[AUTO TICKET REMINDER]',channel.id,e.message); }
+      finally { reminderBusy.delete(channel.id); }
+    }
+    let reminderScanRunning=false;
+    async function scanTicketReminders() {
+      if(reminderScanRunning || !client.isReady() || !GUILD_ID) return;
+      reminderScanRunning=true;
+      try { const guild=await client.guilds.fetch(GUILD_ID);const channels=await guild.channels.fetch();for(const channel of channels.values()) if(isPurchaseReminderChannel(channel)) await checkTicketReminder(channel); }
+      catch(e){console.warn('[AUTO TICKET REMINDER] Scan:',e.message);}
+      finally{reminderScanRunning=false;}
+    }
+    client.once(Events.ClientReady,()=>{void scanTicketReminders();const timer=setInterval(()=>void scanTicketReminders(),60000);timer.unref?.();});
 
     async function sendVouchReminder(message, target, type) {
       await message.channel.send(panelFooterPayload({
@@ -5831,7 +5784,7 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
         ["Giveaways", [",winner @user", "/giveaway start", "/giveaway end", "/giveaway reroll", "/giveaway cancel", "/giveaway list", "/giveaway refresh"]],
         ["Utilities", ["/timer create", "/timer list", "/timer cancel", "/calculator"]],
         ["Vouch Tutorial Commands", [",vouch", ...Object.keys(VOUCH_TUTORIAL_COMMANDS)]],
-        ["Panel & Vouch Maintenance", [",refreshall", ",fixemojis", ",refreshquestions", ",refreshwelcome", "/refreshvouches", ",clearvouchhearts", ",loyaltut"]],
+        ["Panel & Vouch Maintenance", [",divider", ",refreshall", ",fixemojis", ",refreshquestions", ",refreshwelcome", "/refreshvouches", ",clearvouchhearts", ",loyaltut"]],
         ["Vouch Reminder Commands", [",r @user r", ",r @user rmarket", ",r @user rinv", ",r @user rgive", ",r @user rconv", ",r @user rmm", ",r @user rall"]],
         ["Moderation & verification", [",r @user softban reason", ",r @user unsoftban", ",r @user c", ",appealpanel", ",softbanpanel", ",vclose", ",vcancel"]],
         ["Self Role Commands", [...Object.keys(ROLE_COMMANDS), ",refreshroles", ",fixroles", "!ranked"]],
@@ -7864,6 +7817,14 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
           if ([",loyaltut", ",loyaltutorial"].includes(cmd)) return await handleLoyalTutorial(message);
           if ([",refreshquestions", ",fixquestions"].includes(cmd)) return await handleRefreshQuestions(message);
           if ([",refreshwelcome", ",fixwelcome"].includes(cmd)) return await handleRefreshWelcome(message);
+          if (cmd === ",divider") {
+            if (!canBlacklist(message.member)) return message.reply("Only Owner, Admin and Mod can post the divider.");
+            const file=path.join(__dirname,'chuppys-banners','divider.png');
+            const url=chuppysBanner('divider');
+            if(!url)return message.reply('Upload divider.png to chuppys-banners first.');
+            await message.channel.send(fs.existsSync(file)?{files:[{attachment:file,name:'divider.png'}],allowedMentions:NONE}:{content:url,allowedMentions:NONE});
+            await deleteCommandMessage(message);return;
+          }
           if ([",refreshall", ",refresheverything", ",fixall", ",fixemojis"].includes(cmd)) return await handleRefreshAll(message);
           if (/^,(?:rules|refreshrules)(?:\s|$)/i.test(raw)) return await handleMainRulesRefresh(message, raw);
           if (cmd === ",sellerrules") return await handleSellerRules(message);
