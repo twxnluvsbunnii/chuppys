@@ -202,6 +202,8 @@ function recoverVouchComponents(parts,record){
 
 async function refreshOneVouch(message){
  if(message.author?.id!==message.client.user.id)return {changed:false,issues:[]};
+ const candidate=message.embeds.some(e=>isVouchTitle(e.title)) || (message.nativeThemeRawComponents||message.components||[]).some(c=>{const j=c.toJSON?.()||c;return j.type===17&&(j.components||[]).some(x=>x.type===10&&isVouchTitle(String(x.content||'').replace(/^[*#\s]+|[*\s]+$/g,'')));});
+ if(!candidate&&!recoveryRows.has(message.id))return {changed:false,issues:[]};
  const route=`/channels/${message.channelId}/messages/${message.id}`;
  const live=await message.client.rest.get(route);
  const raw=JSON.parse(JSON.stringify(live.components||[]));
@@ -209,6 +211,7 @@ async function refreshOneVouch(message){
  const divider=url=>/^(?:chuppys-banner-)?(?:dividerclear|dividerskinnyclear|dividerskinny|divider)\.png$/i.test(imageName(url));
  const footer='-# chuppy’s market';
  // Restore mention resolution from the original raw text, even when Discord's mention cache is empty.
+ const originalRaw=JSON.stringify(raw);
  const record=recoveryRows.get(message.id);
  if(record)recoverVouchComponents(raw,record);
  const mentionSource=JSON.stringify([raw,message.content,message.embeds.map(e=>e.toJSON()),record?`<@${record.client}> <@${record.seller}>`:'']);
@@ -219,7 +222,7 @@ async function refreshOneVouch(message){
  if(message.flags?.has(32768)){
   const containers=raw.filter(c=>c.type===17 && (c.components||[]).some(x=>x.type===10 && isVouchTitle(String(x.content||'').replace(/^[*#\s]+|[*\s]+$/g,''))));
   if(containers.length!==1)return {changed:false,issues:[]};
-  const before=JSON.stringify(raw), c=containers[0];
+  const before=originalRaw, c=containers[0];
   delete c.accent_color;
   c.components=c.components.flatMap(x=>{
    if(x.type!==12)return [x];
@@ -232,7 +235,7 @@ async function refreshOneVouch(message){
    if(i>=0)parts.splice(i,1,{type:9,components:[parts[i]],accessory:{type:11,media:{url:cat}}});
   }
   if(parts.at(-1)?.type===10&&parts.at(-1).content===footer&&parts.at(-2)?.type!==14)parts.splice(parts.length-1,0,{type:14,divider:true,spacing:1});
-  if(JSON.stringify(raw)===before&&!users.length&&!roles.length)return {changed:false,issues:[]};
+  if(JSON.stringify(raw)===before&&users.every(id=>(live.mentions||[]).some(u=>u.id===id))&&roles.every(id=>(live.mention_roles||[]).includes(id)))return {changed:false,issues:[]};
   await message.client.rest.patch(route,{body:{components:raw,allowed_mentions:noMentions}});
   return {changed:true,issues:[]};
  }
@@ -263,6 +266,7 @@ async function refreshGuildVouches(guild,chosenId,resume){
  const fs=require('node:fs'),path=require('node:path');
  const footerPath=['chuppys-footer.png','chuppys-vouch-brand.png','portfolio-footer.png'].map(n=>path.join(__dirname,n)).find(p=>fs.existsSync(p));
  refreshing=true;
+ console.log("[VOUCH REFRESH] Started",guild.id,chosenId||"both channels");
  let updated=0,skipped=0,failed=0,review=0,added=0,removed=0;const errors=[];
  const deadline=Date.now()+9*60*1000;
  const result=(extra='')=>({updated,failed,text:`Vouches: ${updated} updated, ${skipped} unchanged, ${review} need review, ${failed} failed.${extra}${errors.length?'\n'+errors.join('\n'):''}`});
@@ -294,7 +298,7 @@ async function refreshGuildVouches(guild,chosenId,resume){
    }catch(e){failed++;console.warn('[VOUCH REFRESH CHANNEL]',id,e.stack||e.message);if(errors.length<3)errors.push(`<#${id}> — ${safeText(e.message,120)}`);}
   }
   return result();
- }finally{refreshing=false;}
+ }finally{refreshing=false;console.log("[VOUCH REFRESH] Finished",{updated,skipped,failed,review});}
 }
 
 async function registerVouch(client){
@@ -423,6 +427,7 @@ async function getDestinationChannel(interaction,sellerId,type){
 async function submitVouch(interaction){
  try{
   if(!interaction.inGuild())return replyPrivate(interaction,"You can only submit vouches inside the server.");
+  console.log("[VOUCH] Submission started",interaction.id,interaction.user.id);
   await interaction.deferReply({flags:EPHEMERAL});
   const member=await interaction.guild.members.fetch({user:interaction.user.id,force:true});
   if(!member)throw new Error("I couldn't verify your server membership.");
@@ -439,13 +444,20 @@ async function submitVouch(interaction){
    if(vouchType==="middleman"){data.trade=details;data.feedback=o.getString("feedback")?.trim()||null;}
   const seller=validateVouch(data),channel=await getDestinationChannel(interaction,sellerId,vouchType);
 
-  const message=await channel.send(buildVouchMessagePayload(data,sellerId));
+  const e=makeVouchEmbed(data).toJSON();
+  const message=await channel.send({flags:32768,nonce:interaction.id,enforceNonce:true,components:[{type:10,content:`<@${sellerId}>`},{type:17,components:[{type:10,content:'**NEW VOUCH**'},{type:14,divider:true,spacing:1},{type:9,components:[{type:10,content:e.description}],accessory:{type:11,media:{url:'https://cdn.discordapp.com/emojis/1586180412114341918.png'}}},{type:12,items:[{media:{url:data.proof.url}}]},{type:10,content:`<t:${Math.floor(Date.now()/1000)}:F>`},{type:14,divider:true,spacing:1},{type:10,content:'-# chuppy’s market'}]}],allowedMentions:{parse:[],users:[sellerId,data.userId]}});
+  // Confirm the actual persisted Discord message before reporting success.
+  const route=`/channels/${channel.id}/messages/${message.id}`;
+  const live=await interaction.client.rest.get(route);
+  if(live.author?.id!==interaction.client.user.id || !JSON.stringify(live.components||[]).includes('NEW VOUCH'))throw Error('Discord did not return the expected vouch. Staff should check message '+message.id+' before retrying.');
+  console.log('[VOUCH VERIFIED]',message.id,message.url);
+  const timer=setTimeout(async()=>{try{const current=await interaction.client.rest.get(route);console.log('[VOUCH FOLLOWUP]',message.id,JSON.stringify(current.components||[]).includes('NEW VOUCH')?'present':'content changed');}catch(e){console.warn('[VOUCH FOLLOWUP MISSING]',message.id,e.code,e.message);}},15000);timer.unref?.();
   const typeName=getVouchTypeName(vouchType,data.transaction);
   console.log(`[VOUCH] ${typeName} posted: ${message.id} | Channel: ${channel.id} | Submitted by: ${interaction.user.id} | Recipient: ${sellerId}`);
 
   
 
-  await replyPrivate(interaction,`Your **${typeName}** vouch for ${seller.name} was submitted successfully!\n\n**Sent to:** <#${channel.id}>`).catch(error=>console.warn("[VOUCH] Confirmation failed:",error));
+  await replyPrivate(interaction,`Your **${typeName}** vouch for ${seller.name} was submitted successfully!\n\n**Sent to:** <#${channel.id}>\n[View your vouch](${message.url})`).catch(error=>console.warn("[VOUCH] Confirmation failed:",error));
 
    const recipientIds=getSeller(sellerId)?.personal?SPECIAL_HOSTS.map(s=>s.id):[sellerId];
    await Promise.all([...new Set(recipientIds)].map(async id=>{
