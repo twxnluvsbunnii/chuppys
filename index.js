@@ -1115,6 +1115,11 @@ function bannerMedia(url) { return {type:12,items:[{media:{url}}]}; }
             const users=[...new Set([...JSON.stringify(body.components).matchAll(/<@!?(\d{17,20})>/g)].map(m=>m[1]))];
             if(users.length<=100)body.allowed_mentions={...body.allowed_mentions,parse:[],users,replied_user:false};
           }
+          // Preserve the requested cat bullets on the main rules panel only.
+          for(const c of body.components||[])if(c.type===17&&c.components?.some(x=>x.type===10&&x.content==='**.gg/chuppys rules**')){
+            const ruleText=c.components.find(x=>x.type===10&&x.content?.includes('Any racism or homophobia is prohibited'));
+            if(ruleText)ruleText.content=SERVER_RULES.map(r=>'<:chuppycat:1586180412114341918> '+r).join('\n\n');
+          }
           const bannerNames = [...new Set([...JSON.stringify(body.components || []).matchAll(/attachment:\/\/chuppys-banner-([a-z]+)\.png/g)].map(m=>m[1]))];
           if (bannerNames.length) {
             const files = [...(this.options.files || [])];
@@ -2658,54 +2663,34 @@ function bannerMedia(url) { return {type:12,items:[{media:{url}}]}; }
       catch { return false; }
     }
 
+    const SERVER_RULES = [
+  "Any racism or homophobia is prohibited in this server. You will be warned once, if you break it again you will be **banned from this server**",
+  "Bullying/harassment is prohibited in this server. If you’re caught bullying or harassing someone you will be automatically **banned with no warning**",
+  "Do not promote or advertise any other server or your own businesses. If caught doing it, then you will be **banned without any warning**",
+  "Pic perms will be granted to only loyal customers or those with buyer roles. If you’re caught going against pic perm rules, then you will be **banned from this server**",
+  "Do not leak or send any other persons personal information (doxxing) otherwise you will be permanently **banned from the server with no appeal**",
+  "**Do not** threaten to harm another individual or group of people. **Do not** create, post, solicit, or make attempts to distribute content on Discord that depicts, promotes, or attempts to normalize child sexual abuse",
+  "Do not make sexually explicit content available to anyone under the age of 18. You will be **banned automatically** if caught breaking this rule"
+];
     async function handleMainRulesRefresh(message, raw) {
-      const notice = async content => {
-        const sent = await message.reply({ content, allowedMentions: NONE });
-        const timer = setTimeout(() => void sent.delete().catch(() => {}), 15000);
-        timer.unref?.();
-      };
+      const notice = content => message.reply({content,allowedMentions:NONE});
       if (GUILD_ID && message.guild.id !== GUILD_ID) return;
       if (!canBlacklist(message.member)) return notice("Only Owner, Admin and Mod can refresh the server rules.");
-      if (message.channel.id !== RULES_CHANNEL_ID) return notice(`Run this command in <#${RULES_CHANNEL_ID}>.`);
-      const parsed = raw.match(/^,(?:rules|refreshrules)(?:\s+(\d{17,20}))?$/i);
-      if (!parsed) return notice("Usage: `,rules` or `,rules MESSAGE_ID`");
-      const channel = message.channel;
-      return queuePanelUpdate(channel.id, async () => {
-        let candidates;
-        if (parsed[1]) {
-          const target = await channel.messages.fetch({ message: parsed[1], force: true, cache: false }).catch(() => null);
-          candidates = target && target.author?.id === client.user.id && target.embeds.some(isMainRulesEmbed) ? [target] : [];
-        } else {
-          candidates = await findBotMessages(channel, m => m.embeds.some(isMainRulesEmbed), 50);
-        }
-        if (!candidates.length) {
-          if (parsed[1]) return notice("That rules message could not be found or is not mine.");
-          const existing = await findBotMessages(channel, m => {
-            const raw = m.nativeThemeRawComponents || m.components || [];
-            return raw.some(c => { const j=c.toJSON?.() || c; return j.type===17 && (j.components||[]).some(x=>x.type===10 && isMainRulesEmbed({title:String(x.content||'').replace(/^[*#\s]+|[*\s]+$/g,'')})); });
-          }, 50);
-          if(existing.length) return notice("An existing rules panel was found. No duplicate created.");
-          const file=path.join(__dirname,'server-rules.txt');
-          const rules=fs.existsSync(file)?fs.readFileSync(file,'utf8').trim():String(process.env.SERVER_RULES_TEXT||'').trim();
-          if(!rules || rules.length>3900) return notice("Upload your original rules as server-rules.txt beside index.js (1–3900 characters), then run ,rules again.");
-          if(!chuppysBanner('rules')) return notice("Upload rules.png to chuppys-banners first.");
-          await channel.send({embeds:[new EmbedBuilder().setTitle('.gg/chuppys rules').setDescription(rules)],allowedMentions:NONE});
-          return notice("Server rules posted.");
-        }
-        if (candidates.length !== 1) return notice("I found multiple rules messages. Copy the original message ID and run `,rules MESSAGE_ID` to choose the correct one.");
-        const target = candidates[0];
-        const matches = target.embeds.map((embed, index) => isMainRulesEmbed(embed) ? index : -1).filter(index => index !== -1);
-        if (matches.length !== 1) return notice("This message contains more than one matching rules embed. No changes were made.");
-        const index = matches[0];
-        const original = target.embeds[index];
-        const embed = restyleLegacyEmbed(original);
-        if (!chuppysBanner('rules')) return notice("Set CHUPPYS_BANNER_BASE_URL before refreshing rules.");
-        if (embed.data.image?.url && isThemeBrandImage(embed.data.image.url)) embed.setImage(null);
-        if (embed.data.footer?.text === BRAND) embed.setFooter(null);
-        const embeds = target.embeds.map((e, i) => i === index ? embed : EmbedBuilder.from(e));
-        const attachments = [...target.attachments.values()].filter(a => !isChuppysFooterName(a.name)).map(a => ({ id: a.id }));
-        await target.edit({embeds, attachments, allowedMentions: NONE});
-        return notice("Server rules refreshed. The original message and all rules were preserved.");
+      const parsed=raw.match(/^,(?:rules|refreshrules)(?:\s+(\d{17,20}))?$/i);
+      if(!parsed)return notice("Usage: ,rules or ,rules MESSAGE_ID");
+      const channel=await message.guild.channels.fetch(RULES_CHANNEL_ID);
+      if(!channel?.messages||!channel.send)return notice("Rules channel unavailable.");
+      return queuePanelUpdate(channel.id,async()=>{
+        const matches=m=>m.author?.id===client.user.id && (m.embeds.some(isMainRulesEmbed)||(m.nativeThemeRawComponents||m.components||[]).some(c=>{const j=c.toJSON?.()||c;return j.type===17&&(j.components||[]).some(x=>x.type===10&&isMainRulesEmbed({title:String(x.content||'').replace(/^[*#\s]+|[*\s]+$/g,'')}));}));
+        const candidates=parsed[1]?[await channel.messages.fetch(parsed[1])].filter(matches):await findBotMessages(channel,matches,50);
+        if(parsed[1]&&!candidates.length)return notice("That message is not a recognized rules panel owned by this bot.");
+        if(candidates.length>1)return notice("Multiple rules panels found. Use ,rules MESSAGE_ID.");
+        const url=chuppysBanner('rules');
+        if(!url)return notice("Upload rules.png to chuppys-banners first.");
+        const payload={flags:32768,content:null,embeds:[],components:[{type:17,components:[bannerMedia(url),{type:10,content:'**.gg/chuppys rules**'},{type:14,divider:true,spacing:1},{type:10,content:SERVER_RULES.map(r=>'<:chuppycat:1586180412114341918> '+r).join('\n\n')},{type:14,divider:true,spacing:1},{type:10,content:MARKET_FOOTER}]}],allowedMentions:NONE};
+        if(candidates.length)await candidates[0].edit({...payload,attachments:[...candidates[0].attachments.values()].filter(a=>a.name!=='chuppys-banner-rules.png').map(a=>({id:a.id}))});
+        else await channel.send(payload);
+        return notice(candidates.length?'Server rules updated.':'Server rules posted.');
       });
     }
 
@@ -7188,7 +7173,7 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
       Events.InteractionCreate,
 
       async interaction => {
-        if(interaction.isChatInputCommand() && (stickyCommands.some(c=>c.name===interaction.commandName)||["vouch","refreshvouches"].includes(interaction.commandName)))return;
+        if(interaction.isChatInputCommand() && (stickyCommands.some(c=>c.name===interaction.commandName)||["vouch","refreshvouches","assistvouch","completevouch"].includes(interaction.commandName)))return;
 
         // Jay's Digital Shop service-ticket button.
         if (interaction.isButton() && interaction.customId === "jays_digital_service_ticket") {
