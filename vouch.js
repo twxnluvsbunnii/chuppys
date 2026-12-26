@@ -202,7 +202,9 @@ function recoverVouchComponents(parts,record){
 
 async function refreshOneVouch(message){
  if(message.author?.id!==message.client.user.id)return {changed:false,issues:[]};
- const raw=(message.nativeThemeRawComponents||message.components||[]).map(c=>c.toJSON?.()||c);
+ const route=`/channels/${message.channelId}/messages/${message.id}`;
+ const live=await message.client.rest.get(route);
+ const raw=JSON.parse(JSON.stringify(live.components||[]));
  const cat='https://cdn.discordapp.com/emojis/1586180412114341918.png';
  const divider=url=>/^(?:chuppys-banner-)?(?:dividerclear|dividerskinnyclear|dividerskinny|divider)\.png$/i.test(imageName(url));
  const footer='-# chuppy’s market';
@@ -210,11 +212,10 @@ async function refreshOneVouch(message){
  const record=recoveryRows.get(message.id);
  if(record)recoverVouchComponents(raw,record);
  const mentionSource=JSON.stringify([raw,message.content,message.embeds.map(e=>e.toJSON()),record?`<@${record.client}> <@${record.seller}>`:'']);
- const users=[...new Set([...mentionSource.matchAll(/<@!?(\d{17,20})>/g)].map(m=>m[1]))];
- const roles=[...new Set([...mentionSource.matchAll(/<@&(\d{17,20})>/g)].map(m=>m[1]))];
+ const users=[...new Set([...mentionSource.matchAll(/<@!?(\d{17,20})>/g)].map(m=>m[1]).concat((live.mentions||[]).map(u=>u.id)))];
+ const roles=[...new Set([...mentionSource.matchAll(/<@&(\d{17,20})>/g)].map(m=>m[1]).concat(live.mention_roles||[]))];
  if(users.length>100||roles.length>100)return {changed:false,issues:['Mention limit exceeded; left intact']};
  const noMentions={parse:[],users,roles,replied_user:false};
- const route=`/channels/${message.channelId}/messages/${message.id}`;
  if(message.flags?.has(32768)){
   const containers=raw.filter(c=>c.type===17 && (c.components||[]).some(x=>x.type===10 && isVouchTitle(String(x.content||'').replace(/^[*#\s]+|[*\s]+$/g,''))));
   if(containers.length!==1)return {changed:false,issues:[]};
