@@ -2640,7 +2640,7 @@ function bannerMedia(url) { return {type:12,items:[{media:{url}}]}; }
 
     // Refresh the existing main server rules without reposting or rewriting the rules.
     function isMainRulesEmbed(embed) {
-      return String(embed?.title || "").replace(/<a?:[A-Za-z0-9_]+:\d+>/g, "").trim().toLowerCase() === ".gg/chuppys rules";
+      return /^(?:\.gg\/chuppys|chuppy[’']s market) rules$/i.test(String(embed?.title || "").replace(/<a?:[A-Za-z0-9_]+:\d+>/g, "").trim());
     }
 
     function isChuppysFooterName(name) {
@@ -2674,7 +2674,20 @@ function bannerMedia(url) { return {type:12,items:[{media:{url}}]}; }
         } else {
           candidates = await findBotMessages(channel, m => m.embeds.some(isMainRulesEmbed), 50);
         }
-        if (!candidates.length) return notice("I could not find my original .gg/chuppys rules embed. Copy its message ID and run `,rules MESSAGE_ID`. I will not create a duplicate or edit someone else's message.");
+        if (!candidates.length) {
+          if (parsed[1]) return notice("That rules message could not be found or is not mine.");
+          const existing = await findBotMessages(channel, m => {
+            const raw = m.nativeThemeRawComponents || m.components || [];
+            return raw.some(c => { const j=c.toJSON?.() || c; return j.type===17 && (j.components||[]).some(x=>x.type===10 && isMainRulesEmbed({title:String(x.content||'').replace(/^[*#\s]+|[*\s]+$/g,'')})); });
+          }, 50);
+          if(existing.length) return notice("An existing rules panel was found. No duplicate created.");
+          const file=path.join(__dirname,'server-rules.txt');
+          const rules=fs.existsSync(file)?fs.readFileSync(file,'utf8').trim():String(process.env.SERVER_RULES_TEXT||'').trim();
+          if(!rules || rules.length>3900) return notice("Upload your original rules as server-rules.txt beside index.js (1–3900 characters), then run ,rules again.");
+          if(!chuppysBanner('rules')) return notice("Upload rules.png to chuppys-banners first.");
+          await channel.send({embeds:[new EmbedBuilder().setTitle('.gg/chuppys rules').setDescription(rules)],allowedMentions:NONE});
+          return notice("Server rules posted.");
+        }
         if (candidates.length !== 1) return notice("I found multiple rules messages. Copy the original message ID and run `,rules MESSAGE_ID` to choose the correct one.");
         const target = candidates[0];
         const matches = target.embeds.map((embed, index) => isMainRulesEmbed(embed) ? index : -1).filter(index => index !== -1);
@@ -4233,7 +4246,7 @@ function bannerMedia(url) { return {type:12,items:[{media:{url}}]}; }
         )
       ].join("\n");
 
-      return !/^\s*[,/]/.test(text) && /\bvouch\b/i.test(text);
+      return !/^\s*[,/]/.test(text) && /\bvouch\b/i.test(text) && (isForward(message) || getAttachments(message).length > 0 || /<@!?\d{17,20}>/.test(text));
     }
 
     function vouchDestination(type, message) {
@@ -8687,12 +8700,13 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
         }
 
         try {
+          if (isVouchDivider(message)) return;
           if (looksLikeVouch(message)) {
             await reactToVouch(message);
           }
 
           const moved = AUTO_ROUTE_VOUCHES ? await routeVouch(message) : false;
-          if (!moved && !isVouchDivider(message) && looksLikeVouch(message) &&
+          if (!moved && [PERSONAL_VOUCH_CHANNEL_ID,VOUCH_CHANNEL_ID].includes(message.channel.id) && !isVouchDivider(message) && looksLikeVouch(message) &&
               (isForward(message) || getEmbeds(message).some(e=>isActualVouchTitle(e.title)) || getMoveOrigin(message)) &&
               !vouchDividerPosted.has(message.id)) {
             rememberEvent(vouchDividerPosted, message.id, 3600000);
