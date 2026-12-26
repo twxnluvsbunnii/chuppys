@@ -950,6 +950,7 @@ function bannerMedia(url) { return {type:12,items:[{media:{url}}]}; }
     function marketContainer(c, jay=false) {
       if(c.type!==17 || !Array.isArray(c.components))return c;
       const parts=c.components;
+      if(parts.some(x=>x.type===10 && x.content==='**How to become a Loyal Chuppy**') && !parts.some(x=>x.type===10 && /Check your profile/.test(x.content||'')))return c;
       if(jay || parts.some(x=>x.type===10 && jayBrand(x.content)))return c;
       if(!parts.some(x=>x.type===10))return c;
       const footerIndex=parts.findIndex(x=>x.type===10 && x.content===MARKET_FOOTER);
@@ -976,7 +977,9 @@ function bannerMedia(url) { return {type:12,items:[{media:{url}}]}; }
       const copy = parts.flatMap(x=>x.type===10?[x.content]:x.type===9?(x.components||[]).filter(y=>y.type===10).map(y=>y.content):[]).filter(t=>t && t!==MARKET_FOOTER);
       const heading = String(copy[0]||'').replace(/^[*#\s]+|[*\s]+$/g,'');
       const isVouch = /\bvouch(?:es)?\b/i.test(heading) && !/tutorial|how to|reminder|instructions/i.test(heading);
-      const compact = !isVouch && (/^(?:up for grabs|staff response reminder|ticket reminder|verification ticket|.*confirmation|.*confirmed|.*completed|.*reminder|.*claimed|.*closed|.*reopened)$/i.test(heading) || (!panelBannerKey(heading) && copy.join(' ').length<=350 && !parts.some(x=>x.type===1 && (x.components||[]).some(y=>y.type===3))));
+      // Vouches receive a separate divider on creation; retain existing historical artwork.
+      if(isVouch)return;
+      const compact = !isVouch && (/^2\. Check your profile$/i.test(heading.split("\n")[0]) || /^(?:up for grabs|staff response reminder|ticket reminder|verification ticket|.*confirmation|.*confirmed|.*completed|.*reminder|.*claimed|.*closed|.*reopened)$/i.test(heading) || (!panelBannerKey(heading) && copy.join(' ').length<=350 && !parts.some(x=>x.type===1 && (x.components||[]).some(y=>y.type===3))));
       if(compact){
         const art=/(?:^|[/:])(?:chuppys-banner-)?(?:divider|dividerskinny|dividerclear|dividerskinnyclear)\.png(?:[?#]|$)/i;
         for(let i=parts.length-1;i>=0;i--){const x=parts[i];if(x.type!==12)continue;const items=(x.items||[]).filter(y=>!art.test(y.media?.url||''));if(!items.length)parts.splice(i,1);else if(items.length!==x.items.length)x.items=items;}
@@ -1445,12 +1448,15 @@ function bannerMedia(url) { return {type:12,items:[{media:{url}}]}; }
       const channel = await guild.channels.fetch(LOYAL_TUTORIAL_CHANNEL_ID);
       const files = LOYAL_TUTORIAL_IMAGES.map(name => ({attachment:path.join(__dirname,name),name}));
       if (files.some(file => !fs.existsSync(file.attachment))) throw Error("Upload loyal-tag-settings.jpeg and loyal-tag-profile.jpeg beside index.js first.");
+      const divider = chuppysBanner("dividerclear");
+      if (!divider) throw Error("Upload dividerclear.png to chuppys-banners first.");
       const payload = cleanRolePanel(LOYAL_TUTORIAL_TITLE, `Want the <@&${LOYAL_TAG_ROLE_ID}> role? Rep our server tag!\n\n**1. Equip our tag**\nOpen your Discord profile settings, find **Server Tag**, select **chuppy’s market**, then save your changes.`, [
-        {type:12,items:[{media:{url:`attachment://${LOYAL_TUTORIAL_IMAGES[0]}`}}]},
-        ...(chuppysBanner("dividerclear") ? [bannerMedia(chuppysBanner("dividerclear"))] : [{type:14,divider:true,spacing:1}]),
+        {type:12,items:[{media:{url:`attachment://${LOYAL_TUTORIAL_IMAGES[0]}`}}]}
+      ]);
+      payload.components.push({type:17,components:[bannerMedia(divider)]}, {type:17,components:[
         {type:10,content:`**2. Check your profile**\nKeep the server tag equipped to receive and retain <@&${LOYAL_TAG_ROLE_ID}> automatically. Contact staff if the role does not appear.`},
         {type:12,items:[{media:{url:`attachment://${LOYAL_TUTORIAL_IMAGES[1]}`}}]}
-      ]);
+      ]});
       return upsertBotMessage(channel, post=>rolePanelMatches(post,LOYAL_TUTORIAL_TITLE), {...payload,files,attachments:[]},10);
     }
     // Refresh only recognized loyal/boost announcements in their existing channels.
@@ -1764,7 +1770,7 @@ function bannerMedia(url) { return {type:12,items:[{media:{url}}]}; }
         const rowIds = [...line.matchAll(/<#(\d+)>/g)].map(m=>m[1]);
         return !(rowIds.length && rowIds.every(id=>ids.has(id)) && !line.replace(/<#\d+>|<a?:\w+:\d+>/g, "").trim());
       }).join("\n").trim();
-      const channelRows = links.map(([id]) => `<#${id}>`).join(" ");
+      const channelRows = links.map(([id]) => `<#${id}>`).join("\u2003\u2003");
       return [body, channelRows].filter(Boolean).join("\n\n");
     }
     function makeMemberWelcomeEmbed(memberId, guildName) {
@@ -5391,6 +5397,14 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
             const ordered = [...batch.values()].sort((a,b) => BigInt(a.id)>BigInt(b.id)?-1:1);
             for (const post of ordered) {
               if (post.author?.id !== client.user.id) continue;
+              const raw = (post.nativeThemeRawComponents || post.components || []).map(c=>c.toJSON());
+              if (raw.some(c=>c.type===17) && /welcome to (?:chuppy[’']s market|\.gg\/chuppys)/i.test(JSON.stringify(raw))) {
+                const fix = c => { if(c.type===10 && typeof c.content==='string' && [RULES_CHANNEL_ID,ROLES_CHANNEL_ID,VERIFY_CHANNEL_ID].every(id=>c.content.includes(`<#${id}>`))) c.content=welcomeChannelLinks(c.content); for(const x of c.components||[])fix(x); };
+                const beforeStyle=JSON.stringify(raw); raw.forEach(fix);
+                if(JSON.stringify(raw)===beforeStyle){unchanged++;continue;}
+                try { await client.rest.patch(Routes.channelMessage(channel.id,post.id),{body:{components:raw,allowed_mentions:{parse:[],replied_user:false}}}); updated++; } catch(error){failed++;console.warn('[WELCOME REFRESH]',post.id,error.message);}
+                continue;
+              }
               const matches = post.embeds.map((e,i) => ({e,i})).filter(({e}) => refreshPanelKind(post,e) === "welcome");
               if (matches.length !== 1) continue;
               const {i} = matches[0];
@@ -8644,6 +8658,7 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
     // ============================================================
     // VOUCH REACTIONS / ROUTING / COUNTERS
     // ============================================================
+    const vouchDividerPosted = new Set();
 
     client.on(
       Events.MessageCreate,
@@ -8663,8 +8678,16 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
             await reactToVouch(message);
           }
 
-          if (AUTO_ROUTE_VOUCHES) {
-            await routeVouch(message);
+          const moved = AUTO_ROUTE_VOUCHES ? await routeVouch(message) : false;
+          if (!moved && message.author?.id === client.user.id &&
+              (getEmbeds(message).some(e => isActualVouchTitle(e.title)) || (message.components || []).some(c => (c.components || []).some(x => isActualVouchTitle(String(x.content || x.data?.content || "").replace(/^[*#\s]+|[*\s]+$/g, ""))))) &&
+              !vouchDividerPosted.has(message.id)) {
+            rememberEvent(vouchDividerPosted, message.id, 3600000);
+            const url = chuppysBanner('divider');
+            if (url) {
+              await message.channel.send({flags:32768,components:[{type:17,components:[bannerMedia(url)]}],allowedMentions:NONE})
+                .catch(error => console.warn('[VOUCH DIVIDER]', message.id, error.message));
+            } else console.warn('[VOUCH DIVIDER] Missing dividerclear.png');
           }
 
         } catch (error) {
