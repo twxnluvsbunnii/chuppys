@@ -1117,7 +1117,7 @@ function bannerMedia(url) { return {type:12,items:[{media:{url}}]}; }
           }
           // Preserve the requested cat bullets on the main rules panel only.
           for(const c of body.components||[])if(c.type===17&&c.components?.some(x=>x.type===10&&x.content==='**.gg/chuppys rules**')){
-            const ruleText=c.components.find(x=>x.type===10&&x.content?.includes('Any racism or homophobia is prohibited'));
+            const ruleText=c.components.find(x=>x.type===10&&(x.content?.includes('Discrimination, including racism and homophobia') || x.content?.includes('Any racism or homophobia is prohibited')));
             if(ruleText)ruleText.content=SERVER_RULES.map(r=>'<:chuppycat:1586180412114341918> '+r).join('\n\n');
           }
           const bannerNames = [...new Set([...JSON.stringify(body.components || []).matchAll(/attachment:\/\/chuppys-banner-([a-z]+)\.png/g)].map(m=>m[1]))];
@@ -2664,13 +2664,13 @@ function bannerMedia(url) { return {type:12,items:[{media:{url}}]}; }
     }
 
     const SERVER_RULES = [
-  "Any racism or homophobia is prohibited in this server. You will be warned once, if you break it again you will be **banned from this server**",
-  "Bullying/harassment is prohibited in this server. If you’re caught bullying or harassing someone you will be automatically **banned with no warning**",
-  "Do not promote or advertise any other server or your own businesses. If caught doing it, then you will be **banned without any warning**",
-  "Pic perms will be granted to only loyal customers or those with buyer roles. If you’re caught going against pic perm rules, then you will be **banned from this server**",
-  "Do not leak or send any other persons personal information (doxxing) otherwise you will be permanently **banned from the server with no appeal**",
-  "**Do not** threaten to harm another individual or group of people. **Do not** create, post, solicit, or make attempts to distribute content on Discord that depicts, promotes, or attempts to normalize child sexual abuse",
-  "Do not make sexually explicit content available to anyone under the age of 18. You will be **banned automatically** if caught breaking this rule"
+  "Discrimination, including racism and homophobia, is not tolerated. A first offense will result in a warning; a second offense will result in a **server ban**.",
+  "Treat everyone with respect. Bullying, harassment or targeting other members will result in an **immediate ban without warning**.",
+  "Advertising other servers or personal businesses is not permitted. Unauthorized promotion will result in a **ban without warning**.",
+  "Picture permissions are reserved exclusively for members with the **booster role**. Misusing these permissions or breaking picture rules will result in a **server ban**.",
+  "Respect everyone’s privacy. Sharing or exposing someone’s personal information without permission (doxxing) will result in a **permanent ban with no appeal**.",
+  "Threats of harm against any person or group are prohibited. Creating, sharing, requesting or attempting to distribute content that depicts, promotes or normalizes child sexual abuse is strictly prohibited.",
+  "Never share or make sexually explicit content accessible to anyone under 18. Violating this rule will result in an **immediate ban**."
 ];
     async function handleMainRulesRefresh(message, raw) {
       const notice = content => message.reply({content,allowedMentions:NONE});
@@ -7173,6 +7173,7 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
       Events.InteractionCreate,
 
       async interaction => {
+        if(interaction.customId && /^chuppys_assist_(open|submit):/.test(interaction.customId))return;
         if(interaction.isChatInputCommand() && (stickyCommands.some(c=>c.name===interaction.commandName)||["vouch","refreshvouches","assistvouch","completevouch"].includes(interaction.commandName)))return;
 
         // Jay's Digital Shop service-ticket button.
