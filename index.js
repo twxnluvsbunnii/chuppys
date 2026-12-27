@@ -5769,7 +5769,7 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
     function reminderStaff(member, ticket, channel) {
       if (!member || member.id === ticket.ownerId || member.user?.bot) return false;
       if (!channel.permissionsFor(member)?.has([PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages])) return false;
-      return member.roles.cache.has("1569700739289186396") || isVerificationStaff(member) || isTicketSupport(member) || member.id === ticket.claimedBy || member.id === ticket.sellerId || (ticket.panel === 'duo' && (PERSONAL_SELLER_IDS.includes(member.id) || member.id === '1528156802884305018')) || (['purchase','cashout'].includes(ticket.type) && member.roles.cache.has(SELLER_ROLE_ID));
+      return member.roles.cache.has("1569700739289186396") || isVerificationStaff(member) || isTicketSupport(member) || member.id === ticket.claimedBy || member.id === ticket.sellerId || (ticket.panel === 'duo' && PERSONAL_SELLER_IDS.includes(member.id)) || (['purchase','cashout'].includes(ticket.type) && member.roles.cache.has(SELLER_ROLE_ID));
     }
     function reminderText(m) {
       const parts = [m.content, ...m.embeds.map(e => `${e.title || ''}\n${e.description || ''}`)];
