@@ -874,6 +874,7 @@
     function catThumbnail(c) {
       if(c.type!==17 || !Array.isArray(c.components))return;
       const parts=c.components;
+      if(parts.some(x=>x.type===10 && x.content==='**baddies proxy selling**'))return;
       if(parts.some(x=>x.type===9 && x.accessory?.type===11 && x.accessory.media?.url?.includes('/emojis/1586180412114341918.')))return;
       const count=x=>1+(x.components||[]).reduce((n,y)=>n+count(y),0)+(x.accessory?count(x.accessory):0);
       if(count(c)>36)return;
@@ -975,6 +976,7 @@ function bannerMedia(url) { return {type:12,items:[{media:{url}}]}; }
       const parts=c.components;
       if(!parts.some(x=>x.type===10 || x.type===9) || parts.some(x=>x.type===10 && jayBrand(x.content)))return;
       const copy = parts.flatMap(x=>x.type===10?[x.content]:x.type===9?(x.components||[]).filter(y=>y.type===10).map(y=>y.content):[]).filter(t=>t && t!==MARKET_FOOTER);
+      if(parts.some(x=>x.type===10 && x.content==='**baddies proxy selling**'))return;
       const heading = String(copy[0]||'').replace(/^[*#\s]+|[*\s]+$/g,'');
       const isVouch = /\bvouch(?:es)?\b/i.test(heading) && !/tutorial|how to|reminder|instructions/i.test(heading);
       if(isVouch){
@@ -5757,7 +5759,7 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
 
 
     // Two-way reminders. Discord history is the durable reminder ledger.
-    const buyerReminderWait = 30 * 60 * 1000;
+    const buyerReminderWait = 45 * 60 * 1000;
     const reminderRecoveryWindow = 24 * 60 * 60 * 1000;
     const reminderBusy = new Set();
     function cancelBuyerReminder(id) { /* Manual reminders are recorded in channel history. */ }
@@ -5767,7 +5769,7 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
     function reminderStaff(member, ticket, channel) {
       if (!member || member.id === ticket.ownerId || member.user?.bot) return false;
       if (!channel.permissionsFor(member)?.has([PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages])) return false;
-      return member.roles.cache.has("1569700739289186396") || isVerificationStaff(member) || isTicketSupport(member) || member.id === ticket.claimedBy || member.id === ticket.sellerId || (ticket.panel === 'duo' && PERSONAL_SELLER_IDS.includes(member.id)) || (['purchase','cashout'].includes(ticket.type) && member.roles.cache.has(SELLER_ROLE_ID));
+      return member.roles.cache.has("1569700739289186396") || isVerificationStaff(member) || isTicketSupport(member) || member.id === ticket.claimedBy || member.id === ticket.sellerId || (ticket.panel === 'duo' && (PERSONAL_SELLER_IDS.includes(member.id) || member.id === '1528156802884305018')) || (['purchase','cashout'].includes(ticket.type) && member.roles.cache.has(SELLER_ROLE_ID));
     }
     function reminderText(m) {
       const parts = [m.content, ...m.embeds.map(e => `${e.title || ''}\n${e.description || ''}`)];
@@ -5813,7 +5815,7 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
         const latest=await channel.messages.fetch({limit:1,cache:false});
         if (latest.first()?.id !== ordered[0]?.id) return;
         const title=side==='client'?'Ticket Reminder':'Staff Response Reminder';
-        const note=side==='client'?'Please respond to your open ticket when you have a chance so our staff can assist you.':'A client has been waiting for a response for at least 30 minutes. Please assist them when available.';
+        const note=side==='client'?'Please respond to your open ticket when you have a chance so our staff can assist you.':'A client has been waiting for a response for at least 45 minutes. Please assist them when available.';
         const embed=whiteEmbed(title,`${note}\n\n[Return to your ticket](${link})`).setTimestamp();
         await channel.send({content:side==='staff'?roleIds.map(id=>`<@&${id}>`).join(' '):ids.map(id=>`<@${id}>`).join(' '),embeds:[embed],allowedMentions:{parse:[],users:ids,roles:roleIds}});
         if(side==='client') await buyer.send({embeds:[embed],allowedMentions:NONE}).catch(e=>console.warn('[AUTO TICKET REMINDER] DM failed:',e.code||e.message));
@@ -5863,7 +5865,7 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
         ["Giveaways", [",winner @user", "/giveaway start", "/giveaway end", "/giveaway reroll", "/giveaway cancel", "/giveaway list", "/giveaway refresh"]],
         ["Utilities", ["/timer create", "/timer list", "/timer cancel", "/calculator"]],
         ["Vouch Tutorial Commands", [",vouch", ...Object.keys(VOUCH_TUTORIAL_COMMANDS)]],
-        ["Panel & Vouch Maintenance", [",divider", ",divider1", ",refreshall", ",fixemojis", ",refreshquestions", ",refreshwelcome", "/refreshvouches", ",clearvouchhearts", ",loyaltut"]],
+        ["Panel & Vouch Maintenance", [",proxy", ",divider", ",divider1", ",refreshall", ",fixemojis", ",refreshquestions", ",refreshwelcome", "/refreshvouches", ",clearvouchhearts", ",loyaltut"]],
         ["Vouch Reminder Commands", [",r @user r", ",r @user rmarket", ",r @user rinv", ",r @user rgive", ",r @user rconv", ",r @user rmm", ",r @user rall"]],
         ["Moderation & verification", [",r @user softban reason", ",r @user unsoftban", ",r @user c", ",appealpanel", ",softbanpanel", ",vclose", ",vcancel"]],
         ["Self Role Commands", [...Object.keys(ROLE_COMMANDS), ",refreshroles", ",fixroles", "!ranked"]],
@@ -7897,6 +7899,13 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
           if ([",loyaltut", ",loyaltutorial"].includes(cmd)) return await handleLoyalTutorial(message);
           if ([",refreshquestions", ",fixquestions"].includes(cmd)) return await handleRefreshQuestions(message);
           if ([",refreshwelcome", ",fixwelcome"].includes(cmd)) return await handleRefreshWelcome(message);
+          if (cmd === ",proxy") {
+            if (!canBlacklist(message.member)) return message.reply("Only Owner, Admin and Mod can post this panel.");
+            const url = chuppysBanner('roles');
+            if (!url) return message.reply('Upload roles.png to chuppys-banners first.');
+            await message.channel.send({flags:32768,components:[{type:17,components:[bannerMedia(url),{type:10,content:'**baddies proxy selling**'},{type:14,divider:true,spacing:1},{type:10,content:'Sell your Baddies items through chuppy’s market for full selling price instead of cashing out for less.\n\n**how it works**\n\n- Open a ticket with the items you wish to sell.\n- We agree on a selling price.\n- We list your items and find buyers for you.\n- Once your items sell, you receive your agreed payout.\n\n**important information**\n\nProxy selling is not an instant cash out. You will receive your payout once your items have successfully sold. Selling times may vary depending on demand.'},{type:14,divider:true,spacing:1},{type:10,content:MARKET_FOOTER}]}],allowedMentions:NONE});
+            await deleteCommandMessage(message); return;
+          }
           if ([",divider", ",divider1"].includes(cmd)) {
             if (!canBlacklist(message.member)) return message.reply("Only Owner, Admin and Mod can post the divider.");
             const file=path.join(__dirname,'chuppys-banners','dividerclear.png');
