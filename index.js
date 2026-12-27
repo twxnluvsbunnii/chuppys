@@ -5764,7 +5764,7 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
     const reminderBusy = new Set();
     function cancelBuyerReminder(id) { /* Manual reminders are recorded in channel history. */ }
     function isPurchaseReminderChannel(channel) {
-      return channel?.type === ChannelType.GuildText && (!GUILD_ID || channel.guild?.id === GUILD_ID) && /^(?:purchase|purchasing|cashout|cash-out|service|support|application|question|giveaway|partnership|verification|unblacklist|unsoftban)-\d+(?:-|$)/i.test(channel.name || '');
+      return channel?.type === ChannelType.GuildText && (!GUILD_ID || channel.guild?.id === GUILD_ID) && /^(?:purchase|purchasing|cashout|cash-out|proxy|service|support|application|question|giveaway|partnership|verification|unblacklist|unsoftban)-\d+(?:-|$)/i.test(channel.name || '');
     }
     function reminderStaff(member, ticket, channel) {
       if (!member || member.id === ticket.ownerId || member.user?.bot) return false;
@@ -5807,7 +5807,7 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
         const link=`https://discord.com/channels/${channel.guild.id}/${channel.id}`;
         const ids = side === 'client' ? [buyer.id] : [];
         // Seller notifications are restricted to explicitly commercial tickets.
-        const marketReminder = /^(?:purchase|purchasing|cashout|cash-out)-\d+(?:-|$)/i.test(channel.name || '') && ['purchase','cashout','cash-out','purchasing'].includes(String(ticket.type || '').toLowerCase());
+        const marketReminder = /^(?:purchase|purchasing|cashout|cash-out|proxy)-\d+(?:-|$)/i.test(channel.name || '') && ['purchase','cashout','cash-out','purchasing','proxy'].includes(String(ticket.type || '').toLowerCase());
         const roleIds = side === 'staff' ? ['1569700739289186396', ...(marketReminder ? [SELLER_ROLE_ID] : [])] : [];
         // Recheck after member lookups to avoid sending against a new response or closed ticket.
         const current=await ticketModule.getVouchTicket(channel);
