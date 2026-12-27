@@ -283,7 +283,7 @@ const PREFIX_COMMANDS = new Set([
 const SELLERS = { other: ['Felony','Dman','Vow','Kitako','Grief','Vynx','Lv','LGM','Not sure / doesn’t matter'], duo: ['Chuppy'], jay: ['Jay'] };
 const PANEL_CHANNELS = {other: IDS.panel, duo: '1583555420730036364', jay: '1583559319545192610', staff: '1583590455432708246'};
 const SELLER_IDS = {minitwxn:'1530733554869473320',twxn:'1490962480963260466',Jay:'1398772218359451668',Felony:'1079241163455873074',Kitako:'1473335012769267807',Dman:'607007033891225601',Vynx:'1457452077918847199',Lv:'1484688432470036628',LGM:'780184708059234335',Grief:'1318095981031719015',Vow:'979242820093227089'};
-const CHUPPY_IDS = [SELLER_IDS.minitwxn, SELLER_IDS.twxn, '1528156802884305018'];
+const CHUPPY_IDS = [SELLER_IDS.minitwxn, SELLER_IDS.twxn];
 function isChuppy(state) { return state.panel === 'duo'; }
 function routedSellerIds(state) { return isChuppy(state) ? CHUPPY_IDS : [state.sellerId].filter(Boolean); }
 function eligibleGrabSellers(state) { return [...new Set([...CHUPPY_IDS, ...Object.entries(SELLER_IDS).filter(([name]) => state.type !== "cashout" || name !== "Jay").map(([,id]) => id)])]; }
@@ -7232,6 +7232,11 @@ for (const old of linked) {
 async function syncExistingTickets(guild) {
  await init(guild);
  await guild.channels.fetch();
+ for (const category of guild.channels.cache.values()) {
+   if (category.type === ChannelType.GuildCategory && category.name === 'Chuppy Tickets' && category.permissionOverwrites.cache.has('1528156802884305018')) {
+     await category.permissionOverwrites.delete('1528156802884305018', 'Restore private Chuppy team').catch(error => console.error('[CHUPPY PRIVACY]', error.message));
+   }
+ }
 
     for (
      const channel of
