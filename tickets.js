@@ -290,6 +290,7 @@ function eligibleGrabSellers(state) { return [...new Set([...CHUPPY_IDS, ...Obje
 const STAFF_TICKET_ROLES = [IDS.owner, IDS.admin, IDS.mod];
 const STAFF_TICKET_TYPES = {application: "Applications", support: "Support", question: "Questions", giveaway: "Giveaway", partnership: "Partnership"};
 const TYPES = Object.freeze({
+ proxy: {label:"Proxy Your Item",env:"PROXY_TICKET_CATEGORY_ID",categories:["Chuppy Tickets"],description:"Please provide your proxy selling details."},
  application: {label:"Application", env:"APPLICATION_TICKET_CATEGORY_ID", categories:["Applications"], description:"Please explain what you are applying for."},
  question: {label:"Question", env:"QUESTION_TICKET_CATEGORY_ID", categories:["Questions"], description:"Please ask your question."},
   service: {label:'Service',env:'JAY_TICKET_CATEGORY_ID',categories:['chuppys-jay'],description:'Jay will assist you shortly.'},
@@ -493,7 +494,7 @@ function normalizeCategoryName(value) {
 
 function parseTicketName(name) {
  const match = String(name || "").match(
-    /^(closed-)?(purchase|purchasing|cashout|cash-out|service|giveaway|partnership|application|question|support|verification|unblacklist)-(\d+)(?:-[a-z0-9]+(?:-[a-z0-9]+)*)?$/i
+    /^(closed-)?(purchase|purchasing|cashout|cash-out|proxy|service|giveaway|partnership|application|question|support|verification|unblacklist)-(\d+)(?:-[a-z0-9]+(?:-[a-z0-9]+)*)?$/i
  );
 
     if (!match) return null;
@@ -707,7 +708,7 @@ function isAppealStaff(member) {
 function isTradingTicket(state) {
   return (
      state.type === "purchase" ||
-     state.type === "cashout"
+     state.type === "cashout" || state.type === "proxy"
   );
 }
 
@@ -7353,13 +7354,14 @@ async function routedInteraction(i) {
  const n=panel==='duo'?0:kind==='chuppys_ticket_route'?Number(i.values[0]):Number(index);
  const seller=SELLERS[panel][n];
  if(!seller) throw new TicketUserError('Invalid seller.');
- if(kind==='chuppys_ticket_route' && panel!=='jay') return i.reply({flags:EPHEMERAL,content:panel==='duo'?'Purchase, cashout or highest bidder?':'Purchase or cashout?',components:[new ActionRowBuilder().addComponents(...['purchase','cashout',...(panel==='duo'?['bid']:[])].map(t=>new ButtonBuilder().setCustomId(`chuppys_ticket_kind:${panel}:${n}:${t}`).setLabel(t==='purchase'?'Purchase':t==='bid'?'Highest Bidder':'Cashout').setStyle(ButtonStyle.Secondary)))]});
+ if(kind==='chuppys_ticket_route' && panel!=='jay') return i.reply({flags:EPHEMERAL,content:panel==='duo'?'Purchase, cashout, highest bidder or proxy your item?':'Purchase or cashout?',components:[new ActionRowBuilder().addComponents(...['purchase','cashout',...(panel==='duo'?['bid','proxy']:[])].map(t=>{const b=new ButtonBuilder().setCustomId(`chuppys_ticket_kind:${panel}:${n}:${t}`).setLabel(t==='purchase'?'Purchase':t==='bid'?'Highest Bidder':t==='proxy'?'Proxy Your Item':'Cashout').setStyle(ButtonStyle.Secondary);if(panel==='duo')b.setEmoji({id:'1586180412114341918'});return b;}))]});
  if(type==='bid' && panel==='duo' && i.isButton()) return claimBidTicket(i);
  const chosen=panel==='jay'?'purchase':type;
- if(!['purchase','cashout'].includes(chosen)) throw new TicketUserError('Invalid transaction.');
- const questions=[chosen==='cashout'?'What are you selling?':'What are you buying?','Payment method','Roblox username'];
+ if(chosen==='proxy' && (panel!=='duo'||i.channelId!==PANEL_CHANNELS.duo)) throw new TicketUserError('Proxy selling is only available through Chuppy tickets.');
+ if(!['purchase','cashout','proxy'].includes(chosen)) throw new TicketUserError('Invalid transaction.');
+ const questions=chosen==='proxy'?['What items are you selling?','Desired selling price','Payment method','Roblox username']:[chosen==='cashout'?'What are you selling?':'What are you buying?','Payment method','Roblox username'];
  if(!i.isModalSubmit()) {
-  const modal=new ModalBuilder().setCustomId(`chuppys_ticket_routedform:${panel}:${n}:${chosen}`).setTitle(panel==='jay'?'Jay • Digital Shop':'Transaction details');
+  const modal=new ModalBuilder().setCustomId(`chuppys_ticket_routedform:${panel}:${n}:${chosen}`).setTitle(panel==='jay'?'Jay • Digital Shop':chosen==='proxy'?'Proxy your item':'Transaction details');
   questions.forEach((q,j)=>modal.addComponents(new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('answer_'+j).setLabel(q).setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(250))));
   return i.showModal(modal);
  }
@@ -7392,7 +7394,7 @@ async function selectTicket(interaction) {
       );
     }
 
-    if (["purchase","cashout"].includes(type)) return reply(interaction,"Please use the new seller panel.");
+    if (["purchase","cashout","proxy"].includes(type)) return reply(interaction,"Please use the new seller panel.");
     if (["application","question"].includes(type)) return reply(interaction,"Please use the Support Tickets panel.");
     if (TYPES[type].questions?.length) {
       return interaction.showModal(
@@ -7431,7 +7433,7 @@ async function submitForm(interaction) {
      FORM_PREFIX.length
   );
 
-    if (["purchase","cashout"].includes(type)) return reply(interaction,"Please use the new seller panel.");
+    if (["purchase","cashout","proxy"].includes(type)) return reply(interaction,"Please use the new seller panel.");
     if (["application","question"].includes(type)) return reply(interaction,"Please use the Support Tickets panel.");
     if (!TYPES[type]?.questions?.length) {
       return reply(
