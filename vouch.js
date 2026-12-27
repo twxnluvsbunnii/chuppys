@@ -24,7 +24,8 @@ const SELLERS = [
  ["1484688432470036628","lv",false],
  ["780184708059234335", "lgm", false],
  ["1318095981031719015", "grief", false],
- ["979242820093227089", "vow", false]
+ ["979242820093227089", "vow", false],
+ ["1528156802884305018", "waffleana", false]
 ].map(([id,name,personal])=>({id,name:`${name}`,personal,plainName:name}));
 const SPECIAL_HOSTS=SELLERS.filter(s=>s.personal);
 const CONVERTER_HOSTS=SELLERS.filter(s=>s.personal||s.plainName==="jay");
