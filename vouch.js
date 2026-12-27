@@ -328,7 +328,7 @@ async function prepareAssist(i){
  if(data.vouchType==='market'){data.transaction=type;data.items=details;}else if(type==='converter'){data.conversion=details;data.fee=o.getString('fee')?.trim();if(!data.fee)throw Error('Converter fee is required.');}else if(type==='middleman')data.trade=details;else data.items=details;
  getVouchChannelId(sellerId,data.vouchType);
  const a={id:i.id,guildId:i.guildId,channelId:i.channelId,clientId:client.id,preparedBy:i.user.id,data,status:'pending',createdAt:Date.now()};saveAssist(a);
- await i.channel.send({flags:32768,components:[{type:10,content:`<@${client.id}>`},{type:17,components:[{type:10,content:'**complete your vouch**'},{type:14,divider:true,spacing:1},{type:10,content:`**seller:** <@${sellerId}>\n**client:** <@${client.id}>\n**vouch type:** ${getVouchTypeName(data.vouchType,data.transaction)}\n**details:** ${safeText(details)}${data.fee?'\n**fee:** '+safeText(data.fee,100):''}\n\nPlease review these details. If correct, press Complete Vouch to select your rating and upload proof. If incorrect, ask staff to correct it.`},{type:1,components:[{type:2,style:2,label:'Complete Vouch',custom_id:'chuppys_assist_open:'+a.id}]},{type:14,divider:true,spacing:1},{type:10,content:'-# chuppy’s market'}]}],allowedMentions:{parse:[],users:[client.id,sellerId]}});
+ await i.channel.send({flags:32768,components:[{type:10,content:`<@${client.id}>`},{type:17,components:[{type:10,content:'**complete your vouch**'},{type:14,divider:true,spacing:1},{type:10,content:`**seller:** <@${sellerId}>\n**client:** <@${client.id}>\n**vouch type:** ${getVouchTypeName(data.vouchType,data.transaction)}\n**details:** ${safeText(details)}${data.fee?'\n**fee:** '+safeText(data.fee,100):''}\n\nPlease review these details. If correct, select your rating below, then press Upload File to submit your proof. If incorrect, ask staff to correct it.`},{type:1,components:[1,2,3,4,5].map(n=>({type:2,style:2,label:String(n),custom_id:'chuppys_assist_rate:'+a.id+':'+n}))},{type:1,components:[{type:2,style:2,label:'Upload File',custom_id:'chuppys_assist_open:'+a.id+':upload'}]},{type:14,divider:true,spacing:1},{type:10,content:'-# chuppy’s market'}]}],allowedMentions:{parse:[],users:[client.id,sellerId]}});
  return replyPrivate(i,'Prepared vouch sent. Only the selected client can complete it.');
  }catch(e){return replyPrivate(i,safeText(e.message,500));}}
 async function completeAssist(i){
@@ -346,13 +346,30 @@ async function assistForm(i){
  let a;try{a=JSON.parse(assistFs.readFileSync(assistFile(id),'utf8'));}catch{return replyPrivate(i,'Request not found.');}
  if(a.clientId!==i.user.id||a.guildId!==i.guildId||a.channelId!==i.channelId)return replyPrivate(i,'Only the selected client can complete this vouch.');
  if(a.status!=='pending')return replyPrivate(i,'This request is already submitted or needs staff review.');
- if(i.isButton())return i.showModal({custom_id:'chuppys_assist_submit:'+id,title:'Complete Vouch',components:[{type:18,label:'Rating',component:{type:3,custom_id:'rating',placeholder:'Select 1 through 5',min_values:1,max_values:1,required:true,options:[1,2,3,4,5].map(n=>({label:n+'/5',value:String(n)}))}},{type:18,label:'Proof screenshot',component:{type:19,custom_id:'proof',min_values:1,max_values:1,required:true}}]});
+ const [action,,value]=i.customId.split(':');
+ let chosen=Number(value);
+ if(i.isButton()){
+  if(action==='chuppys_assist_rate'){
+   if(!Number.isInteger(chosen)||chosen<1||chosen>5)return replyPrivate(i,'Invalid rating.');
+   if(assistLocks.has(id))return replyPrivate(i,'This request is already processing.');
+   a.rating=chosen;saveAssist(a);
+   const components=i.message.components.map(c=>c.toJSON());
+   for(const c of components)for(const row of c.components||[])if(row.type===1)for(const b of row.components||[])if(b.custom_id?.startsWith('chuppys_assist_rate:'+id+':'))b.style=b.custom_id.endsWith(':'+chosen)?1:2;
+   return i.update({components,allowedMentions:{parse:[]}});
+  }
+  if(value==='upload')chosen=Number(a.rating);
+  if(!Number.isInteger(chosen)||chosen<1||chosen>5)return replyPrivate(i,'Please select a rating from 1 to 5 first.');
+  return i.showModal({custom_id:'chuppys_assist_submit:'+id+':'+chosen,title:'Complete Vouch — '+chosen+'/5',components:[{type:18,label:'Proof screenshot',component:{type:19,custom_id:'proof',min_values:1,max_values:1,required:true}}]});
+ }
+ if(a.rating && Number(a.rating)!==chosen)return replyPrivate(i,'Your rating changed. Please reopen Upload File.');
  if(assistLocks.has(id))return replyPrivate(i,'This request is already processing.');
  assistLocks.add(id);
  try{
-  const rating=Number(i.fields.getStringSelectValues('rating')[0]);
-  const proof=i.fields.getUploadedFiles('proof').first();
-  if(!isValidProof(proof)||!Number.isInteger(rating)||rating<1||rating>5)return replyPrivate(i,'Select a rating and upload a valid image.');
+  const rating=chosen;
+  const uploaded=i.fields.getUploadedFiles('proof').first();
+  const proof=uploaded&&{url:uploaded.url,name:uploaded.name||uploaded.filename||'',contentType:uploaded.contentType||uploaded.content_type||''};
+  if(!Number.isInteger(rating)||rating<1||rating>5)return replyPrivate(i,'Please select a rating on the new vouch panel.');
+  if(!isValidProof(proof))return replyPrivate(i,'Please upload a PNG, JPG, JPEG, GIF or WEBP screenshot.');
   await submitVouch(i,a,{rating,proof});
  }finally{assistLocks.delete(id);}
 }
@@ -544,7 +561,7 @@ function setupVouch(client){
  if(client.__chuppysVouchLoaded)return;
  client.__chuppysVouchLoaded=true;
  if(client.isReady())void registerVouch(client);else client.once(Events.ClientReady,()=>registerVouch(client));
- client.on(Events.InteractionCreate,async interaction=>{if((interaction.isButton()||interaction.isModalSubmit())&&/^chuppys_assist_(open|submit):/.test(interaction.customId)){try{await assistForm(interaction);}catch(e){console.error('[ASSIST FORM]',e);await replyPrivate(interaction,'Could not open or submit the form. Please contact staff.').catch(()=>{});}return;}if(!interaction.isChatInputCommand())return; if(interaction.commandName==="assistvouch")await prepareAssist(interaction);else if(interaction.commandName==="completevouch")await completeAssist(interaction);else if(interaction.commandName==="refreshvouches")await refreshVouches(interaction); else if(interaction.commandName==="vouch")await submitVouch(interaction);});
+ client.on(Events.InteractionCreate,async interaction=>{if((interaction.isButton()||interaction.isModalSubmit())&&/^chuppys_assist_(rate|open|submit):/.test(interaction.customId)){try{await assistForm(interaction);}catch(e){console.error('[ASSIST FORM]',e);await replyPrivate(interaction,'Could not open or submit the form. Please contact staff.').catch(()=>{});}return;}if(!interaction.isChatInputCommand())return; if(interaction.commandName==="assistvouch")await prepareAssist(interaction);else if(interaction.commandName==="completevouch")await completeAssist(interaction);else if(interaction.commandName==="refreshvouches")await refreshVouches(interaction); else if(interaction.commandName==="vouch")await submitVouch(interaction);});
  console.log("[VOUCH] Chuppys Vouch System loaded. Market, Giveaway, Invite, Converter and Middleman enabled. Counters handled by index.js.");
 }
 
