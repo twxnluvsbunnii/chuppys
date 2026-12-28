@@ -5136,7 +5136,7 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
     // ============================================================
 
     const VOUCH_TUTORIAL_CHANNELS = Object.freeze({ all: VOUCH_TUTORIAL_CHANNEL_ID });
-    const VOUCH_TUTORIALS = { all: { title: "how to vouch" } };
+    const VOUCH_TUTORIALS = { all: { title: "How to vouch" } };
     const VOUCH_TUTORIAL_COMMANDS = Object.freeze({ "!vouchtut": "all" });
     const OLD_VOUCH_TUTORIAL_TITLES = new Set([
       "HOW TO VOUCH — CHUPPYS MARKET", "HOW TO VOUCH — MARKET SELLERS",
@@ -5144,7 +5144,7 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
       "HOW TO VOUCH — CONVERTER FEES", "HOW TO VOUCH — MIDDLEMAN"
     ]);
     function makeVouchTutorialEmbed() {
-      return new EmbedBuilder().setTitle("how to vouch").setDescription([
+      return new EmbedBuilder().setTitle("How to vouch").setDescription([
         "Use `/vouch` and choose the correct type.",
         "**Purchase / Cash Out:** select your seller and enter the items.",
         "**Giveaway / Invite Challenge:** select your host after receiving your reward.",
@@ -5155,7 +5155,7 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
       ].join("\n\n"));
     }
     function makeQuickVouchEmbed() {
-      return new EmbedBuilder().setTitle("how to vouch").setDescription(
+      return new EmbedBuilder().setTitle("How to vouch").setDescription(
         "Use `/vouch` and select the correct vouch type and seller. Rate your experience and attach a screenshot of your completed transaction or reward.\n\n" +
         "Please cover the username and any private information in your screenshot, while keeping proof visible.\n\n" +
         `For the full tutorial, go to <#${VOUCH_TUTORIAL_CHANNEL_ID}>.`
@@ -5164,7 +5164,7 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
     async function sendVouchTutorial(guild) {
       const channel = await guild.channels.fetch(VOUCH_TUTORIAL_CHANNEL_ID);
       if (!channel?.send || !channel?.messages) throw new Error("Tutorial channel unavailable.");
-      const result = await upsertBotMessage(channel, message => message.embeds.some(e => e.title === "how to vouch" || OLD_VOUCH_TUTORIAL_TITLES.has(e.title)), {content:"", embeds:[makeVouchTutorialEmbed()], components:[], allowedMentions:NONE}, 10);
+      const result = await upsertBotMessage(channel, message => message.embeds.some(e => String(e.title||"").toLowerCase() === "how to vouch" || OLD_VOUCH_TUTORIAL_TITLES.has(e.title)), {content:"", embeds:[makeVouchTutorialEmbed()], components:[], allowedMentions:NONE}, 10);
       return result;
     }
 
@@ -5861,7 +5861,7 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
 
     function makeHelpEmbeds(registered = []) {
       const groups = [
-        ["General Commands", ["/help", "/question", "/request", "/vouch", "/bill", "/chuppy request", ",pay", ",dman", ",vynx", ",boom", ",afk [reason]", ",client", ",verify"]],
+        ["General Commands", ["/help", "/question", "/request", "/vouch", "/bill", "/chuppy request", ",pay", ",dman", ",vynx", ",boom", ",afk [reason]", ",client1", ",verify"]],
         ["Giveaways", [",winner @user", "/giveaway start", "/giveaway end", "/giveaway reroll", "/giveaway cancel", "/giveaway list", "/giveaway refresh"]],
         ["Utilities", ["/timer create", "/timer list", "/timer cancel", "/calculator"]],
         ["Vouch Tutorial Commands", [",vouch", ...Object.keys(VOUCH_TUTORIAL_COMMANDS)]],
@@ -5900,7 +5900,7 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
         "/help": "Command menu", "/question": "Ask a question", "/request": "Request stock",
         "/vouch": "Submit a vouch", "/bill": "Create a customer bill", "/chuppy request": "Request a custom payment without stock",
         ",pay": "Payment methods", ",dman": "Dman payment methods", ",vynx": "Vynx payment methods", ",boom": "Boom message",
-        ",afk [reason]": "Set AFK", ",client": "Client role panel", ",verify": "Verification welcome embed",
+        ",afk [reason]": "Set AFK", ",client1": "Client role panel", ",verify": "Verification welcome embed",
         "/timer create": "Create a reminder", "/timer list": "View your timers",
         "/timer cancel": "Cancel your timer", "/calculator": "Calculate a math expression",
         ",add @user amount": "Record spending", ",add @user amount purchase": "Record purchase",
@@ -8142,53 +8142,9 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
 
           // Client panel.
 
-          if (cmd === ",client") {
-            if (!lock(
-              locks.client,
-              message.channel.id
-            )) {
-              return;
-            }
-
-            try {
-              await upsertApplicationMessage(
-                message.channel,
-                "client",
-
-                msg =>
-                  msg.components.some(
-                    row =>
-                      row.components.some(
-                        component =>
-                          component.customId === CLIENT_BUTTON_ID
-                      )
-                  ) ||
-                  msg.embeds.some(
-                    embed =>
-                      (embed.description || "").includes(
-                        "Please click the button below for the client role"
-                      )
-                  ),
-
-                {
-                  content: "",
-                  embeds: [
-                    makeClientEmbed()
-                  ],
-                  components: [
-                    makeClientButton()
-                  ],
-                  allowedMentions: NONE
-                }
-              );
-
-            } finally {
-              locks.client.delete(
-                message.channel.id
-              );
-            }
-
-            return;
+          if (cmd === ",client1") {
+            if (!isVerificationStaff(message.member) && !isTicketSupport(message.member) && !message.member?.roles?.cache?.has(SELLER_ROLE_ID)) return reply("Only staff and sellers can send the client panel.");
+            await sendBillClientEmbed(message.channel,'c'+message.id);return;
           }
 
           // Promoter.
@@ -8234,7 +8190,14 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
 
           if (cmd === ",vouch") {
             if (!isVerificationStaff(message.member) && !isTicketSupport(message.member) && !message.member?.roles?.cache?.has(SELLER_ROLE_ID)) return reply("Only staff and sellers can send vouch instructions.");
-            await message.channel.send({embeds:[makeQuickVouchEmbed()],allowedMentions:NONE});
+            const url=chuppysBanner('divider');
+            if(!url)return reply('Upload dividerclear.png first.');
+            if(!lock(locks.client,message.channel.id))return;
+            try{
+              await message.channel.send({embeds:[makeQuickVouchEmbed()],allowedMentions:NONE});
+              await message.channel.send({flags:32768,components:[{type:17,components:[bannerMedia(url)]}],allowedMentions:NONE});
+              await sendBillClientEmbed(message.channel,'v'+message.id);
+            }finally{locks.client.delete(message.channel.id);}
             return;
           }
 
