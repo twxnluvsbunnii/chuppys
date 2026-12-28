@@ -874,7 +874,7 @@
     function catThumbnail(c) {
       if(c.type!==17 || !Array.isArray(c.components))return;
       const parts=c.components;
-      if(parts.some(x=>x.type===10 && x.content==='**baddies proxy selling**'))return;
+      if(parts.some(x=>x.type===10 && ['**baddies proxy selling**','**How to vouch**'].includes(x.content)))return;
       if(parts.some(x=>x.type===9 && x.accessory?.type===11 && x.accessory.media?.url?.includes('/emojis/1586180412114341918.')))return;
       const count=x=>1+(x.components||[]).reduce((n,y)=>n+count(y),0)+(x.accessory?count(x.accessory):0);
       if(count(c)>36)return;
@@ -976,7 +976,7 @@ function bannerMedia(url) { return {type:12,items:[{media:{url}}]}; }
       const parts=c.components;
       if(!parts.some(x=>x.type===10 || x.type===9) || parts.some(x=>x.type===10 && jayBrand(x.content)))return;
       const copy = parts.flatMap(x=>x.type===10?[x.content]:x.type===9?(x.components||[]).filter(y=>y.type===10).map(y=>y.content):[]).filter(t=>t && t!==MARKET_FOOTER);
-      if(parts.some(x=>x.type===10 && x.content==='**baddies proxy selling**'))return;
+      if(parts.some(x=>x.type===10 && ['**baddies proxy selling**','**How to vouch**'].includes(x.content)))return;
       const heading = String(copy[0]||'').replace(/^[*#\s]+|[*\s]+$/g,'');
       const isVouch = /\bvouch(?:es)?\b/i.test(heading) && !/tutorial|how to|reminder|instructions/i.test(heading);
       if(isVouch){
@@ -7175,7 +7175,7 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
       Events.InteractionCreate,
 
       async interaction => {
-        if(interaction.customId && /^chuppys_assist_(open|submit):/.test(interaction.customId))return;
+        if(interaction.customId && /^chuppys_assist_(rate|open|submit):/.test(interaction.customId))return;
         if(interaction.isChatInputCommand() && (stickyCommands.some(c=>c.name===interaction.commandName)||["vouch","refreshvouches","assistvouch","completevouch"].includes(interaction.commandName)))return;
 
         // Jay's Digital Shop service-ticket button.
@@ -8194,9 +8194,8 @@ Original vouch messages were kept. Check chuppy-vouches before deleting the old 
             if(!url)return reply('Upload dividerclear.png first.');
             if(!lock(locks.client,message.channel.id))return;
             try{
-              await message.channel.send({embeds:[makeQuickVouchEmbed()],allowedMentions:NONE});
-              await message.channel.send({flags:32768,components:[{type:17,components:[bannerMedia(url)]}],allowedMentions:NONE});
-              await sendBillClientEmbed(message.channel,'v'+message.id);
+              await message.channel.send({flags:32768,components:[{type:17,components:[{type:10,content:'**How to vouch**'},{type:14,divider:true,spacing:1},{type:9,components:[{type:10,content:makeQuickVouchEmbed().data.description}],accessory:{type:11,media:{url:'https://cdn.discordapp.com/emojis/1586180412114341918.png'}}},{type:14,divider:true,spacing:1},{type:10,content:makeClientEmbed().data.description},makeClientButton().toJSON(),{type:14,divider:true,spacing:1},{type:10,content:MARKET_FOOTER}]}],allowedMentions:NONE,nonce:'v'+message.id,enforceNonce:true});
+              await message.channel.send({flags:32768,components:[{type:17,components:[bannerMedia(url)]}],allowedMentions:NONE,nonce:'d'+message.id,enforceNonce:true});
             }finally{locks.client.delete(message.channel.id);}
             return;
           }
