@@ -40,7 +40,7 @@ const safeText=(value,max=500)=>String(value??"").replace(/@/g,"＠").replace(/<
 async function replyPrivate(interaction,payload){
  const data=typeof payload==="string"?{content:payload}:{...payload};
  data.allowedMentions={parse:[]};
- if(interaction.deferred)return interaction.editReply(data);
+ if(interaction.deferred){try{return await interaction.editReply(data);}catch(e){if(Number(e.code)!==10008)throw e;return interaction.followUp({...data,flags:EPHEMERAL});}}
  if(interaction.replied)return interaction.followUp({...data,flags:EPHEMERAL});
  return interaction.reply({...data,flags:EPHEMERAL});
 }
@@ -549,7 +549,12 @@ async function submitVouch(interaction, assisted=null, form=null){
   if(assisted){assisted.status="submitted";assisted.messageId=message.id;saveAssist(assisted);}
   // Confirm the actual persisted Discord message before reporting success.
   const route=`/channels/${channel.id}/messages/${message.id}`;
-  const live=await interaction.client.rest.get(route);
+  let live;
+  try{live=await interaction.client.rest.get(route);}catch(e){
+   console.warn('[VOUCH VERIFY FAILED]',message.id,e.code,e.message);
+   await replyPrivate(interaction,`Discord accepted your vouch, but I could not verify it in <#${channel.id}>. Please ask staff to check message ${message.id} before submitting again.`).catch(console.error);
+   return;
+  }
   if(live.author?.id!==interaction.client.user.id || !JSON.stringify(live.components||[]).includes('NEW VOUCH'))throw Error('Discord did not return the expected vouch. Staff should check message '+message.id+' before retrying.');
   console.log('[VOUCH VERIFIED]',message.id,message.url);
   const timer=setTimeout(async()=>{try{const current=await interaction.client.rest.get(route);console.log('[VOUCH FOLLOWUP]',message.id,JSON.stringify(current.components||[]).includes('NEW VOUCH')?'present':'content changed');}catch(e){console.warn('[VOUCH FOLLOWUP MISSING]',message.id,e.code,e.message);}},15000);timer.unref?.();
