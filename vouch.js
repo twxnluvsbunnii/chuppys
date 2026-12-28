@@ -318,6 +318,26 @@ const completeCommand=new SlashCommandBuilder().setName('completevouch').setDesc
  .addStringOption(o=>o.setName('request').setDescription('Request ID shown in your ticket').setRequired(true))
  .addIntegerOption(o=>o.setName('rating').setDescription('Your own rating').setRequired(true).setMinValue(1).setMaxValue(5))
  .addAttachmentOption(o=>o.setName('proof').setDescription('Your proof screenshot').setRequired(true));
+async function sendAssistPanel(channel,a){
+ const client={id:a.clientId},data=a.data,sellerId=data.sellerId,details=data.items||data.conversion||data.trade;
+ await channel.send({flags:32768,components:[{type:10,content:`<@${client.id}>`},{type:17,components:[{type:10,content:'**complete your vouch**'},{type:14,divider:true,spacing:1},{type:10,content:`**seller:** <@${sellerId}>\n**client:** <@${client.id}>\n**vouch type:** ${getVouchTypeName(data.vouchType,data.transaction)}\n**details:** ${safeText(details,1000)}${data.fee?'\n**fee:** '+safeText(data.fee,100):''}\n\nPlease review these details. If correct, select your rating below, then press Upload File to submit your proof. If incorrect, ask staff to correct it.`},{type:1,components:[1,2,3,4,5].map(n=>({type:2,style:2,label:String(n),custom_id:'chuppys_assist_rate:'+a.id+':'+n}))},{type:1,components:[{type:2,style:2,label:'Upload File',custom_id:'chuppys_assist_open:'+a.id+':upload'}]},{type:14,divider:true,spacing:1},{type:10,content:'-# chuppy’s market'}]}],nonce:a.id,enforceNonce:true,allowedMentions:{parse:[],users:[client.id,sellerId]}});
+}
+async function prepareBillVouch(channel,b){
+ if(!getSeller(b.sellerId)||b.customerId===b.sellerId)throw Error('Invalid bill seller or customer');
+ if(!['purchase','cashout'].includes(b.transaction)||!b.items?.trim()||b.items.length>1000)throw Error('Invalid bill items');
+ if(channel.permissionsFor(channel.guild.roles.everyone)?.has('ViewChannel'))throw Error('Private ticket required');
+ const member=await channel.guild.members.fetch(b.customerId);
+ if(!channel.permissionsFor(member)?.has('ViewChannel'))throw Error('Customer cannot view ticket');
+ if(assistLocks.has(b.id))throw Error('Vouch request busy');
+ assistLocks.add(b.id);
+ try{
+ let a;
+ if(assistFs.existsSync(assistFile(b.id)))a=JSON.parse(assistFs.readFileSync(assistFile(b.id),'utf8'));
+ else {a={id:b.id,guildId:channel.guild.id,channelId:channel.id,clientId:b.customerId,preparedBy:b.sellerId,data:{sellerId:b.sellerId,vouchType:'market',transaction:b.transaction,items:b.items},status:'pending',createdAt:Date.now()};saveAssist(a);}
+ if(a.panelSent||a.status!=='pending')return;
+ await sendAssistPanel(channel,a);a.panelSent=true;saveAssist(a);
+ }finally{assistLocks.delete(b.id);}
+}
 async function prepareAssist(i){
  if(!i.inGuild()||!isSpecialHost(i.user.id))return replyPrivate(i,'Only minitwxn and twxn can prepare vouches.');
  await i.deferReply({flags:EPHEMERAL});
@@ -329,7 +349,7 @@ async function prepareAssist(i){
  if(data.vouchType==='market'){data.transaction=type;data.items=details;}else if(type==='converter'){data.conversion=details;data.fee=o.getString('fee')?.trim();if(!data.fee)throw Error('Converter fee is required.');}else if(type==='middleman')data.trade=details;else data.items=details;
  getVouchChannelId(sellerId,data.vouchType);
  const a={id:i.id,guildId:i.guildId,channelId:i.channelId,clientId:client.id,preparedBy:i.user.id,data,status:'pending',createdAt:Date.now()};saveAssist(a);
- await i.channel.send({flags:32768,components:[{type:10,content:`<@${client.id}>`},{type:17,components:[{type:10,content:'**complete your vouch**'},{type:14,divider:true,spacing:1},{type:10,content:`**seller:** <@${sellerId}>\n**client:** <@${client.id}>\n**vouch type:** ${getVouchTypeName(data.vouchType,data.transaction)}\n**details:** ${safeText(details)}${data.fee?'\n**fee:** '+safeText(data.fee,100):''}\n\nPlease review these details. If correct, select your rating below, then press Upload File to submit your proof. If incorrect, ask staff to correct it.`},{type:1,components:[1,2,3,4,5].map(n=>({type:2,style:2,label:String(n),custom_id:'chuppys_assist_rate:'+a.id+':'+n}))},{type:1,components:[{type:2,style:2,label:'Upload File',custom_id:'chuppys_assist_open:'+a.id+':upload'}]},{type:14,divider:true,spacing:1},{type:10,content:'-# chuppy’s market'}]}],allowedMentions:{parse:[],users:[client.id,sellerId]}});
+ await sendAssistPanel(i.channel,a);
  return replyPrivate(i,'Prepared vouch sent. Only the selected client can complete it.');
  }catch(e){return replyPrivate(i,safeText(e.message,500));}}
 async function completeAssist(i){
@@ -405,7 +425,7 @@ function validateVouch({sellerId,userId,rating,proof,vouchType,transaction,items
  const valid=(v,max)=>typeof v==="string"&&v.trim()&&v.length<=max;
  if(vouchType==="market"){
   if(!Object.values(MARKET_TRANSACTIONS).includes(transaction))throw new Error("You must select Purchase or Cash Out.");
-  if(!valid(items,500))throw new Error("Please enter what you purchased or cashed out.");
+  if(!valid(items,1000))throw new Error("Please enter what you purchased or cashed out.");
  }else if(vouchType===VOUCH_TYPES.CONVERTER){
   if(!CONVERTER_HOSTS.some(s=>s.id===sellerId))throw new Error("Only minitwxn, twxn and jay can receive converter vouches.");
  }else if(vouchType===VOUCH_TYPES.MIDDLEMAN){
@@ -432,12 +452,12 @@ function makeVouchEmbed({sellerId,userId,buyerName,rating,proof,vouchType,transa
  if(vouchType==="market")description=`**seller:** <@${sellerId}>
 **client:** <@${userId}>
 **vouch type:** ${typeName}
-**items ${transaction==="purchase"?"purchased":"cashed out"}:** ${safeText(items)}
+**items ${transaction==="purchase"?"purchased":"cashed out"}:** ${safeText(items,1000)}
 `;
  if(vouchType==="giveaway"||vouchType==="invite")description=`**host:** <@${sellerId}>
 **client:** <@${userId}>
 **vouch type:** ${typeName}
-**details:** ${safeText(items)}
+**details:** ${safeText(items,1000)}
 `;
  if(vouchType==="converter")description=`**converter:** <@${sellerId}>
 **client:** <@${userId}>
@@ -567,4 +587,4 @@ function setupVouch(client){
 }
 
 module.exports=setupVouch;
-Object.assign(module.exports,{VOUCH_CHANNEL_IDS:CHANNELS,SELLERS,SPECIAL_HOSTS,VOUCH_TYPES,MARKET_TRANSACTIONS,getSeller,getVouchChannelId,refreshGuildVouches});
+Object.assign(module.exports,{VOUCH_CHANNEL_IDS:CHANNELS,SELLERS,SPECIAL_HOSTS,VOUCH_TYPES,MARKET_TRANSACTIONS,getSeller,getVouchChannelId,refreshGuildVouches,prepareBillVouch});
