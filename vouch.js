@@ -318,29 +318,17 @@ const completeCommand=new SlashCommandBuilder().setName('completevouch').setDesc
  .addStringOption(o=>o.setName('request').setDescription('Request ID shown in your ticket').setRequired(true))
  .addIntegerOption(o=>o.setName('rating').setDescription('Your own rating').setRequired(true).setMinValue(1).setMaxValue(5))
  .addAttachmentOption(o=>o.setName('proof').setDescription('Your proof screenshot').setRequired(true));
-const recoverCommand=new SlashCommandBuilder().setName('recovervouch').setDescription('Recover a stuck assisted vouch in its ticket')
- .setDefaultMemberPermissions(PermissionsBitField.Flags.ManageGuild)
- .addStringOption(o=>o.setName('request').setDescription('Request ID (optional if only one stuck request in ticket)'))
- .addBooleanOption(o=>o.setName('checked').setDescription('Confirm you checked the public vouch channel and no vouch exists'));
-async function recoverAssist(i){
- if(!i.inGuild()||!i.memberPermissions?.has(PermissionsBitField.Flags.ManageGuild))return replyPrivate(i,'Manage Server permission required.');
- await i.deferReply({flags:EPHEMERAL});
- let id=i.options.getString('request')?.trim();
- try{
-  if(!i.options.getBoolean('checked'))return replyPrivate(i,'Check the public vouch channel first, then set checked to True.');
-  if(!id){const matches=assistFs.readdirSync(assistDir).filter(n=>/^\d{17,20}\.json$/.test(n)).map(n=>JSON.parse(assistFs.readFileSync(assistPath.join(assistDir,n),'utf8'))).filter(a=>a.guildId===i.guildId&&a.channelId===i.channelId&&a.status!=='pending');if(matches.length!==1)return replyPrivate(i,'Specify request ID. Matching requests: '+matches.map(a=>a.id).join(', '));id=matches[0].id;}
-  if(!/^\d{17,20}$/.test(id))return replyPrivate(i,'Invalid request ID.');
-  if(assistLocks.has(id))return replyPrivate(i,'Request is processing.');
-  assistLocks.add(id);
-  try{
-   const a=JSON.parse(assistFs.readFileSync(assistFile(id),'utf8'));
-   if(a.guildId!==i.guildId||a.channelId!==i.channelId)return replyPrivate(i,'Use this in the original ticket.');
-   if(a.status==='pending')return replyPrivate(i,'This request is already ready to retry.');
-   if(a.messageId){try{await i.client.rest.get(`/channels/${a.destinationId||getVouchChannelId(a.data.sellerId,a.data.vouchType)}/messages/${a.messageId}`);return replyPrivate(i,'The original message still exists. Recovery blocked to prevent duplicates.');}catch(e){if(Number(e.code)!==10008)throw e;}}
-   a.status='pending';a.attempt=(Number(a.attempt)||0)+1;delete a.messageId;saveAssist(a);
-   return replyPrivate(i,'Request recovered. The client can use the original rating and Upload File buttons again.');
-  }finally{assistLocks.delete(id);}
- }catch(e){return replyPrivate(i,'Recovery failed: '+safeText(e.message,300));}
+// Allow clients to retry failed requests without staff intervention.
+async function retryAssist(i,a,locked=false){
+ if(a.status==='pending')return true;
+ if(!locked&&assistLocks.has(a.id))return false;
+ if(a.messageId){
+  try{await i.client.rest.get(`/channels/${a.destinationId||getVouchChannelId(a.data.sellerId,a.data.vouchType)}/messages/${a.messageId}`);return false;}
+  catch(e){if(Number(e.code)!==10008)throw e;}
+  a.attempt=(Number(a.attempt)||0)+1;delete a.messageId;
+ }else if(a.status==='submitted')return false;
+ // Keep the same posting nonce for uncertain sends to reduce duplicates.
+ a.status='pending';saveAssist(a);return true;
 }
 async function sendAssistPanel(channel,a){
  const client={id:a.clientId},data=a.data,sellerId=data.sellerId,details=data.items||data.conversion||data.trade;
@@ -381,7 +369,7 @@ async function completeAssist(i){
  if(assistLocks.has(id))return replyPrivate(i,'This request is already processing.');assistLocks.add(id);
  try{let a;try{a=JSON.parse(assistFs.readFileSync(assistFile(id),'utf8'));}catch{return replyPrivate(i,'Request not found.');}
  if(a.clientId!==i.user.id||a.guildId!==i.guildId||a.channelId!==i.channelId)return replyPrivate(i,'Only the selected client can complete this request in their ticket.');
- if(a.status!=='pending')return replyPrivate(i,'This request is already submitted or needs staff review. Do not retry.');
+ if(!await retryAssist(i,a,true))return replyPrivate(i,'This vouch is already submitted or processing.');
  return await submitVouch(i,a);
  }finally{assistLocks.delete(id);}}
 
@@ -390,7 +378,8 @@ async function assistForm(i){
  if(!/^\d{17,20}$/.test(id)||!i.inGuild())return replyPrivate(i,'Invalid request.');
  let a;try{a=JSON.parse(assistFs.readFileSync(assistFile(id),'utf8'));}catch{return replyPrivate(i,'Request not found.');}
  if(a.clientId!==i.user.id||a.guildId!==i.guildId||a.channelId!==i.channelId)return replyPrivate(i,'Only the selected client can complete this vouch.');
- if(a.status!=='pending')return replyPrivate(i,'This request is already submitted or needs staff review.');
+ if(assistLocks.has(id))return replyPrivate(i,'This request is already processing.');
+ if(a.status!=='pending'){assistLocks.add(id);try{if(!await retryAssist(i,a,true))return replyPrivate(i,'This vouch is already submitted.');}finally{assistLocks.delete(id);}}
  const [action,,value]=i.customId.split(':');
  let chosen=Number(value);
  if(i.isButton()){
@@ -424,7 +413,8 @@ async function registerVouch(client){
   const guildId=process.env.DISCORD_GUILD_ID||process.env.GUILD_ID;
   if(!guildId){console.error("[VOUCH] DISCORD_GUILD_ID or GUILD_ID is missing.");return;}
   const guild=await client.guilds.fetch(guildId), commands=await guild.commands.fetch();
-  for(const definition of [vouchCommand,refreshCommand,assistCommand,completeCommand,recoverCommand]){
+  const obsolete=commands.find(c=>c.name==='recovervouch');if(obsolete)await guild.commands.delete(obsolete.id).catch(console.warn);
+  for(const definition of [vouchCommand,refreshCommand,assistCommand,completeCommand]){
    try{
     const existing=commands.find(c=>c.name===definition.name&&c.type===1);
     if(existing)await guild.commands.edit(existing.id,definition.toJSON());
@@ -576,7 +566,8 @@ async function submitVouch(interaction, assisted=null, form=null){
   let live;
   try{live=await interaction.client.rest.get(route);}catch(e){
    console.warn('[VOUCH VERIFY FAILED]',message.id,e.code,e.message);
-   await replyPrivate(interaction,`Discord accepted your vouch, but I could not verify it in <#${channel.id}>. Please ask staff to check message ${message.id} before submitting again.`).catch(console.error);
+   if(assisted&&Number(e.code)===10008){assisted.status='pending';assisted.attempt=(Number(assisted.attempt)||0)+1;delete assisted.messageId;saveAssist(assisted);}
+   await replyPrivate(interaction,`Could not verify your vouch in <#${channel.id}>. You can reopen Upload File to retry if the original message is missing.`).catch(console.error);
    return;
   }
   if(live.author?.id!==interaction.client.user.id || !JSON.stringify(live.components||[]).includes('NEW VOUCH'))throw Error('Discord did not return the expected vouch. Staff should check message '+message.id+' before retrying.');
@@ -606,7 +597,7 @@ async function submitVouch(interaction, assisted=null, form=null){
   if(assisted?.status==='sending'){
    // Only definitive request rejection is safe to retry automatically.
    const status=Number(error.status);
-   if([400,401,403,404].includes(status)){assisted.status='pending';saveAssist(assisted);}
+   if([400,401,403,404].includes(status)||Number(error.code)===10008){assisted.status='pending';saveAssist(assisted);}
    else {assisted.status='review';saveAssist(assisted);}
   }
   return replyPrivate(interaction,`Your vouch could not be submitted.\n\n${safeText(error instanceof Error?error.message:"An unknown error occurred.",700)}`).catch(console.error);
@@ -617,7 +608,7 @@ function setupVouch(client){
  if(client.__chuppysVouchLoaded)return;
  client.__chuppysVouchLoaded=true;
  if(client.isReady())void registerVouch(client);else client.once(Events.ClientReady,()=>registerVouch(client));
- client.on(Events.InteractionCreate,async interaction=>{if((interaction.isButton()||interaction.isModalSubmit())&&/^chuppys_assist_(rate|open|submit):/.test(interaction.customId)){try{await assistForm(interaction);}catch(e){console.error('[ASSIST FORM]',e);await replyPrivate(interaction,'Could not open or submit the form. Please contact staff.').catch(()=>{});}return;}if(!interaction.isChatInputCommand())return; if(interaction.commandName==="assistvouch")await prepareAssist(interaction);else if(interaction.commandName==="recovervouch")await recoverAssist(interaction);else if(interaction.commandName==="completevouch")await completeAssist(interaction);else if(interaction.commandName==="refreshvouches")await refreshVouches(interaction); else if(interaction.commandName==="vouch")await submitVouch(interaction);});
+ client.on(Events.InteractionCreate,async interaction=>{if((interaction.isButton()||interaction.isModalSubmit())&&/^chuppys_assist_(rate|open|submit):/.test(interaction.customId)){try{await assistForm(interaction);}catch(e){console.error('[ASSIST FORM]',e);await replyPrivate(interaction,'Could not open or submit the form. Please contact staff.').catch(()=>{});}return;}if(!interaction.isChatInputCommand())return; if(interaction.commandName==="assistvouch")await prepareAssist(interaction);else if(interaction.commandName==="completevouch")await completeAssist(interaction);else if(interaction.commandName==="refreshvouches")await refreshVouches(interaction); else if(interaction.commandName==="vouch")await submitVouch(interaction);});
  console.log("[VOUCH] Chuppys Vouch System loaded. Market, Giveaway, Invite, Converter and Middleman enabled. Counters handled by index.js.");
 }
 
