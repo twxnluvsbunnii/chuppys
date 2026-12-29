@@ -318,9 +318,33 @@ const completeCommand=new SlashCommandBuilder().setName('completevouch').setDesc
  .addStringOption(o=>o.setName('request').setDescription('Request ID shown in your ticket').setRequired(true))
  .addIntegerOption(o=>o.setName('rating').setDescription('Your own rating').setRequired(true).setMinValue(1).setMaxValue(5))
  .addAttachmentOption(o=>o.setName('proof').setDescription('Your proof screenshot').setRequired(true));
+const recoverCommand=new SlashCommandBuilder().setName('recovervouch').setDescription('Recover a stuck assisted vouch in its ticket')
+ .setDefaultMemberPermissions(PermissionsBitField.Flags.ManageGuild)
+ .addStringOption(o=>o.setName('request').setDescription('Request ID (optional if only one stuck request in ticket)'))
+ .addBooleanOption(o=>o.setName('checked').setDescription('Confirm you checked the public vouch channel and no vouch exists'));
+async function recoverAssist(i){
+ if(!i.inGuild()||!i.memberPermissions?.has(PermissionsBitField.Flags.ManageGuild))return replyPrivate(i,'Manage Server permission required.');
+ await i.deferReply({flags:EPHEMERAL});
+ let id=i.options.getString('request')?.trim();
+ try{
+  if(!i.options.getBoolean('checked'))return replyPrivate(i,'Check the public vouch channel first, then set checked to True.');
+  if(!id){const matches=assistFs.readdirSync(assistDir).filter(n=>/^\d{17,20}\.json$/.test(n)).map(n=>JSON.parse(assistFs.readFileSync(assistPath.join(assistDir,n),'utf8'))).filter(a=>a.guildId===i.guildId&&a.channelId===i.channelId&&a.status!=='pending');if(matches.length!==1)return replyPrivate(i,'Specify request ID. Matching requests: '+matches.map(a=>a.id).join(', '));id=matches[0].id;}
+  if(!/^\d{17,20}$/.test(id))return replyPrivate(i,'Invalid request ID.');
+  if(assistLocks.has(id))return replyPrivate(i,'Request is processing.');
+  assistLocks.add(id);
+  try{
+   const a=JSON.parse(assistFs.readFileSync(assistFile(id),'utf8'));
+   if(a.guildId!==i.guildId||a.channelId!==i.channelId)return replyPrivate(i,'Use this in the original ticket.');
+   if(a.status==='pending')return replyPrivate(i,'This request is already ready to retry.');
+   if(a.messageId){try{await i.client.rest.get(`/channels/${a.destinationId||getVouchChannelId(a.data.sellerId,a.data.vouchType)}/messages/${a.messageId}`);return replyPrivate(i,'The original message still exists. Recovery blocked to prevent duplicates.');}catch(e){if(Number(e.code)!==10008)throw e;}}
+   a.status='pending';a.attempt=(Number(a.attempt)||0)+1;delete a.messageId;saveAssist(a);
+   return replyPrivate(i,'Request recovered. The client can use the original rating and Upload File buttons again.');
+  }finally{assistLocks.delete(id);}
+ }catch(e){return replyPrivate(i,'Recovery failed: '+safeText(e.message,300));}
+}
 async function sendAssistPanel(channel,a){
  const client={id:a.clientId},data=a.data,sellerId=data.sellerId,details=data.items||data.conversion||data.trade;
- await channel.send({flags:32768,components:[{type:10,content:`<@${client.id}>`},{type:17,components:[{type:10,content:'**complete your vouch**'},{type:14,divider:true,spacing:1},{type:10,content:`**seller:** <@${sellerId}>\n**client:** <@${client.id}>\n**vouch type:** ${getVouchTypeName(data.vouchType,data.transaction)}\n**details:** ${safeText(details,1000)}${data.fee?'\n**fee:** '+safeText(data.fee,100):''}\n\nPlease review these details. If correct, select your rating below, then press Upload File to submit your proof. If incorrect, ask staff to correct it.`},{type:1,components:[1,2,3,4,5].map(n=>({type:2,style:2,label:String(n),custom_id:'chuppys_assist_rate:'+a.id+':'+n}))},{type:1,components:[{type:2,style:2,label:'Upload File',custom_id:'chuppys_assist_open:'+a.id+':upload'}]},{type:14,divider:true,spacing:1},{type:10,content:'-# chuppy’s market'}]}],nonce:a.id,enforceNonce:true,allowedMentions:{parse:[],users:[client.id,sellerId]}});
+ await channel.send({flags:32768,components:[{type:10,content:`<@${client.id}>`},{type:17,components:[{type:10,content:'**complete your vouch**'},{type:14,divider:true,spacing:1},{type:10,content:`**seller:** <@${sellerId}>\n**client:** <@${client.id}>\n**vouch type:** ${getVouchTypeName(data.vouchType,data.transaction)}\n**details:** ${safeText(details,1000)}${data.fee?'\n**fee:** '+safeText(data.fee,100):''}\n\nPlease review these details. If correct, select your rating below, then press Upload File to submit your proof. If incorrect, ask staff to correct it.`},{type:1,components:[1,2,3,4,5].map(n=>({type:2,style:2,label:String(n),custom_id:'chuppys_assist_rate:'+a.id+':'+n}))},{type:1,components:[{type:2,style:2,label:'Upload File',custom_id:'chuppys_assist_open:'+a.id+':upload'}]},{type:14,divider:true,spacing:1},{type:10,content:'-# chuppy’s market'}]}],nonce:"p"+a.id,enforceNonce:true,allowedMentions:{parse:[],users:[client.id,sellerId]}});
 }
 async function prepareBillVouch(channel,b){
  if(!getSeller(b.sellerId)||b.customerId===b.sellerId)throw Error('Invalid bill seller or customer');
@@ -400,7 +424,7 @@ async function registerVouch(client){
   const guildId=process.env.DISCORD_GUILD_ID||process.env.GUILD_ID;
   if(!guildId){console.error("[VOUCH] DISCORD_GUILD_ID or GUILD_ID is missing.");return;}
   const guild=await client.guilds.fetch(guildId), commands=await guild.commands.fetch();
-  for(const definition of [vouchCommand,refreshCommand,assistCommand,completeCommand]){
+  for(const definition of [vouchCommand,refreshCommand,assistCommand,completeCommand,recoverCommand]){
    try{
     const existing=commands.find(c=>c.name===definition.name&&c.type===1);
     if(existing)await guild.commands.edit(existing.id,definition.toJSON());
@@ -542,10 +566,10 @@ async function submitVouch(interaction, assisted=null, form=null){
   }
   const {sellerId,vouchType}=data;
   const seller=validateVouch(data),channel=await getDestinationChannel(interaction,sellerId,vouchType);
-  if(assisted){assisted.status="sending";saveAssist(assisted);}
+  if(assisted){assisted.status="sending";assisted.destinationId=channel.id;saveAssist(assisted);}
 
   const e=makeVouchEmbed(data).toJSON();
-  const message=await channel.send({flags:32768,nonce:assisted?.id||interaction.id,enforceNonce:true,components:[{type:10,content:`<@${sellerId}>`},{type:17,components:[{type:10,content:'**NEW VOUCH**'},{type:14,divider:true,spacing:1},{type:9,components:[{type:10,content:e.description}],accessory:{type:11,media:{url:'https://cdn.discordapp.com/emojis/1586180412114341918.png'}}},{type:12,items:[{media:{url:data.proof.url}}]},{type:10,content:`<t:${Math.floor(Date.now()/1000)}:F>`},{type:14,divider:true,spacing:1},{type:10,content:'-# chuppy’s market'}]}],allowedMentions:{parse:[],users:[sellerId,data.userId]}});
+  const message=await channel.send({flags:32768,nonce:assisted?"v"+assisted.id+":"+((assisted.attempt||0)%1000):interaction.id,enforceNonce:true,components:[{type:10,content:`<@${sellerId}>`},{type:17,components:[{type:10,content:'**NEW VOUCH**'},{type:14,divider:true,spacing:1},{type:9,components:[{type:10,content:e.description}],accessory:{type:11,media:{url:'https://cdn.discordapp.com/emojis/1586180412114341918.png'}}},{type:12,items:[{media:{url:data.proof.url}}]},{type:10,content:`<t:${Math.floor(Date.now()/1000)}:F>`},{type:14,divider:true,spacing:1},{type:10,content:'-# chuppy’s market'}]}],allowedMentions:{parse:[],users:[sellerId,data.userId]}});
   if(assisted){assisted.status="submitted";assisted.messageId=message.id;saveAssist(assisted);}
   // Confirm the actual persisted Discord message before reporting success.
   const route=`/channels/${channel.id}/messages/${message.id}`;
@@ -579,6 +603,12 @@ async function submitVouch(interaction, assisted=null, form=null){
   return;
  }catch(error){
   console.error("[VOUCH] Submission failed:",error);
+  if(assisted?.status==='sending'){
+   // Only definitive request rejection is safe to retry automatically.
+   const status=Number(error.status);
+   if([400,401,403,404].includes(status)){assisted.status='pending';saveAssist(assisted);}
+   else {assisted.status='review';saveAssist(assisted);}
+  }
   return replyPrivate(interaction,`Your vouch could not be submitted.\n\n${safeText(error instanceof Error?error.message:"An unknown error occurred.",700)}`).catch(console.error);
  }
 }
@@ -587,7 +617,7 @@ function setupVouch(client){
  if(client.__chuppysVouchLoaded)return;
  client.__chuppysVouchLoaded=true;
  if(client.isReady())void registerVouch(client);else client.once(Events.ClientReady,()=>registerVouch(client));
- client.on(Events.InteractionCreate,async interaction=>{if((interaction.isButton()||interaction.isModalSubmit())&&/^chuppys_assist_(rate|open|submit):/.test(interaction.customId)){try{await assistForm(interaction);}catch(e){console.error('[ASSIST FORM]',e);await replyPrivate(interaction,'Could not open or submit the form. Please contact staff.').catch(()=>{});}return;}if(!interaction.isChatInputCommand())return; if(interaction.commandName==="assistvouch")await prepareAssist(interaction);else if(interaction.commandName==="completevouch")await completeAssist(interaction);else if(interaction.commandName==="refreshvouches")await refreshVouches(interaction); else if(interaction.commandName==="vouch")await submitVouch(interaction);});
+ client.on(Events.InteractionCreate,async interaction=>{if((interaction.isButton()||interaction.isModalSubmit())&&/^chuppys_assist_(rate|open|submit):/.test(interaction.customId)){try{await assistForm(interaction);}catch(e){console.error('[ASSIST FORM]',e);await replyPrivate(interaction,'Could not open or submit the form. Please contact staff.').catch(()=>{});}return;}if(!interaction.isChatInputCommand())return; if(interaction.commandName==="assistvouch")await prepareAssist(interaction);else if(interaction.commandName==="recovervouch")await recoverAssist(interaction);else if(interaction.commandName==="completevouch")await completeAssist(interaction);else if(interaction.commandName==="refreshvouches")await refreshVouches(interaction); else if(interaction.commandName==="vouch")await submitVouch(interaction);});
  console.log("[VOUCH] Chuppys Vouch System loaded. Market, Giveaway, Invite, Converter and Middleman enabled. Counters handled by index.js.");
 }
 
